@@ -3,6 +3,7 @@ contrib_plugins = [
 'cache.c',
 'cflow.c',
 'drcov.c',
+'eink-wire.c',
 'heaptrace.c',
 'iotrace.c',
 'execlog.c',
