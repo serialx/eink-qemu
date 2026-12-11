@@ -303,6 +303,14 @@ and `.eh_frame` and Xtensa through its register windows. The desktop app's
 `core/src/trace.rs` reads that format. Boot to the first X3 `[MEM]` line
 took 10.77 s instead of 10.57 s with the plugin (mean of three runs).
 
+For a completed capture, pass `out=FILE` with a fresh path. The plugin refuses
+to overwrite either FILE or FILE.done. The binary HTRC v2 records are unchanged.
+On orderly exit it syncs and closes FILE, then writes a durable text receipt
+to FILE.done containing `HTRC-DONE-1 count sha256 start_us end_us`. The count
+excludes the header. The SHA-256 covers the entire file including the header,
+and both times are microseconds since the Unix epoch. A missing receipt means
+the capture has no completion confirmation.
+
 Unmapped peripheral registers read as 0 and ignore writes (catch-all
 `esp32s3.iomem`), so a missing model usually shows up as a busy-wait on a status
 bit, an `ESP_ERR_INVALID_STATE`, or a timeout in the log. Map new devices with
