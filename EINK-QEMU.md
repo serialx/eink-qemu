@@ -303,6 +303,37 @@ and `.eh_frame` and Xtensa through its register windows. The desktop app's
 `core/src/trace.rs` reads that format. Boot to the first X3 `[MEM]` line
 took 10.77 s instead of 10.57 s with the plugin (mean of three runs).
 
+### Panel bus trace
+
+Build the contrib plugins with plugins enabled. On a native system emulator,
+add `-plugin build/contrib/plugins/libeink-wire.so,out=wire.txt` (use
+`.dylib` on macOS or `.dll` on Windows). Use single-thread TCG or the
+launcher's `-icount` mode so observed MMIO accesses are ordered across cores.
+
+Choose the panel on the machine command line. The observer uses the board
+wiring below and treats all command bytes as opaque.
+
+| Machine | Panel selection | CS / DC |
+| --- | --- | --- |
+| `-M x3` | UC8253 by default, UC8279d with `-global uc8279.uc8253=off` | 21 / 4 |
+| `-M x4` | SSD1677 | 21 / 4 |
+| `-M x4pro` | `panel=uc8279-68` (default) or `panel=uc8179` on the machine | 13 / 18 |
+
+The public plugin API identifies the CPU target, so use the observer only on
+these machines. Each CS-low interval produces one line with space-separated
+fields: concatenated lowercase hex command bytes (or `-`), decimal MOSI byte
+count, and SHA-256. The hash input is two bytes per transmitted byte: DC
+(`00` command or `01` data), then the FIFO byte. Empty intervals count.
+`RESET <unix_us>` marks CPU 0 executing its ROM reset vector. Compare resets
+by position if wall-clock times differ. An orderly capture ends with `END`.
+Reject the whole trace if `INVALID` or `INCOMPLETE` occurs, or `END` is absent.
+
+The observer reconstructs full-byte GPSPI2 FIFO transfers from guest CPU
+loads and stores. It checks chip select and completion, requires freshly
+written FIFO words and rejects selected DMA transfers. GPIO bit-banging,
+MISO, hardware CS, direct QMP/qtest writes and actual SSI or panel state
+are outside this trace. A reset that bypasses the ROM vector is invisible.
+
 Unmapped peripheral registers read as 0 and ignore writes (catch-all
 `esp32s3.iomem`), so a missing model usually shows up as a busy-wait on a status
 bit, an `ESP_ERR_INVALID_STATE`, or a timeout in the log. Map new devices with
