@@ -128,7 +128,7 @@ pub struct StartOptions {
     pub wifi_mode: WifiMode,
     pub turbo: bool,
     pub ghosting: bool,
-    /// Whether the panel animates refreshes (X3 and X4 Pro); None keeps
+    /// Whether the UltraChip panel animates refreshes; None keeps
     /// QEMU's default, which animates.
     #[serde(default)]
     pub animate: Option<bool>,
@@ -771,9 +771,14 @@ impl Session {
         if let Some(share) = &self.qemu.share {
             args.extend(["-L".into(), share.to_string_lossy().into_owned()]);
         }
+        let x4_ultrachip = machine == "x4" && options.panel != "ssd1677";
         args.extend([
             "-machine".into(),
-            if machine == "x4pro" { format!("x4pro,panel={}", options.panel) } else { machine.to_string() },
+            if machine == "x4pro" || x4_ultrachip {
+                format!("{machine},panel={}", options.panel)
+            } else {
+                machine.to_string()
+            },
             "-icount".into(),
             // Idle time defaults to real time (sleep=on): with native
             // speed, sleep=off would run a resting device through minutes of
@@ -785,11 +790,11 @@ impl Session {
         if options.turbo {
             let turbo: serde_json::Map<String, Value> = serde_json::from_str(TURBO_ARGS)
                 .map_err(|_| AppError::new("EQEMU", "Invalid turbo resources; run prepare-resources.sh again."))?;
-            let list = turbo.get(machine).and_then(Value::as_array)
+            let list = turbo.get(if x4_ultrachip { "x4-uc" } else { machine }).and_then(Value::as_array)
                 .ok_or_else(|| AppError::new("EQEMU", "Invalid turbo resources; run prepare-resources.sh again."))?;
             args.extend(list.iter().filter_map(|arg| arg.as_str().map(String::from)));
         }
-        if machine != "x4" && machine != "picco" {
+        if machine == "x3" || machine == "x4pro" || x4_ultrachip {
             // uc8279-68, the default X4 Pro panel, is a UC8179 subtype.
             let panel = if machine == "x3" { "uc8279" } else { "uc8179" };
             args.extend(["-global".into(), format!("{panel}.ghosting={}", if options.ghosting { "on" } else { "off" })]);

@@ -2,7 +2,7 @@
 # Headless Node launcher. Ctrl-a c switches between USB-CDC and the HMP monitor.
 # Accurate timing is the default; TURBO=1 opts into fast, non-accurate timing.
 # HMP screendump paths use /host followed by the absolute host path.
-# X4 Pro defaults to measured UC8279 revision 0x68; X4PANEL=uc8179 selects the legacy panel.
+# X4PANEL selects the display on X4 (default ssd1677) and X4 Pro (default uc8279-68).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 case "${WASM64_MODE:-32}" in
@@ -45,10 +45,10 @@ if [ "${TURBO:-0}" = 1 ]; then
     timing=(-icount "shift=$shift_bits,sleep=off")
     while IFS= read -r arg; do
         timing+=("$arg")
-    done < <(sh "$ROOT/eink-qemu/turbo-args.sh" "$machine")
+    done < <(sh "$ROOT/eink-qemu/turbo-args.sh" "$machine" "${X4PANEL:-}")
 fi
 machine_args=$machine
-if [ "$machine" = x4pro ] && [ -n "${X4PANEL:-}" ]; then
+if { [ "$machine" = x4pro ] || [ "$machine" = x4 ]; } && [ -n "${X4PANEL:-}" ]; then
     machine_args="$machine,panel=$X4PANEL"
 fi
 exec "${NODE:-node}" "${WASM_BUILD_DIR:-$build}/qemu-system-$arch.js" \

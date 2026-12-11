@@ -356,6 +356,12 @@ pub fn prepare(args: &RunArgs, firmware: &Path, dir: PathBuf) -> Result<Prepared
     }
     let flash = flash::make_flash_with(firmware, args.machine.as_deref(), args.partitions.as_deref())
         .map_err(|e| format!("{}: {e}", firmware.display()))?;
+    let panel = match (flash.machine.as_str(), args.panel.as_deref()) {
+        ("x4", panel) => panel.unwrap_or("ssd1677"),
+        (_, Some("ssd1677")) => return Err("--panel ssd1677 requires the x4 machine".into()),
+        ("x4pro", panel) => panel.unwrap_or("uc8279-68"),
+        _ => "",
+    };
     let (elf, elf_note) = choose_elf(args, firmware, &flash)?;
     let qemu = find_qemu(args.qemu.as_deref(), &flash.machine)?;
     let trace: TracePlan = if args.trace {
@@ -397,7 +403,7 @@ pub fn prepare(args: &RunArgs, firmware: &Path, dir: PathBuf) -> Result<Prepared
     extra.extend(args.qemu_arg.iter().cloned());
     let options = StartOptions {
         machine: flash.machine.clone(),
-        panel: args.panel.clone(),
+        panel: panel.into(),
         wifi: args.wifi,
         wifi_mode: args.wifi_mode,
         turbo: args.turbo,

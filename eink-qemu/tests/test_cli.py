@@ -83,6 +83,14 @@ class Cli(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.tmp = Path(self.dir.name)
 
+    def test_ssd1677_requires_c3_x4(self):
+        app = self.tmp / 'app.bin'
+        app.write_bytes(app_image(9))
+        result = cli('run', str(app), '--machine', 'x4pro', '--panel', 'ssd1677',
+                     '--out', str(self.tmp / 'run'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--panel ssd1677 requires the x4 machine', result.stdout)
+
     def test_flash_matches_mkflash(self):
         sys.path.insert(0, str(ROOT))
         from importlib import import_module
