@@ -3,7 +3,7 @@
 # usage: eink-qemu/run.sh flash.bin [sd.img] [extra qemu args...]
 # The machine follows the image's chip (byte 12 of the bootloader header): ESP32-S3 -> x4pro,
 # ESP32-C3 -> x3. X4MACHINE=x3|x4|x4pro|picco overrides.
-# X4 Pro defaults to measured UC8279 revision 0x68; X4PANEL=uc8179 selects the legacy panel.
+# X4PANEL selects the display on X4 (default ssd1677) and X4 Pro (default uc8279-68).
 # Wi-Fi: "PICSimLabWifi" uses NAT, forwarding host port 8080 to guest port 80.
 #   X4WIFI_MODE=bridge opts into LAN bridging; X4BR selects the interface.
 #   Bridge defaults: Linux br0, macOS en0, Windows TAP adapter eink-qemu.
@@ -24,7 +24,7 @@ if [ "$X4MACHINE" = x3 ] || [ "$X4MACHINE" = x4 ]; then
 else
   qemu=$here/build/qemu-system-xtensa
   icount_shift=2
-  [ "$X4MACHINE" = x4pro ] && icount_shift=0
+  { [ "$X4MACHINE" = x4pro ] || [ "$X4MACHINE" = x4 ]; } && icount_shift=0
 fi
 # release archives have the binaries in bin/ instead of build/
 [ -x "$qemu" ] || qemu=$here/bin/${qemu##*/}
@@ -77,12 +77,12 @@ case "${X4TURBO:-0}" in
   1)
     # The helper emits whitespace-free arguments, one per line.
     set -- -icount shift=$icount_shift,sleep=off \
-      $(sh "$here/eink-qemu/turbo-args.sh" "$X4MACHINE") "$@"
+      $(sh "$here/eink-qemu/turbo-args.sh" "$X4MACHINE" "${X4PANEL:-}") "$@"
     ;;
   *) echo 'X4TURBO must be 0 or 1' >&2; exit 2 ;;
 esac
 machine_args=$X4MACHINE
-if [ "$X4MACHINE" = x4pro ] && [ -n "${X4PANEL:-}" ]; then
+if { [ "$X4MACHINE" = x4pro ] || [ "$X4MACHINE" = x4 ]; } && [ -n "${X4PANEL:-}" ]; then
   machine_args="$machine_args,panel=$X4PANEL"
 fi
 exec "$qemu" -machine "$machine_args" \

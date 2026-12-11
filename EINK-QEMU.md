@@ -945,6 +945,11 @@ Merged images preserve their bootloader, partition table, NVS and app bytes.
 App-only X4 images use the bundled bootloader and Arduino-ESP32 partition table
 without forcing X3 detection in NVS.
 
+Select a C3 X4 panel with `eink-qemu run --machine x4 --panel uc8179`
+or `X4MACHINE=x4 X4PANEL=uc8179` in the native and Node launchers.
+Choices are `ssd1677` (default), `uc8179` and `uc8279-68`. The UltraChip
+models support the FLG and revision probes on GPIO8 (clock) and GPIO10 (data).
+
 The X4 SSD1677 model supports framebuffer writes, RAM windows and active-high
 BUSY. Refresh timing is simplified and ghosting is not modeled. The console
 uses the device's 480x800 portrait orientation; TRMNL draws its setup interface

@@ -33,7 +33,7 @@ and Kohei Tokunaga's WebAssembly JIT. Where each piece came from is in
 | --- | --- | --- | --- | --- |
 | Xteink X4 Pro | ESP32-S3 | `x4pro` | `qemu-system-xtensa` | Full board; CPU, PSRAM, SD, SPI and UC8279 timing [calibrated on a real X4 Pro](eink-qemu/x4cal/README.md) |
 | Xteink X3 | ESP32-C3 | `x3` | `qemu-system-riscv32` | Full board, SD, panel and CPU timing calibrated on a real X3 |
-| Xteink X4 | ESP32-C3 | `x4` | `qemu-system-riscv32` | Runs firmware; panel refresh timing simplified, no ghosting |
+| Xteink X4 | ESP32-C3 | `x4` | `qemu-system-riscv32` | SSD1677 (default), UC8179 or UC8279-68; SSD1677 refresh timing simplified |
 | BOOX Picco | ESP32-S3 | `picco` | `qemu-system-xtensa` | Runs firmware; panel waveforms and charging simplified |
 
 The board defaults to X4 Pro for ESP32-S3 firmware and X3 for ESP32-C3.
@@ -127,6 +127,10 @@ with `--machine picco`), or the firmware's own with `--partitions partitions.csv
 python3 eink-qemu/mkflash.py crosspoint-1.6.5-x3-x4.bin flash.bin
 eink-qemu/run.sh flash.bin sd.img        # SDL window, firmware log on stdout
 ```
+
+For a C3 X4, use `eink-qemu run firmware.bin --machine x4 --panel uc8179`
+or set `X4MACHINE=x4 X4PANEL=uc8179` with the native or Node launcher.
+The X4 supports `ssd1677` (default), `uc8179` and `uc8279-68`.
 
 X4 Pro defaults to the measured UC8279 revision `0x68` panel in native, Node,
 and browser runs. For a reader with the older panel, use

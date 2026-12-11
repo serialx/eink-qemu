@@ -88,10 +88,10 @@ def run(machine, flash, firmware=False):
                   ',sleep=' + sleep]
         if turbo:
             timing += subprocess.check_output(
-                ['sh', str(root / 'eink-qemu/turbo-args.sh'), machine],
+                ['sh', str(root / 'eink-qemu/turbo-args.sh'), machine, os.environ.get('X4PANEL', '')],
                 text=True).splitlines()
         machine_args = machine
-        if machine == 'x4pro' and os.environ.get('X4PANEL'):
+        if machine in ('x4', 'x4pro') and os.environ.get('X4PANEL'):
             machine_args += ',panel=' + os.environ['X4PANEL']
         command = [str(Path(native) / ('qemu-system-' + arch)),
             '-L', str(root / 'pc-bios'), '-machine', machine_args,

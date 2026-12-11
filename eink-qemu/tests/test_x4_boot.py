@@ -15,7 +15,7 @@ QEMU = Path(os.environ.get('QEMU_RISCV32', ROOT / 'build/qemu-system-riscv32'))
 
 
 @unittest.skipUnless(QEMU.exists(), 'build qemu-system-riscv32 first')
-class X4Panel(unittest.TestCase):
+class C3PanelFixture(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
@@ -32,7 +32,7 @@ class X4Panel(unittest.TestCase):
         with card.open('wb') as out:
             out.truncate(64 * 1024 * 1024)
         self.proc = subprocess.Popen([
-            str(QEMU), '-L', str(ROOT / 'pc-bios'), '-machine', 'x4',
+            str(QEMU), '-L', str(ROOT / 'pc-bios'), '-machine', getattr(self, 'machine', 'x4'),
             '-accel', 'qtest', '-display', 'none', '-monitor', 'none',
             '-serial', 'none', '-nic', 'none', '-qtest', 'stdio',
             '-drive', f'file={card},if=sd,format=raw',
@@ -82,6 +82,8 @@ class X4Panel(unittest.TestCase):
     def read(self, addr):
         return int(self.command(f'readl {addr:#x}')[0], 0)
 
+
+class X4Panel(C3PanelFixture):
     def test_ssd1677_pixels_and_busy_polarity(self):
         gpio, spi = 0x60004000, 0x60024000
         pins = (1 << 21) | (1 << 4) | (1 << 5)
@@ -207,3 +209,68 @@ class X4Panel(unittest.TestCase):
         self.assertEqual(self.read(coarse), 0)
         self.assertEqual(self.read(fine), 623)
         sample(1, 624)
+
+
+class PanelProbe:
+    def test_probe(self):
+        gpio = 0x60004000
+        cs, dc, clk, sda = 1 << 21, 1 << 4, 1 << 8, 1 << 10
+        self.write(gpio + 0x04, cs | dc)
+        self.write(gpio + 0x20, cs | dc | clk | sda)
+        self.assertEqual(bool(self.read(gpio + 0x3c) & (1 << 6)), self.idle_busy)
+
+        def register(command, count):
+            self.write(gpio + 0x24, sda)
+            self.write(gpio + 0x0c, cs | dc)
+            for bit in range(7, -1, -1):
+                self.write(gpio + (0x08 if command & (1 << bit) else 0x0c), sda)
+                self.write(gpio + 0x08, clk)
+                self.write(gpio + 0x0c, clk)
+            self.write(gpio + 0x28, sda)
+            self.write(gpio + 0x08, dc)
+            value = 0
+            for _ in range(count * 8):
+                value = (value << 1) | bool(self.read(gpio + 0x3c) & sda)
+                self.write(gpio + 0x08, clk)
+                self.write(gpio + 0x0c, clk)
+            self.write(gpio + 0x08, cs)
+            return value
+
+        self.assertEqual(register(0x71, 1), self.flag)
+        self.assertEqual(register(0x70, 3) & 0xff, self.lut_version)
+
+
+class SSD1677(PanelProbe, C3PanelFixture):
+    machine = 'x4,panel=ssd1677'
+    idle_busy = False
+    flag = 0xff
+    lut_version = 0xff
+
+
+class UC8179(PanelProbe, C3PanelFixture):
+    idle_busy = True
+    flag = 0x13
+    machine = 'x4,panel=uc8179'
+    lut_version = 0x01
+
+
+class UC8279(UC8179):
+    machine = 'x4,panel=uc8279-68'
+    lut_version = 0x68
+
+
+class X3Panel(C3PanelFixture):
+    machine = 'x3'
+
+    def test_default_panel(self):
+        self.assertEqual(self.qmp('qom-get', path='/machine/peripheral/panel',
+                                  property='type'), 'uc8279')
+
+
+@unittest.skipUnless(QEMU.exists(), 'build qemu-system-riscv32 first')
+class InvalidPanel(unittest.TestCase):
+    def test_invalid_panel(self):
+        proc = subprocess.run([QEMU, '-machine', 'x4,panel=invalid', '-display', 'none'],
+                              capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn('X4 panel must be', proc.stderr)
