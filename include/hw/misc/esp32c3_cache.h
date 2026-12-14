@@ -43,7 +43,7 @@ _Static_assert(sizeof(ESP32C3MMUEntry) == sizeof(uint32_t), "MMU Entry size must
 #define ESP32C3_EXTMEM_REGION_SIZE        0x800000
 
 /**
- * The cache on ESP32-C3 has a size of 16KB, and the block size is 32 bytes (1024 blocks)
+ * The 16 KiB cache holds 512 blocks of 32 bytes.
  */
 #define ESP32C3_CACHE_BLOCK_SIZE    32
 #define ESP32C3_CACHE_BLOCK_COUNT   512
@@ -70,6 +70,8 @@ typedef struct {
     BlockBackend *flash_blk;
     MemoryRegion iomem;
 
+    uint32_t miss_ns, slow_miss_ns;
+    uint32_t tags[64][8];
     bool         icache_enable;
     hwaddr       dcache_base;
     hwaddr       icache_base;
@@ -83,6 +85,9 @@ typedef struct {
     /* Define the MMU itself as an array, it shall be accessible from address ESP32C3_MMU_TABLE */
     ESP32C3MMUEntry mmu[ESP32C3_MMU_TABLE_ENTRY_COUNT];
 } ESP32C3CacheState;
+
+uint64_t esp32c3_flash_access_ns(void *opaque, uint32_t addr, unsigned size,
+                                unsigned scale);
 
 /* Assert that the size of the MMU table in the structure is of size ESP32C3_MMU_SIZE */
 _Static_assert(sizeof(((ESP32C3CacheState*)0)->mmu) == ESP32C3_MMU_SIZE,

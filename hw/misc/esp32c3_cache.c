@@ -47,6 +47,74 @@ static inline uint32_t check_and_reset_ena(uint32_t* hwreg, uint32_t ena_mask, u
 }
 
 
+/* FIFO, newest first. The two MMU aliases have distinct virtual tags. */
+static bool flash_touch(ESP32C3CacheState *s, uint32_t addr)
+{
+    uint32_t offset = addr & (ESP32C3_EXTMEM_REGION_SIZE - 1);
+    uint32_t line = addr / ESP32C3_CACHE_BLOCK_SIZE;
+    uint32_t *set = s->tags[line % ARRAY_SIZE(s->tags)];
+    unsigned ways = ARRAY_SIZE(s->tags[0]);
+
+    if (s->mmu[offset / ESP32C3_PAGE_SIZE].invalid) {
+        return false;
+    }
+    for (unsigned i = 0; i < ways; i++) {
+        if (set[i] == line) {
+            return false;
+        }
+    }
+    memmove(set + 1, set, (ways - 1) * sizeof(*set));
+    set[0] = line;
+    return true;
+}
+
+uint64_t esp32c3_flash_access_ns(void *opaque, uint32_t addr, unsigned size,
+                                unsigned scale)
+{
+    ESP32C3CacheState *s = opaque;
+    unsigned misses;
+
+    if (!s->icache_enable) {
+        return 0;
+    }
+    misses = flash_touch(s, addr);
+    if (addr % ESP32C3_CACHE_BLOCK_SIZE + size > ESP32C3_CACHE_BLOCK_SIZE) {
+        misses += flash_touch(s, addr + size - 1);
+    }
+    /* At 10 MHz the measured fill takes 15 us instead of 1.944 us. */
+    return (uint64_t)misses * (scale == 16 ? s->slow_miss_ns : s->miss_ns);
+}
+
+static void flash_invalidate(ESP32C3CacheState *s, uint32_t addr,
+                             uint32_t blocks)
+{
+    uint32_t start = (addr & (ESP32C3_EXTMEM_REGION_SIZE - 1)) /
+                     ESP32C3_CACHE_BLOCK_SIZE;
+
+    if (!s->miss_ns) {
+        return;
+    }
+    if (!blocks) {
+        memset(s->tags, 0, sizeof(s->tags));
+        return;
+    }
+    /* A changed mapping affects both aliases of the virtual page. */
+    for (unsigned i = 0; i < ARRAY_SIZE(s->tags); i++) {
+        uint32_t *set = s->tags[i];
+        unsigned keep = 0;
+
+        for (unsigned j = 0; j < ARRAY_SIZE(s->tags[i]); j++) {
+            uint32_t line = set[j] % (ESP32C3_EXTMEM_REGION_SIZE /
+                                      ESP32C3_CACHE_BLOCK_SIZE);
+
+            if (set[j] && line - start >= blocks) {
+                set[keep++] = set[j];
+            }
+        }
+        memset(set + keep, 0, sizeof(s->tags[i]) - keep * sizeof(*set));
+    }
+}
+
 static inline uint32_t esp32c3_read_mmu_value(ESP32C3CacheState *s, hwaddr reg_addr)
 {
     /* Make the assumption that the address is aligned on sizeof(uint32_t) */
@@ -85,6 +153,8 @@ static inline void esp32c3_write_mmu_value(ESP32C3CacheState *s, hwaddr reg_addr
                 xts_aes_class->decrypt(s->xts_aes, physical_address, cache_data, ESP32C3_PAGE_SIZE);
             }
         }
+        flash_invalidate(s, virtual_address,
+                         ESP32C3_PAGE_SIZE / ESP32C3_CACHE_BLOCK_SIZE);
         s->mmu[index].val = e.val;
     }
 }
@@ -159,6 +229,15 @@ static void esp32c3_cache_write(void *opaque, hwaddr addr, uint64_t value,
             case A_EXTMEM_ICACHE_CTRL:
                 s->icache_enable = value & 1;
                 break;
+            case A_EXTMEM_ICACHE_SYNC_CTRL:
+                s->regs[index] = value;
+                if (value & R_EXTMEM_ICACHE_SYNC_CTRL_INVALIDATE_ENA_MASK) {
+                    unsigned a = A_EXTMEM_ICACHE_SYNC_ADDR / 4;
+                    unsigned n = A_EXTMEM_ICACHE_SYNC_SIZE / 4;
+
+                    flash_invalidate(s, s->regs[a], s->regs[n]);
+                }
+                break;
             case A_EXTMEM_ICACHE_FREEZE:
                 if (value & R_EXTMEM_ICACHE_FREEZE_ICACHE_FREEZE_ENA_MASK) {
                     /* Enable freeze, set DONE bit */
@@ -207,6 +286,8 @@ static void esp32c3_cache_reset_hold(Object *obj, ResetType type)
 {
     ESP32C3CacheState *s = ESP32C3_CACHE(obj);
     memset(s->regs, 0, ESP32C3_CACHE_REG_COUNT * sizeof(*s->regs));
+
+    memset(s->tags, 0, sizeof(s->tags));
 
     /* Initialize the MMU with invalid entries */
     for (int i = 0; i < ESP32C3_MMU_TABLE_ENTRY_COUNT; i++) {

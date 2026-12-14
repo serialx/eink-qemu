@@ -14,6 +14,8 @@
 #include "qemu/units.h"
 #include "qemu/datadir.h"
 #include "qapi/error.h"
+#include "qapi/visitor.h"
+#include "exec/icount.h"
 #include "hw/core/boards.h"
 #include "hw/core/loader.h"
 #include "hw/riscv/riscv_hart.h"
@@ -86,6 +88,7 @@ struct Esp32C3MachineState {
     ESP32C3UARTState uart[ESP32C3_UART_COUNT];
     ESP32S3GPIOState gpio;      /* eink-qemu: the S3 model, same register map, real pins */
     ESP32C3CacheState cache;
+    uint32_t flash_miss_ns, slow_miss_ns;
     ESP32C3EfuseState efuse;
     ESP32C3ClockState clock;
     ESP32C3GdmaState gdma;
@@ -366,19 +369,26 @@ static void esp32c3_machine_init(MachineState *machine)
     /* Initialize SoC */
     object_initialize_child(OBJECT(ms), "soc", &ms->soc, TYPE_ESP_RISCV_CPU);
     if (object_dynamic_cast(OBJECT(machine), TYPE_X3_MACHINE)) {
+        bool timed_flash = ms->flash_miss_ns && icount_enabled();
         const struct {
             const char *name;
             uint8_t ns;
         } cpu_costs[] = {
             { "cost-rom-ns", 6 },
             { "cost-sram-ns", 8 },
-            { "cost-flash-ns", 10 },
+            /* Use the SRAM base for hits when fills are charged separately. */
+            { "cost-flash-ns", timed_flash ? 8 : 10 },
             { "cost-load", 0 },
             { "cost-store", 3 },
             { "cost-mul", 0 },
             { "cost-div", 160 },
             { "cost-branch", 2 },
         };
+
+        if (timed_flash) {
+            ms->soc.parent_obj.flash_access_ns = esp32c3_flash_access_ns;
+            ms->soc.parent_obj.flash_opaque = &ms->cache;
+        }
 
         /* X3 uses -icount shift=0: costs are nanoseconds at 160 MHz. */
         for (size_t i = 0; i < ARRAY_SIZE(cpu_costs); i++) {
@@ -593,6 +603,8 @@ static void esp32c3_machine_init(MachineState *machine)
         if (blk) {
             ms->cache.flash_blk = blk;
         }
+        ms->cache.miss_ns = ms->flash_miss_ns;
+        ms->cache.slow_miss_ns = ms->slow_miss_ns;
         ms->cache.xts_aes = &ms->xts_aes;
         sysbus_realize(SYS_BUS_DEVICE(&ms->cache), &error_fatal);
         MemoryRegion *mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(&ms->cache), 0);
@@ -975,10 +987,34 @@ static void esp32c3_machine_class_init(ObjectClass *oc, const void *data)
     mc->default_ram_size = 400 * 1024;
 }
 
+static void x3_flash_miss_ns(Object *obj, Visitor *v, const char *name,
+                             void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &ESP32C3_MACHINE(obj)->flash_miss_ns, errp);
+}
+
+static void x3_slow_miss_ns(Object *obj, Visitor *v, const char *name,
+                            void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &ESP32C3_MACHINE(obj)->slow_miss_ns, errp);
+}
+
 static void x3_machine_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
+    ObjectProperty *prop;
+
     mc->desc = "Xteink X3 (ESP32-C3, UC8279d e-paper)";
+    object_class_property_add(oc, "flash-miss-ns", "uint32",
+                              x3_flash_miss_ns, x3_flash_miss_ns, NULL, NULL);
+    object_class_property_set_description(oc, "flash-miss-ns",
+        "Flash cache line fill in ns (1944 for DIO 80 MHz, 0 disables timing)");
+    prop = object_class_property_add(oc, "flash-miss-10mhz-ns", "uint32",
+                                     x3_slow_miss_ns, x3_slow_miss_ns,
+                                     NULL, NULL);
+    object_property_set_default_uint(prop, 15000);
+    object_class_property_set_description(oc, "flash-miss-10mhz-ns",
+        "Flash cache line fill in ns at 10 MHz when timing is enabled");
 }
 
 static const TypeInfo x3_info = {

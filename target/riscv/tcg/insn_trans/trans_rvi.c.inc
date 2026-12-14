@@ -367,6 +367,16 @@ static bool gen_load_tl(DisasContext *ctx, arg_lb *a, MemOp memop)
 
     tcg_gen_qemu_ld_tl(dest, addr, ctx->mem_idx, memop);
     gen_set_gpr(ctx, a->rd, dest);
+    if (RISCV_CPU(ctx->cs)->flash_access_ns) {
+        TCGLabel *skip = gen_new_label();
+        TCGv offset = tcg_temp_new();
+
+        tcg_gen_subi_tl(offset, addr, 0x3c000000);
+        tcg_gen_brcondi_tl(TCG_COND_GEU, offset, 0x800000, skip);
+        gen_helper_flash_access(tcg_env, addr,
+                                tcg_constant_i32(memop_size(memop)));
+        gen_set_label(skip);
+    }
     return true;
 }
 
