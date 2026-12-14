@@ -939,6 +939,17 @@ Notes:
   and `contrib/plugins/iotrace.c`, a plugin that logs guest accesses to chosen
   address ranges with their PC.
 
+### C3 peripheral resets
+
+On X3 and X4, a rising bit in SYSTEM_PERIP_RST_EN0 pulses the selected
+peripheral reset. The model handles SYSTIMER, both timer groups, both
+UARTs, USB Serial/JTAG, TWAI and SAR ADC. Other bits read back only.
+It does not hold devices inactive for the duration of a nonzero bit.
+Resetting SYSTIMER restarts the firmware timestamp and clears alarms.
+The virtual clock and boot key deadline continue across the pulse. This
+applies with all timing options, so regenerate absolute boot timestamps
+when comparing with captures from before this change.
+
 ### C3 instruction cycles
 
 `cpu-cycle=on` replaces the region and instruction cost properties with

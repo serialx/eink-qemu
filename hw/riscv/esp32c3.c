@@ -49,6 +49,7 @@
 #include "hw/misc/esp32_wifi.h"
 #include "hw/nvram/esp32c3_efuse.h"
 #include "hw/riscv/esp32c3_clk.h"
+#include "hw/riscv/esp32c3_clk_defs.h"
 #include "hw/riscv/esp32c3_intmatrix.h"
 #include "hw/misc/esp32c3_sha.h"
 #include "hw/timer/esp32c3_timg.h"
@@ -632,6 +633,19 @@ static void esp32c3_machine_init(MachineState *machine)
 
     /* System clock realization */
     {
+        DeviceState **reset = ms->clock.reset_devices;
+
+        reset[R_SYSTEM_PERIP_RST_EN0_SYSTIMER_RST_SHIFT] =
+            DEVICE(&ms->systimer);
+        reset[R_SYSTEM_PERIP_RST_EN0_TIMERGROUP_RST_SHIFT] =
+            DEVICE(&ms->timg[0]);
+        reset[R_SYSTEM_PERIP_RST_EN0_TIMERGROUP1_RST_SHIFT] =
+            DEVICE(&ms->timg[1]);
+        reset[R_SYSTEM_PERIP_RST_EN0_USB_DEVICE_RST_SHIFT] = ms->jtag;
+        reset[R_SYSTEM_PERIP_RST_EN0_UART_RST_SHIFT] = DEVICE(&ms->uart[0]);
+        reset[R_SYSTEM_PERIP_RST_EN0_UART1_RST_SHIFT] = DEVICE(&ms->uart[1]);
+        reset[R_SYSTEM_PERIP_RST_EN0_APB_SARADC_RST_SHIFT] = ms->saradc;
+        reset[R_SYSTEM_PERIP_RST_EN0_CAN_RST_SHIFT] = DEVICE(&ms->twai);
         object_property_set_link(OBJECT(&ms->clock), "cpu",
                                  OBJECT(&ms->soc), &error_abort);
         sysbus_realize(SYS_BUS_DEVICE(&ms->clock), &error_fatal);

@@ -100,11 +100,21 @@ static void esp32c3_uart_init(Object *obj)
 }
 
 
+static void esp32c3_uart_reset_hold(Object *obj, ResetType type)
+{
+    ESP32C3_UART_GET_CLASS(obj)->parent_reset(obj, type);
+    ESP32C3_UART(obj)->conf1 = 0;
+}
+
 static void esp32c3_uart_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     ESP32C3UARTClass* esp32c3 = ESP32C3_UART_CLASS(klass);
     ESP32UARTClass* esp32 = ESP32_UART_CLASS(klass);
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
+
+    esp32c3->parent_reset = rc->phases.hold;
+    rc->phases.hold = esp32c3_uart_reset_hold;
 
     /* Set our class' parent_realize field to the current realize function, set by the
      * parent class initializer.
