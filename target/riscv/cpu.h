@@ -578,6 +578,10 @@ struct ArchCPU {
     uint8_t cost_rom_ns, cost_sram_ns, cost_flash_ns;
     uint8_t cost_load, cost_store, cost_mul, cost_div, cost_branch;
     uint32_t cost_clock_scale; /* Zero means the untuned 1x rate. */
+    /* Optional board timing for memory-mapped flash under icount. */
+    uint64_t (*flash_access_ns)(void *opaque, uint32_t addr, unsigned size,
+                                unsigned scale);
+    void *flash_opaque;
     RISCVSATPModes satp_modes;
 
     QEMUTimer *pmu_timer;

@@ -1280,6 +1280,20 @@ static void decode_opc(CPURISCVState *env, DisasContext *ctx)
     ctx->ol = ctx->xl;
 
     ctx->cur_insn_len = insn_len((uint16_t)opcode);
+    /* Charge on execution, including a 32-bit instruction at offset 30. */
+    if (RISCV_CPU(ctx->cs)->flash_access_ns) {
+        vaddr pc = ctx->base.pc_next;
+
+        if (pc >= 0x42000000 && pc < 0x42800000) {
+            if (ctx->base.num_insns == 1 || !(pc & 31)) {
+                gen_helper_flash_access(tcg_env, tcg_constant_tl(pc),
+                                        tcg_constant_i32(ctx->cur_insn_len));
+            } else if ((pc & 31) + ctx->cur_insn_len > 32) {
+                gen_helper_flash_access(tcg_env, tcg_constant_tl(pc + 2),
+                                        tcg_constant_i32(2));
+            }
+        }
+    }
     /* Check for compressed insn */
     if (ctx->cur_insn_len == 2) {
         ctx->opcode = (uint16_t)opcode;

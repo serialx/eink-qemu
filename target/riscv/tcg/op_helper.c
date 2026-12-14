@@ -31,7 +31,21 @@
 #include "accel/tcg/probe.h"
 #include "exec/helper-proto.h"
 #include "exec/tlb-flags.h"
+#include "exec/icount.h"
 #include "trace.h"
+
+void HELPER(flash_access)(CPURISCVState *env, target_ulong addr, uint32_t size)
+{
+#ifndef CONFIG_USER_ONLY
+    RISCVCPU *cpu = env_archcpu(env);
+    uint64_t ns = cpu->flash_access_ns(cpu->flash_opaque, addr, size,
+                                       cpu->cost_clock_scale);
+
+    if (ns) {
+        icount_add_stall(CPU(cpu), ns);
+    }
+#endif
+}
 
 /* Exceptions processing helpers */
 G_NORETURN void riscv_raise_exception(CPURISCVState *env,
