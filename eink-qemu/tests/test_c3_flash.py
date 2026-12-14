@@ -29,6 +29,8 @@ class C3Flash(unittest.TestCase):
             with flash.open('wb') as f:
                 f.seek(30)
                 f.write(bytes.fromhex('67800000'))  # ret across a line
+                f.seek(92)
+                f.write(bytes.fromhex('67800000') * 2)
                 f.truncate(2 << 20)
 
             args = [QEMU, '-machine', machine, '-kernel', elf,
@@ -80,6 +82,17 @@ class C3Flash(unittest.TestCase):
         self.assertAlmostEqual(on[0] - off[0], 40, delta=1)
         self.assertAlmostEqual(on[-2] - off[-2], 150, delta=1)
         self.assertAlmostEqual(on[-1] - off[-1], 0, delta=1)
+
+    def test_refill_overlap(self):
+        for single in (False, True):
+            off, on = [self.measure('x3,cpu-cycle=on,flash-miss-ns=' + cost,
+                                    single, 'c3-refill.S', 7)
+                       for cost in ('0', '500')]
+            # At 500 ns, D/I first words take 27/35 cycles, service takes 84.
+            for i, expected in enumerate([27, 111, 27, 84, 119, 0]):
+                with self.subTest(single=single, sample=i):
+                    error = (on[i] - off[i] - expected + 128) % 256 - 128
+                    self.assertLessEqual(abs(error), 2)
 
     def test_cpu_cycles(self):
         data = self.measure('x3,cpu-cycle=on', guest='c3-cycle.S', length=11)

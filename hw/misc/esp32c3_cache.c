@@ -13,6 +13,8 @@
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "qemu/timer.h"
+#include "exec/icount.h"
+#include "hw/core/cpu.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
 #include "hw/core/sysbus.h"
@@ -68,6 +70,33 @@ static bool flash_touch(ESP32C3CacheState *s, uint32_t addr)
     return true;
 }
 
+/*
+ * At 160 MHz the next line can start after 326 cycles. A tight scan
+ * already spends 15 cycles per access, leaving 311 measured stall cycles.
+ * The first word arrives earlier. DIO at 80 MHz delivers 4 bytes every
+ * 32 CPU cycles. Scale both intervals with the configured scan penalty.
+ */
+static uint64_t flash_fill_ns(ESP32C3CacheState *s, uint32_t addr,
+                              unsigned misses, unsigned scale)
+{
+    uint64_t cost = s->miss_ns;
+    uint64_t service, ready;
+    int64_t now, start;
+    unsigned first;
+
+    if (scale != 1) {
+        return misses * (scale == 16 ? (uint64_t)s->slow_miss_ns : cost);
+    }
+    first = addr >= ESP32C3_ICACHE_BASE ? 135 : 104;
+    first += 32 * ((addr % ESP32C3_CACHE_BLOCK_SIZE) / 4);
+    service = DIV_ROUND_UP(cost * 326, 311);
+    ready = DIV_ROUND_UP(cost * MIN(first, 326), 311);
+    now = icount_get_progress_ns(current_cpu);
+    start = MAX(now, s->fill_end_ns);
+    s->fill_end_ns = start + misses * service;
+    return start - now + (misses - 1) * service + ready;
+}
+
 uint64_t esp32c3_flash_access_ns(void *opaque, uint32_t addr, unsigned size,
                                 unsigned scale)
 {
@@ -79,10 +108,15 @@ uint64_t esp32c3_flash_access_ns(void *opaque, uint32_t addr, unsigned size,
     }
     misses = flash_touch(s, addr);
     if (addr % ESP32C3_CACHE_BLOCK_SIZE + size > ESP32C3_CACHE_BLOCK_SIZE) {
-        misses += flash_touch(s, addr + size - 1);
+        uint32_t last = addr + size - 1;
+
+        if (flash_touch(s, last)) {
+            /* The final refill starts at the next line's first word. */
+            addr = last;
+            misses++;
+        }
     }
-    /* At 10 MHz the measured fill takes 15 us instead of 1.944 us. */
-    return (uint64_t)misses * (scale == 16 ? s->slow_miss_ns : s->miss_ns);
+    return misses ? flash_fill_ns(s, addr, misses, scale) : 0;
 }
 
 static void flash_invalidate(ESP32C3CacheState *s, uint32_t addr,
@@ -288,6 +322,7 @@ static void esp32c3_cache_reset_hold(Object *obj, ResetType type)
     memset(s->regs, 0, ESP32C3_CACHE_REG_COUNT * sizeof(*s->regs));
 
     memset(s->tags, 0, sizeof(s->tags));
+    s->fill_end_ns = 0;
 
     /* Initialize the MMU with invalid entries */
     for (int i = 0; i < ESP32C3_MMU_TABLE_ENTRY_COUNT; i++) {

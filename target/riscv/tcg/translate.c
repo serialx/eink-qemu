@@ -1294,17 +1294,22 @@ static void decode_opc(CPURISCVState *env, DisasContext *ctx)
         (ctx->base.pc_next & 2)) {
         ctx->cycles++;
     }
-    /* Charge on execution, including a 32-bit instruction at offset 30. */
+    /* The C3 fetches the next word even on a return in the last word. */
     if (RISCV_CPU(ctx->cs)->flash_access_ns) {
         vaddr pc = ctx->base.pc_next;
 
         if (pc >= 0x42000000 && pc < 0x42800000) {
+            vaddr next = (pc | 31) + 1;
+            bool last = next - pc <= 4 && next < 0x42800000;
+
             if (ctx->base.num_insns == 1 || !(pc & 31)) {
+                unsigned span = last ? next - pc + 4 : ctx->cur_insn_len;
+
                 gen_helper_flash_access(tcg_env, tcg_constant_tl(pc),
-                                        tcg_constant_i32(ctx->cur_insn_len));
-            } else if ((pc & 31) + ctx->cur_insn_len > 32) {
-                gen_helper_flash_access(tcg_env, tcg_constant_tl(pc + 2),
-                                        tcg_constant_i32(2));
+                                        tcg_constant_i32(span));
+            } else if (last) {
+                gen_helper_flash_access(tcg_env, tcg_constant_tl(next),
+                                        tcg_constant_i32(4));
             }
         }
     }
