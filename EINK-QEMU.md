@@ -857,7 +857,6 @@ Notes:
 - X3 and X4 also offer an [experimental cycle model](#c3-instruction-cycles).
   For both features pass `-machine x3,cpu-cycle=on,flash-miss-ns=1944`
   with `-icount shift=0`. Omit both properties for legacy CPU costs.
-  The [peripheral reset fix](#c3-peripheral-resets) still applies.
 - GPSPI2 completes CPU transfers on a virtual-clock timer. `SPI_CLOCK` selects
   an 80 MHz APB clock divided by `(clkdiv_pre + 1) * (clkcnt_n + 1)`, or 80 MHz
   directly with `clk_equ_sysclk`. The rate is sampled for each transaction, so

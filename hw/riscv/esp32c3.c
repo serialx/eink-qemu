@@ -370,7 +370,7 @@ static void esp32c3_machine_init(MachineState *machine)
     /* Initialize SoC */
     object_initialize_child(OBJECT(ms), "soc", &ms->soc, TYPE_ESP_RISCV_CPU);
     if (object_dynamic_cast(OBJECT(machine), TYPE_X3_MACHINE)) {
-        bool timed_flash = ms->flash_miss_ns && icount_enabled();
+        bool timed_flash = ms->flash_miss_ns != 0;
         const struct {
             const char *name;
             uint8_t ns;
@@ -394,6 +394,10 @@ static void esp32c3_machine_init(MachineState *machine)
             ms->soc.parent_obj.cycle_ps = 6250;
         }
         if (timed_flash) {
+            if (!icount_enabled()) {
+                error_report("flash-miss-ns requires -icount");
+                exit(1);
+            }
             ms->soc.parent_obj.flash_access_ns = esp32c3_flash_access_ns;
             ms->soc.parent_obj.flash_opaque = &ms->cache;
         }
