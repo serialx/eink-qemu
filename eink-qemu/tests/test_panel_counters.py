@@ -186,6 +186,17 @@ class PanelCounters(unittest.TestCase):
             send(0x92)
             send(0x11)
             self.assertFalse(q.prop('busy'))
+            # A window that runs past the glass into gate rows is not cropped.
+            send(0x61, 0, 8, 2, 88)  # 8 x 600
+            send(0x91)
+            send(0x90, 0, 0, 0, 7, 0, 0, 2, 87, 1)
+            send(0x10, *[0xff] * 600)
+            send(0x91)
+            send(0x90, 0, 0, 0, 7, 0, 0, 2, 15, 1)
+            send(0x92)
+            send(0x11)
+            self.assertFalse(q.prop('busy'))
+            send(0x61, 3, 24, 2, 88)
             window(0x10, 0xff)
             self.assertFalse(q.prop('busy'))
             send(0x11)
@@ -197,7 +208,8 @@ class PanelCounters(unittest.TestCase):
                 self.assertTrue(q.prop('busy'))
                 q.command('clock_step 1')
                 self.assertFalse(q.prop('busy'))
-                self.assertEqual(q.counters(), (1, 382000000))
+                # The overlapping DRF keeps the release edge and completes there.
+                self.assertEqual(q.counters(), (2, 382000000 + 143000000))
 
     @unittest.skipUnless(RISCV.exists(), 'build qemu-system-riscv32 first')
     def test_ssd1677_on_x4(self):

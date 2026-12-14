@@ -222,8 +222,11 @@ Waiting an extra 800 ms between inputs removed the short waits.
 
 The model reuses the preceding DRF duration for this pulse (19 frames at
 the measured fast setting). Trace it with `-trace enable=uc8279_stop_busy`.
-It adds no optical pass or completed DRF to the counters. During this
-pulse the model ignores another DRF to preserve the observed deadline.
+The pulse itself adds no optical pass or completed DRF to the counters.
+A DRF during the pulse does not move the observed deadline: the model
+shows its image and counts it as a refresh that completes when the pulse
+ends (`-trace enable=uc8279_stop_busy_drf`). A DTM1 window that covers the
+glass and continues into gate rows is not treated as cropped.
 This is a timing approximation. The probe cannot tell which overlapping
 commands the controller accepted or what appeared on the glass. Other
 waveforms have no measurements for this sequence. UC8279d is unchanged.

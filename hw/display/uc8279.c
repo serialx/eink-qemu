@@ -522,6 +522,13 @@ static bool uc8279_full_window(Uc8279State *s)
            s->win[3] + 1 == MIN(H, s->tres_h);
 }
 
+/* A window that reaches past the glass into gate rows still covers it. */
+static bool uc8279_covers_glass(Uc8279State *s)
+{
+    return !s->win[0] && !s->win[2] && s->win[1] + 1 >= MIN(W, s->tres_w) &&
+           s->win[3] + 1 >= MIN(H, s->tres_h);
+}
+
 /* A completed cropped DTM1 survives only a full PTL restore and PTOUT. */
 static void uc8253_old_tail(Uc8279State *s, uint8_t next)
 {
@@ -566,12 +573,20 @@ static void uc8279_command(Uc8279State *s, uint8_t c)
         int frames;
         uint64_t us;
 
-        /* An overlapping DRF did not move the observed release edge. */
-        if (s->stop_busy) {
-            break;
-        }
         frames = uc8279_refresh(s, row_frames);
         us = uc8279_refresh_us(s, frames);
+        /*
+         * An overlapping DRF did not move the observed release edge. Show
+         * its image and let it complete when the pulse ends.
+         */
+        if (s->stop_busy) {
+            trace_uc8279_stop_busy_drf(
+                timer_expire_time_ns(&s->busy_timer) / 1000 -
+                qemu_clock_get_us(QEMU_CLOCK_VIRTUAL));
+            s->refreshing = true;
+            s->refresh_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+            break;
+        }
         s->last_drf_us = us;
 
         trace_uc8279_refresh(row_frames[0], row_frames[1], row_frames[2],
@@ -665,7 +680,7 @@ static void uc8279_data(Uc8279State *s, uint8_t v)
             s->pos++;
             if (s->pos == wb * (ye - ys + 1)) {
                 s->cropped_old = s->uc8253 && s->cmd == 0x10 &&
-                                 s->partial && !uc8279_full_window(s);
+                                 s->partial && !uc8279_covers_glass(s);
                 trace_uc8279_plane_write(s->cmd, s->pos,
                     qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->plane_start_ns);
             }
