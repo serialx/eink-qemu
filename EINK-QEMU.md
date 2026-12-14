@@ -816,7 +816,8 @@ Notes:
   See [C3 flash timing](#c3-flash-timing) for scope and limitations.
 - X3 and X4 also offer an [experimental cycle model](#c3-instruction-cycles).
   For both features pass `-machine x3,cpu-cycle=on,flash-miss-ns=1944`
-  with `-icount shift=0`. Omit both properties to replay legacy records.
+  with `-icount shift=0`. Omit both properties for legacy CPU costs.
+  The [peripheral reset fix](#c3-peripheral-resets) still applies.
 - GPSPI2 completes CPU transfers on a virtual-clock timer. `SPI_CLOCK` selects
   an 80 MHz APB clock divided by `(clkdiv_pre + 1) * (clkcnt_n + 1)`, or 80 MHz
   directly with `clk_equ_sysclk`. The rate is sampled for each transaction, so
@@ -1006,21 +1007,38 @@ whole cache for zero length. This covers the IDF invalidation path after
 mapped flash writes and erases. Suspending access retains tags.
 
 TCG emits execution helpers at flash translation-block entry and on line
-crossings, including a four-byte instruction starting at byte 30. Integer
-loads from the data window are checked after successful access. Stores,
-ROM, IRAM, DMA and translation itself do not allocate flash lines. Misses
-advance virtual time through the existing icount stall mechanism. CPU cost
-scaling follows clock changes independently. The 10 MHz setting uses its
-own fill cost. Other rates use the fast cost. Timers are serviced at the
+crossings, including a four-byte instruction starting at byte 30. The last
+word of a line also fetches the following line when mapped. In a sweep of
+256 returns spaced 64 bytes apart the device reported 256 instruction
+misses at offsets 0 through 24 and 512 at offset 28, with autoload off.
+Mixed code and data conflict loops matched FIFO, including reverse walks,
+random order and rereads of the oldest entry.
+
+At 160 MHz the first requested word can arrive before refill completes.
+With enough independent IRAM work between requests, the measured delay
+fell to 104 cycles for data and 135 for instructions at offset zero.
+The model adds 32 cycles per four-byte word on the 80 MHz DIO bus, up
+to a 326-cycle service time. Another miss waits for any remaining service.
+The `flash-miss-ns` property scales these times relative to the 311-cycle
+stall in the tight scan. Other CPU rates use the entire configured
+penalty. Virtual time includes the prepaid current translation block,
+so the spacing of requests within that block is approximate.
+
+Integer loads from the data window are checked after successful access.
+Stores, ROM, IRAM, DMA and translation itself do not allocate flash lines.
+Misses advance virtual time through the existing icount stall mechanism.
+CPU costs follow clock changes independently. The 10 MHz setting uses
+its own fill cost. Other rates use the fast cost. Timers run at the
 next block boundary. A different number of polling iterations can change
 the executed instruction total even for unchanged guest code. The
 legacy ESP cycle CSR counts 160 MHz equivalent ticks at low CPU rates.
 Use a peripheral timer for elapsed time across frequency switches.
 
 This is a timing model. It does not refresh the emulator's backing copy of
-flash after arbitrary raw SPI commands. It omits speculative fetch, lock
-and preload operations, line-fill overlap and bus arbitration. Compare
-matched workloads with a fixed RTC and the same SD image. Use
+flash after arbitrary raw SPI commands. It omits cache locks, explicit
+preload, stalls on hits to partially filled lines and detailed bus
+arbitration. Compare matched workloads with a fixed RTC and the same
+SD image. Use
 `RISCV32_CC=riscv32-esp-elf-gcc python3 -m unittest eink-qemu.tests.test_c3_flash`
 to check cycle differences with a synthetic guest.
 
