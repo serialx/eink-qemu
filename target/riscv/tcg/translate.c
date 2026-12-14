@@ -115,6 +115,8 @@ typedef struct DisasContext {
     /* FRM is known to contain a valid value. */
     bool frm_valid;
     bool insn_start_updated;
+    unsigned cycle_ps, fraction_ps, cycles;
+    int previous_load, current_load, previous_rd, current_rd;
     const GPtrArray *decoders;
     /* zicfilp extension. fcfi_enabled, lp expected or not */
     bool fcfi_enabled;
@@ -348,6 +350,11 @@ static TCGv get_gpr(DisasContext *ctx, int reg_num, DisasExtend ext)
         return ctx->zero;
     }
 
+    if (reg_num == ctx->previous_load) {
+        ctx->cycles++;
+        ctx->previous_load = 0;
+    }
+
     switch (get_ol(ctx)) {
     case MXL_RV32:
         switch (ext) {
@@ -402,6 +409,7 @@ static TCGv dest_gprh(DisasContext *ctx, int reg_num)
 static void gen_set_gpr(DisasContext *ctx, int reg_num, TCGv t)
 {
     if (reg_num != 0) {
+        ctx->current_rd = reg_num;
         switch (get_ol(ctx)) {
         case MXL_RV32:
             tcg_gen_ext32s_tl(cpu_gpr[reg_num], t);
@@ -620,6 +628,7 @@ static void gen_jal(DisasContext *ctx, int rd, target_ulong imm)
 {
     TCGv succ_pc = dest_gpr(ctx, rd);
 
+    ctx->cycles++;
     /* check misaligned: */
     if (!riscv_cpu_allow_16bit_insn(ctx->cfg_ptr,
                                     ctx->priv_ver,
@@ -1280,6 +1289,11 @@ static void decode_opc(CPURISCVState *env, DisasContext *ctx)
     ctx->ol = ctx->xl;
 
     ctx->cur_insn_len = insn_len((uint16_t)opcode);
+    /* Approximate redirects to a 32-bit instruction on a halfword boundary. */
+    if (ctx->base.num_insns == 1 && ctx->cur_insn_len == 4 &&
+        (ctx->base.pc_next & 2)) {
+        ctx->cycles++;
+    }
     /* Charge on execution, including a 32-bit instruction at offset 30. */
     if (RISCV_CPU(ctx->cs)->flash_access_ns) {
         vaddr pc = ctx->base.pc_next;
@@ -1367,6 +1381,10 @@ static void riscv_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
         ctx->addr_signed = FIELD_EX32(tb_flags, TB_FLAGS, PM_SIGNEXTEND);
     }
     ctx->ztso = cpu->cfg.ext_ztso;
+    ctx->cycle_ps = cpu->cycle_ps;
+    ctx->fraction_ps = 0;
+    ctx->current_rd = 0;
+    ctx->current_load = 0;
     ctx->itrigger = FIELD_EX32(tb_flags, TB_FLAGS, ITRIGGER);
     ctx->bcfi_enabled = FIELD_EX32(tb_flags, TB_FLAGS, BCFI_ENABLED);
     ctx->fcfi_lp_expected = FIELD_EX32(tb_flags, TB_FLAGS, FCFI_LP_EXPECTED);
@@ -1380,6 +1398,9 @@ static void riscv_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
 
 static unsigned riscv_max_insn_cost(RISCVCPU *cpu)
 {
+    if (cpu->cycle_ps) {
+        return MIN(UINT16_MAX, DIV_ROUND_UP(8 * cpu->cycle_ps, 1000));
+    }
     unsigned extra = MAX(MAX(cpu->cost_load, cpu->cost_store),
                          MAX(MAX(cpu->cost_mul, cpu->cost_div),
                              cpu->cost_branch));
@@ -1396,6 +1417,12 @@ static unsigned riscv_tr_insn_cost(DisasContextBase *db, CPUState *cs)
     uint32_t op = ctx->opcode;
     unsigned extra = 0;
 
+    if (ctx->cycle_ps) {
+        unsigned ps = ctx->cycles * ctx->cycle_ps + ctx->fraction_ps;
+
+        ctx->fraction_ps = ps % 1000;
+        return MIN(UINT16_MAX, ps / 1000);
+    }
     if (ctx->cur_insn_len == 2) {
         unsigned quadrant = op & 3, funct3 = op >> 13;
         if ((quadrant == 0 || quadrant == 2) && funct3 == 2) {
@@ -1463,6 +1490,11 @@ static void riscv_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
     DisasContext *ctx = container_of(dcbase, DisasContext, base);
     CPURISCVState *env = cpu_env(cpu);
 
+    ctx->previous_rd = ctx->current_rd;
+    ctx->current_rd = 0;
+    ctx->previous_load = ctx->current_load;
+    ctx->current_load = 0;
+    ctx->cycles = 1;
     decode_opc(env, ctx);
     ctx->base.pc_next += ctx->cur_insn_len;
 
@@ -1509,6 +1541,15 @@ static void riscv_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
 {
     DisasContext *ctx = container_of(dcbase, DisasContext, base);
 
+    /*
+     * Carry the sub-ns part across blocks, even for single-insn TBs.
+     * Insert before the final instruction, which may branch or trap.
+     */
+    if (ctx->fraction_ps) {
+        tcg_ctx->emit_before_op = QTAILQ_NEXT(dcbase->insn_start, link);
+        gen_helper_c3_time(tcg_env, tcg_constant_i32(ctx->fraction_ps));
+        tcg_ctx->emit_before_op = NULL;
+    }
     switch (ctx->base.is_jmp) {
     case DISAS_TOO_MANY:
         gen_goto_tb(ctx, 0, 0);

@@ -103,6 +103,7 @@ static void gen_mulh_w(TCGv ret, TCGv s1, TCGv s2)
 static bool trans_mulh(DisasContext *ctx, arg_mulh *a)
 {
     REQUIRE_M_OR_ZMMUL(ctx);
+    ctx->cycles += 4;
     return gen_arith_per_ol(ctx, a, EXT_SIGN, gen_mulh, gen_mulh_w,
                             gen_mulh_i128);
 }
@@ -147,6 +148,7 @@ static void gen_mulhsu_w(TCGv ret, TCGv arg1, TCGv arg2)
 static bool trans_mulhsu(DisasContext *ctx, arg_mulhsu *a)
 {
     REQUIRE_M_OR_ZMMUL(ctx);
+    ctx->cycles += 4;
     return gen_arith_per_ol(ctx, a, EXT_NONE, gen_mulhsu, gen_mulhsu_w,
                             gen_mulhsu_i128);
 }
@@ -161,6 +163,7 @@ static void gen_mulhu(TCGv ret, TCGv s1, TCGv s2)
 static bool trans_mulhu(DisasContext *ctx, arg_mulhu *a)
 {
     REQUIRE_M_OR_ZMMUL(ctx);
+    ctx->cycles += 4;
     /* gen_mulh_w works for either sign as input. */
     return gen_arith_per_ol(ctx, a, EXT_ZERO, gen_mulhu, gen_mulh_w,
                             gen_mulhu_i128);
@@ -205,9 +208,18 @@ static void gen_div(TCGv ret, TCGv source1, TCGv source2)
     tcg_gen_div_tl(ret, temp1, temp2);
 }
 
+static void gen_div_cycles(DisasContext *ctx, int rs2, bool is_signed)
+{
+    if (ctx->cycle_ps) {
+        gen_helper_c3_div(tcg_env, get_gpr(ctx, rs2, EXT_NONE),
+                          tcg_constant_i32(is_signed));
+    }
+}
+
 static bool trans_div(DisasContext *ctx, arg_div *a)
 {
     REQUIRE_EXT(ctx, RVM);
+    gen_div_cycles(ctx, a->rs2, true);
     return gen_arith(ctx, a, EXT_SIGN, gen_div, gen_div_i128);
 }
 
@@ -242,6 +254,7 @@ static void gen_divu(TCGv ret, TCGv source1, TCGv source2)
 static bool trans_divu(DisasContext *ctx, arg_divu *a)
 {
     REQUIRE_EXT(ctx, RVM);
+    gen_div_cycles(ctx, a->rs2, false);
     return gen_arith(ctx, a, EXT_ZERO, gen_divu, gen_divu_i128);
 }
 
@@ -289,6 +302,7 @@ static void gen_rem(TCGv ret, TCGv source1, TCGv source2)
 static bool trans_rem(DisasContext *ctx, arg_rem *a)
 {
     REQUIRE_EXT(ctx, RVM);
+    gen_div_cycles(ctx, a->rs2, true);
     return gen_arith(ctx, a, EXT_SIGN, gen_rem, gen_rem_i128);
 }
 
@@ -324,6 +338,7 @@ static void gen_remu(TCGv ret, TCGv source1, TCGv source2)
 static bool trans_remu(DisasContext *ctx, arg_remu *a)
 {
     REQUIRE_EXT(ctx, RVM);
+    gen_div_cycles(ctx, a->rs2, false);
     return gen_arith(ctx, a, EXT_ZERO, gen_remu, gen_remu_i128);
 }
 

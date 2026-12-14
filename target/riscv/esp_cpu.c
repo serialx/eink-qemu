@@ -72,6 +72,21 @@ static uint64_t esp_cpu_get_cycles(ESPCPUCycleCounter *cc)
     return cc->cycles;
 }
 
+void esp_cpu_set_cycle_period(EspRISCVCPU *cpu, uint32_t period_ps)
+{
+    ESPCPUCycleCounter *counters[] = { &cpu->cc_machine, &cpu->cc_user };
+
+    for (int i = 0; i < ARRAY_SIZE(counters); i++) {
+        ESPCPUCycleCounter *cc = counters[i];
+
+        /* Finish the old epoch and preserve the fraction of a cycle. */
+        esp_cpu_get_cycles(cc);
+        cc->former_rem_cycles = cc->former_rem_cycles * period_ps / cc->divider;
+        cc->divider = period_ps;
+    }
+    cpu->parent_obj.cycle_ps = period_ps;
+}
+
 /**
  * Convert the given environment to an ESP CPU.
  * The environment is the field part of RISCVCPU, so retrieve the RISCVCPU address.
@@ -104,6 +119,14 @@ static RISCVException esp_cpu_csr_write(CPURISCVState *env, int csrno,
 {
     EspRISCVCPU *s = esp_cpu_riscv_to_cpu(env);
 
+    if (s->parent_obj.cycle_ps &&
+        (csrno == ESP_CPU_CSR_MCYCLE_U || csrno == ESP_CPU_CSR_MCYCLE_M)) {
+        ESPCPUCycleCounter *cc = csrno == ESP_CPU_CSR_MCYCLE_U ?
+                                 &s->cc_user : &s->cc_machine;
+
+        cc->former_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        cc->former_rem_cycles = 0;
+    }
     if (csrno == ESP_CPU_CSR_MCYCLE_U) {
         s->cc_user.cycles = new_value;
     } else if (csrno == ESP_CPU_CSR_MCYCLE_M) {
@@ -318,6 +341,12 @@ static void esp_cpu_reset_hold(Object *obj, ResetType type)
 
     if (klass->parent_phases.hold) {
         klass->parent_phases.hold(obj, type);
+    }
+    if (cpu->parent_obj.cycle_ps) {
+        cpu->parent_obj.cycle_remainder_ps = 0;
+        cpu->cc_user = cpu->cc_machine = (ESPCPUCycleCounter) {
+            .divider = cpu->parent_obj.cycle_ps,
+        };
     }
     cpu->irq_lines = 0;
     cpu->mie_enabled = 0;

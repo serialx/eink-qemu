@@ -144,6 +144,10 @@ static bool trans_jalr(DisasContext *ctx, arg_jalr *a)
     TCGv target_pc = tcg_temp_new();
     TCGv succ_pc = dest_gpr(ctx, a->rd);
 
+    ctx->cycles++;
+    if (a->rs1 && a->rs1 == ctx->previous_rd && !ctx->previous_load) {
+        ctx->cycles++;
+    }
     tcg_gen_addi_tl(target_pc, get_gpr(ctx, a->rs1, EXT_NONE), a->imm);
     tcg_gen_andi_tl(target_pc, target_pc, (target_ulong)-2);
 
@@ -301,6 +305,9 @@ static bool gen_branch(DisasContext *ctx, arg_b *a, TCGCond cond)
     ctx->pc_save = orig_pc_save;
 
     gen_set_label(l); /* branch taken */
+    if (ctx->cycle_ps) {
+        gen_helper_c3_time(tcg_env, tcg_constant_i32(2 * ctx->cycle_ps));
+    }
 
     if (!riscv_cpu_allow_16bit_insn(ctx->cfg_ptr,
                                     ctx->priv_ver,
@@ -367,6 +374,21 @@ static bool gen_load_tl(DisasContext *ctx, arg_lb *a, MemOp memop)
 
     tcg_gen_qemu_ld_tl(dest, addr, ctx->mem_idx, memop);
     gen_set_gpr(ctx, a->rd, dest);
+    if (ctx->cycle_ps) {
+        ctx->current_load = a->rd;
+        /* Back-to-back mapped data loads contend with mapped fetches. */
+        if (ctx->previous_load && (ctx->base.pc_next >> 24) == 0x42) {
+            TCGLabel *skip = gen_new_label();
+            TCGv offset = tcg_temp_new();
+
+            tcg_gen_subi_tl(offset, addr, 0x3c000000);
+            tcg_gen_brcondi_tl(TCG_COND_GEU, offset, 0x800000, skip);
+            gen_helper_c3_time(tcg_env, tcg_constant_i32(ctx->cycle_ps));
+            gen_set_label(skip);
+        }
+        gen_helper_c3_mem(tcg_env, addr, tcg_constant_i32(memop_size(memop)),
+                          tcg_constant_i32(0));
+    }
     if (RISCV_CPU(ctx->cs)->flash_access_ns) {
         TCGLabel *skip = gen_new_label();
         TCGv offset = tcg_temp_new();
@@ -496,6 +518,10 @@ static bool gen_store_tl(DisasContext *ctx, arg_sb *a, MemOp memop)
     }
 
     tcg_gen_qemu_st_tl(data, addr, ctx->mem_idx, memop);
+    if (ctx->cycle_ps) {
+        gen_helper_c3_mem(tcg_env, addr, tcg_constant_i32(memop_size(memop)),
+                          tcg_constant_i32(1));
+    }
     return true;
 }
 
@@ -972,6 +998,7 @@ static bool trans_pause(DisasContext *ctx, arg_pause *a)
 
 static bool trans_fence(DisasContext *ctx, arg_fence *a)
 {
+    ctx->cycles += 3;
     /* FENCE is a full memory barrier. */
     tcg_gen_mb(TCG_MO_ALL | TCG_BAR_SC);
     return true;
@@ -979,6 +1006,7 @@ static bool trans_fence(DisasContext *ctx, arg_fence *a)
 
 static bool trans_fence_i(DisasContext *ctx, arg_fence_i *a)
 {
+    ctx->cycles += 3;
     if (!ctx->cfg_ptr->ext_zifencei) {
         return false;
     }
@@ -995,6 +1023,9 @@ static bool trans_fence_i(DisasContext *ctx, arg_fence_i *a)
 
 static bool do_csr_post(DisasContext *ctx)
 {
+    if ((ctx->opcode >> 20) == CSR_MSTATUS) {
+        ctx->cycles += 3;
+    }
     /* The helper may raise ILLEGAL_INSN -- record binv for unwind. */
     decode_save_opc(ctx, 0);
     /* We may have changed important cpu state -- exit to main loop. */

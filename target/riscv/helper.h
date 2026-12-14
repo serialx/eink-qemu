@@ -1,5 +1,9 @@
 DEF_HELPER_FLAGS_3(flash_access, TCG_CALL_NO_RWG, void, env, tl, i32)
 
+DEF_HELPER_FLAGS_2(c3_time, TCG_CALL_NO_RWG, void, env, i32)
+DEF_HELPER_FLAGS_3(c3_div, TCG_CALL_NO_RWG, void, env, tl, i32)
+DEF_HELPER_FLAGS_4(c3_mem, TCG_CALL_NO_RWG, void, env, tl, i32, i32)
+
 /* Exceptions */
 DEF_HELPER_2(raise_exception, noreturn, env, i32)
 
