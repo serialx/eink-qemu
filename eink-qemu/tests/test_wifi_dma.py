@@ -25,6 +25,12 @@ class WifiHarness(boot.StockBootHarness):
         self.assertEqual(self.read(WIFI + 0xd14), 1)
         self.assertIsNone(self.proc.poll())
 
+    def link_rx(self, desc):
+        # The driver links its list and then enables RX (IN_STATUS bit 31);
+        # it clears that bit again before it frees the list.
+        self.write(WIFI + 0x88, desc)
+        self.write(WIFI + 0x84, 1 << 31)
+
     def errors(self):
         self.err.seek(0)
         return self.err.read().decode(errors='replace')
@@ -69,7 +75,7 @@ class WifiDMA(WifiHarness):
         self.write(rx_desc + 8, 0)
         sentinel = bytes([0xa5]) * 512
         self.command(f'write {rx_buffer:#x} 512 0x{sentinel.hex()}')
-        self.write(WIFI + 0x88, rx_desc)
+        self.link_rx(rx_desc)
         # A guest SoftAP beacon elicits a probe request from the fake station.
         self.post(b'\x80' + bytes(23 + 12) + b'\x00\x04test' + bytes(4))
         self.command('clock_step 10000000')
@@ -84,7 +90,7 @@ class WifiDMA(WifiHarness):
         self.write(rx_desc + 4, rx_buffer)
         self.write(rx_desc + 8, 0)
         self.write(rx_buffer + 512, 0xa5a5a5a5)
-        self.write(WIFI + 0x88, rx_desc)
+        self.link_rx(rx_desc)
         self.post(b'\x80' + bytes(23 + 12) + b'\x00\x20' + b'x' * 32 + bytes(4))
         self.command('clock_step 10000000')
         length = (self.read(rx_desc) >> 12) & 0xfff
@@ -93,6 +99,61 @@ class WifiDMA(WifiHarness):
         self.assertEqual(self.read(rx_buffer + 512), 0xa5a5a5a5)
         self.assertEqual(self.read(WIFI + 0xc3c) & 0x1004000, 0x1004000)
         self.assertNotIn('Wi-Fi malformed', self.errors())
+
+    def test_rx_frame_is_dropped_while_rx_is_disabled(self):
+        rx_desc, rx_buffer = DESC + 0x100, BUFFER + 0x2000
+        self.write(rx_desc, (1 << 31) | 512)
+        self.write(rx_desc + 4, rx_buffer)
+        self.write(rx_desc + 8, 0)
+        sentinel = bytes([0xa5]) * 512
+        self.command(f'write {rx_buffer:#x} 512 0x{sentinel.hex()}')
+        # Linked, but IN_STATUS bit 31 is clear: the driver is about to free
+        # this list, and a frame that arrives now must not be written anywhere.
+        self.write(WIFI + 0x88, rx_desc)
+        self.post(b'\x80' + bytes(23 + 12) + b'\x00\x20' + b'x' * 32 + bytes(4))
+        self.command('clock_step 10000000')
+        self.assertEqual(self.read(rx_desc), (1 << 31) | 512)
+        self.assertEqual(self.read(WIFI + 0xc3c) & 0x1004000, 0)
+        self.assertEqual(bytes.fromhex(
+            self.command(f'read {rx_buffer:#x} 512')[0][2:]), sentinel)
+
+    def test_rx_descriptor_without_owner_is_left_alone(self):
+        rx_desc, rx_buffer = DESC + 0x100, BUFFER + 0x2000
+        # owner clear: a block the driver took back, or memory that is no
+        # longer a descriptor at all.
+        self.write(rx_desc, 512)
+        self.write(rx_desc + 4, rx_buffer)
+        self.write(rx_desc + 8, 0)
+        sentinel = bytes([0xa5]) * 512
+        self.command(f'write {rx_buffer:#x} 512 0x{sentinel.hex()}')
+        self.link_rx(rx_desc)
+        self.post(b'\x80' + bytes(23 + 12) + b'\x00\x20' + b'x' * 32 + bytes(4))
+        self.command('clock_step 10000000')
+        self.assertEqual(self.read(rx_desc), 512)
+        self.assertEqual(self.read(WIFI + 0x8c), rx_desc)
+        self.assertEqual(self.read(WIFI + 0xc3c) & 0x1004000, 0)
+        self.assertEqual(bytes.fromhex(
+            self.command(f'read {rx_buffer:#x} 512')[0][2:]), sentinel)
+        self.assertIn('not owned by the MAC', self.errors())
+
+    def test_rx_delivery_returns_the_descriptor_to_the_driver(self):
+        rx_desc, rx_buffer = DESC + 0x100, BUFFER + 0x2000
+        self.write(rx_desc, (1 << 31) | 512)
+        self.write(rx_desc + 4, rx_buffer)
+        self.write(rx_desc + 8, 0)
+        self.link_rx(rx_desc)
+        self.post(b'\x80' + bytes(23 + 12) + b'\x00\x20' + b'x' * 32 + bytes(4))
+        self.command('clock_step 10000000')
+        word = self.read(rx_desc)
+        length = (word >> 12) & 0xfff
+        self.assertGreater(length, 32)
+        self.assertLessEqual(length, 512)
+        # eof set, owner back to the driver, and the cursor stopped at the
+        # end of the list (NEXT_RX_DSCR 0, LAST_RX_DSCR the filled block).
+        self.assertEqual(word & (1 << 31), 0)
+        self.assertEqual(word & (1 << 30), 1 << 30)
+        self.assertEqual(self.read(WIFI + 0x90), rx_desc)
+        self.assertEqual(self.read(WIFI + 0x8c), 0)
 
 
 class WifiActionFrames(WifiHarness):
@@ -137,7 +198,7 @@ class WifiActionFrames(WifiHarness):
             self.write(desc, (1 << 31) | 256)
             self.write(desc + 4, buffers + index * 256)
             self.write(desc + 8, desc + 12 if index + 1 < count else 0)
-        self.write(WIFI + 0x88, descriptors)
+        self.link_rx(descriptors)
         header = b'\xff' * 6 + bytes.fromhex('123456789abc') + b'\xa0\x0d'
         packets = [header + bytes([index]) * 32 + bytes(4)
                    for index in range(count)]
@@ -160,6 +221,92 @@ class WifiActionFrames(WifiHarness):
         # A later packet must also arrive after the burst has fully drained.
         self.assertEqual(self.inject(header + b'after-burst' + bytes(4))[72:-4],
                          b'after-burst')
+
+    def test_rx_stops_at_the_end_of_the_list_until_the_driver_relinks(self):
+        desc, buf = DESC + 0x100, BUFFER + 0x2000
+        self.write(desc, (1 << 31) | 256)
+        self.write(desc + 4, buf)
+        self.write(desc + 8, 0)
+        self.link_rx(desc)
+        header = b'\xff' * 6 + bytes.fromhex('123456789abc') + b'\xa0\x0d'
+        packets = [header + bytes([index]) * 32 + bytes(4) for index in range(2)]
+        self.net.sendall(b''.join(struct.pack('!I', len(p)) + p for p in packets))
+        time.sleep(0.05)  # Let host I/O run without draining the virtual timer.
+        # The first frame fills the only block; the second finds the list ended.
+        for _ in range(20):
+            self.command('clock_step 1000000')
+            time.sleep(0.005)
+        self.assertEqual((self.read(desc) >> 12) & 0xfff, 48 + 24 + 32 + 4)
+        self.assertIn('no descriptor left in the list', self.errors())
+        self.assertEqual(self.read(WIFI + 0x8c), 0)
+        self.assertEqual(self.read(WIFI + 0x90), desc)
+        data = bytes.fromhex(self.command(f'read {buf:#x} 256')[0][2:])
+        self.assertEqual(data[72:104], bytes(32))
+        # The driver links the next block and the frames flow again.
+        next_desc, next_buf = desc + 0x100, buf + 0x400
+        self.write(next_desc, (1 << 31) | 256)
+        self.write(next_desc + 4, next_buf)
+        self.write(next_desc + 8, 0)
+        self.write(WIFI + 0x88, next_desc)
+        self.net.sendall(struct.pack('!I', len(packets[1])) + packets[1])
+        time.sleep(0.05)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            self.command('clock_step 1000000')
+            if (self.read(next_desc) >> 12) & 0xfff:
+                break
+            time.sleep(0.005)
+        else:
+            self.fail('frame not delivered after the relink')
+        data = bytes.fromhex(self.command(f'read {next_buf:#x} 256')[0][2:])
+        self.assertEqual(data[72:104], bytes([1]) * 32)
+        self.assertEqual(self.read(desc) >> 31, 0)
+
+    def test_rx_resumes_on_a_reload_request_once_the_tail_is_linked(self):
+        desc, buf = DESC + 0x100, BUFFER + 0x2000
+        self.write(desc, (1 << 31) | 256)
+        self.write(desc + 4, buf)
+        self.write(desc + 8, 0)
+        self.link_rx(desc)
+        header = b'\xff' * 6 + bytes.fromhex('123456789abc') + b'\xa0\x0d'
+        packets = [header + bytes([index]) * 32 + bytes(4) for index in range(2)]
+        self.net.sendall(struct.pack('!I', len(packets[0])) + packets[0])
+        time.sleep(0.05)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            self.command('clock_step 1000000')
+            if (self.read(desc) >> 12) & 0xfff:
+                break
+            time.sleep(0.005)
+        else:
+            self.fail('first frame not delivered')
+        self.assertEqual(self.read(WIFI + 0x8c), 0)
+        # The driver sets IN_STATUS bit 0 after every block it appends, then
+        # polls NEXT_RX_DSCR. With nothing linked behind the filled block
+        # the request changes nothing.
+        self.write(WIFI + 0x84, (1 << 31) | 1)
+        self.assertEqual(self.read(WIFI + 0x8c), 0)
+        # Once the block is linked behind it, the same request moves the cursor.
+        next_desc, next_buf = desc + 0x100, buf + 0x400
+        self.write(next_desc, (1 << 31) | 256)
+        self.write(next_desc + 4, next_buf)
+        self.write(next_desc + 8, 0)
+        self.write(desc + 8, next_desc)
+        self.write(WIFI + 0x84, (1 << 31) | 1)
+        self.assertEqual(self.read(WIFI + 0x8c), next_desc)
+        self.net.sendall(struct.pack('!I', len(packets[1])) + packets[1])
+        time.sleep(0.05)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            self.command('clock_step 1000000')
+            if (self.read(next_desc) >> 12) & 0xfff:
+                break
+            time.sleep(0.005)
+        else:
+            self.fail('frame not delivered after the reload request')
+        data = bytes.fromhex(self.command(f'read {next_buf:#x} 256')[0][2:])
+        self.assertEqual(data[72:104], bytes([1]) * 32)
+        self.assertEqual(self.read(desc) >> 31, 0)
 
     def test_station_data_preserves_ethernet_addresses(self):
         ap = bytes.fromhex('100100c40a56')
@@ -222,7 +369,7 @@ class WifiActionFrames(WifiHarness):
         self.write(desc + 8, 0)
         sentinel = bytes([0xa5]) * 2048
         self.command(f'write {buf:#x} 2048 0x{sentinel.hex()}')
-        self.write(WIFI + 0x88, desc)
+        self.link_rx(desc)
         if packet is not None:
             self.net.sendall(struct.pack('!I', len(packet)) + packet)
         deadline = time.monotonic() + 5

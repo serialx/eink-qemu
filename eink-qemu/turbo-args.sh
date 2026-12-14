@@ -19,7 +19,11 @@ case "$1" in
 esac
 # Retain spacing so the guest can service each RX interrupt.
 printf '%s\n' -global esp32_wifi.rx-frame-us=500
-case "$1" in
+panel_board=$1
+if [ "$1" = x4 ] && [ "${2:-ssd1677}" != ssd1677 ]; then
+    panel_board=x4pro
+fi
+case "$panel_board" in
     x3)
         for property in frame-us refresh-overhead-us; do
             printf '%s\n' -global "uc8279.$property=0"

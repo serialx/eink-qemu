@@ -157,6 +157,10 @@ config MAC_PVG_PCI
 config ESP_RGB
     bool
 
+config UC8179
+    bool
+    depends on SSI
+
 config SSD1677
     bool
     depends on SSI

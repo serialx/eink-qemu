@@ -478,7 +478,7 @@ async fn start(window: tauri::WebviewWindow, app: State<'_, App>, request: Reque
     if flash.len() != FLASH_SIZE {
         return Err(AppError::new("EINVAL", "The composed flash image must be 16 MiB."));
     }
-    let options: StartOptions = request
+    let mut options: StartOptions = request
         .headers()
         .get("x-options")
         .and_then(|value| value.to_str().ok())
@@ -490,6 +490,8 @@ async fn start(window: tauri::WebviewWindow, app: State<'_, App>, request: Reque
     if !settings::PANELS.contains(&options.panel.as_str()) {
         return Err(AppError::new("EINVAL", format!("Unknown X4 Pro panel: {}.", options.panel)));
     }
+    // The desktop panel preference belongs to the X4 Pro.
+    if options.machine == "x4" { options.panel = "ssd1677".into(); }
     let flash = flash.clone();
     let _bridge_gate = app.bridge.gate.lock().await;
     if app.session.info().state != "idle" { return Err(AppError::busy()); }

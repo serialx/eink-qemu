@@ -303,6 +303,14 @@ and `.eh_frame` and Xtensa through its register windows. The desktop app's
 `core/src/trace.rs` reads that format. Boot to the first X3 `[MEM]` line
 took 10.77 s instead of 10.57 s with the plugin (mean of three runs).
 
+For a completed capture, pass `out=FILE` with a fresh path. The plugin refuses
+to overwrite either FILE or FILE.done. The binary HTRC v2 records are unchanged.
+On orderly exit it syncs and closes FILE, then writes a durable text receipt
+to FILE.done containing `HTRC-DONE-1 count sha256 start_us end_us`. The count
+excludes the header. The SHA-256 covers the entire file including the header,
+and both times are microseconds since the Unix epoch. A missing receipt means
+the capture has no completion confirmation.
+
 ### Panel bus trace
 
 Build the contrib plugins with plugins enabled. On a native system emulator,
@@ -316,7 +324,7 @@ wiring below and treats all command bytes as opaque.
 | Machine | Panel selection | CS / DC |
 | --- | --- | --- |
 | `-M x3` | UC8253 by default, UC8279d with `-global uc8279.uc8253=off` | 21 / 4 |
-| `-M x4` | SSD1677 | 21 / 4 |
+| `-M x4` | SSD1677 by default, `panel=uc8179` or `panel=uc8279-68` on the machine | 21 / 4 |
 | `-M x4pro` | `panel=uc8279-68` (default) or `panel=uc8179` on the machine | 13 / 18 |
 
 The public plugin API identifies the CPU target, so use the observer only on
@@ -324,8 +332,9 @@ these machines. Each CS-low interval produces one line with space-separated
 fields: concatenated lowercase hex command bytes (or `-`), decimal MOSI byte
 count, and SHA-256. The hash input is two bytes per transmitted byte: DC
 (`00` command or `01` data), then the FIFO byte. Empty intervals count.
-`RESET <unix_us>` marks CPU 0 executing its ROM reset vector. Compare resets
-by position if wall-clock times differ. An orderly capture ends with `END`.
+`RESET` marks CPU 0 executing its ROM reset vector; the observer then reads
+the GPIO and SPI registers back, so a reset that leaves the peripherals
+alone is followed correctly. An orderly capture ends with `END`.
 Reject the whole trace if `INVALID` or `INCOMPLETE` occurs, or `END` is absent.
 
 The observer reconstructs full-byte GPSPI2 FIFO transfers from guest CPU
@@ -975,6 +984,11 @@ X4MACHINE=x4 eink-qemu/wasm/run-node.sh flash-x4.bin sd.img
 Merged images preserve their bootloader, partition table, NVS and app bytes.
 App-only X4 images use the bundled bootloader and Arduino-ESP32 partition table
 without forcing X3 detection in NVS.
+
+Select a C3 X4 panel with `eink-qemu run --machine x4 --panel uc8179`
+or `X4MACHINE=x4 X4PANEL=uc8179` in the native and Node launchers.
+Choices are `ssd1677` (default), `uc8179` and `uc8279-68`. The UltraChip
+models support the FLG and revision probes on GPIO8 (clock) and GPIO10 (data).
 
 The X4 SSD1677 model supports framebuffer writes, RAM windows and active-high
 BUSY. Refresh timing is simplified and ghosting is not modeled. The console

@@ -113,6 +113,9 @@ struct Uc8279State {
     bool in_reset;
     bool asleep;
     bool busy;
+    bool cropped_old;
+    bool stop_busy;
+    uint64_t last_drf_us;
     bool refreshing;        /* BUSY belongs to a DRF */
     int64_t refresh_start_ns;
     uint64_t refreshes;     /* completed DRFs, and their BUSY time, since start */
@@ -152,6 +155,7 @@ static const uint8_t uc8279_ver[] = { 0x00, 0x03, 0x66, 0x00, 0x00 };
 static void uc8279_set_busy(Uc8279State *s, uint64_t us)
 {
     s->refreshing = false;
+    s->stop_busy = false;
     s->busy = true;
     qemu_set_irq(s->busy_n, 0);
     timer_mod(&s->busy_timer, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + us);
@@ -166,6 +170,7 @@ static void uc8279_busy_done(void *opaque)
         s->refresh_ns += qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->refresh_start_ns;
     }
     s->busy = false;
+    s->stop_busy = false;
     qemu_set_irq(s->busy_n, 1);
 }
 
@@ -510,8 +515,44 @@ static void uc8279_set_window(Uc8279State *s, int xs, int xe, int ys, int ye)
     s->win[3] = MIN(ye, RAM_H - 1);
 }
 
+static bool uc8279_full_window(Uc8279State *s)
+{
+    /* TRES can include gate rows outside the visible glass. */
+    return !s->win[0] && !s->win[2] && s->win[1] + 1 == MIN(W, s->tres_w) &&
+           s->win[3] + 1 == MIN(H, s->tres_h);
+}
+
+/* A window that reaches past the glass into gate rows still covers it. */
+static bool uc8279_covers_glass(Uc8279State *s)
+{
+    return !s->win[0] && !s->win[2] && s->win[1] + 1 >= MIN(W, s->tres_w) &&
+           s->win[3] + 1 >= MIN(H, s->tres_h);
+}
+
+/* A completed cropped DTM1 survives only a full PTL restore and PTOUT. */
+static void uc8253_old_tail(Uc8279State *s, uint8_t next)
+{
+    if ((s->cmd == 0x10 && next == 0x91) ||
+        (s->cmd == 0x91 && next == 0x90)) {
+        return;
+    }
+    if (s->cmd == 0x90 && next == 0x92 && s->pos == 9 &&
+        uc8279_full_window(s) && (s->winbuf[8] & 1)) {
+        return;
+    }
+    if (s->cmd == 0x92 && next == 0x11 && !s->busy && s->last_drf_us) {
+        trace_uc8279_stop_busy(s->last_drf_us);
+        uc8279_set_busy(s, s->last_drf_us);
+        s->stop_busy = true;
+    }
+    s->cropped_old = false;
+}
+
 static void uc8279_command(Uc8279State *s, uint8_t c)
 {
+    if (s->cropped_old) {
+        uc8253_old_tail(s, c);
+    }
     s->cmd = c;
     s->pos = 0;
     s->rd = NULL;
@@ -529,8 +570,24 @@ static void uc8279_command(Uc8279State *s, uint8_t c)
         break;
     case 0x12: {    /* DRF */
         int row_frames[LUT_ROWS];
-        int frames = uc8279_refresh(s, row_frames);
-        uint64_t us = uc8279_refresh_us(s, frames);
+        int frames;
+        uint64_t us;
+
+        frames = uc8279_refresh(s, row_frames);
+        us = uc8279_refresh_us(s, frames);
+        /*
+         * An overlapping DRF did not move the observed release edge. Show
+         * its image and let it complete when the pulse ends.
+         */
+        if (s->stop_busy) {
+            trace_uc8279_stop_busy_drf(
+                timer_expire_time_ns(&s->busy_timer) / 1000 -
+                qemu_clock_get_us(QEMU_CLOCK_VIRTUAL));
+            s->refreshing = true;
+            s->refresh_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+            break;
+        }
+        s->last_drf_us = us;
 
         trace_uc8279_refresh(row_frames[0], row_frames[1], row_frames[2],
                              row_frames[3], row_frames[4], s->pll,
@@ -622,6 +679,8 @@ static void uc8279_data(Uc8279State *s, uint8_t v)
             s->ram[s->cmd == 0x10 ? PLANE_OLD : PLANE_NEW][row][xs / 8 + s->pos % wb] = v;
             s->pos++;
             if (s->pos == wb * (ye - ys + 1)) {
+                s->cropped_old = s->uc8253 && s->cmd == 0x10 &&
+                                 s->partial && !uc8279_covers_glass(s);
                 trace_uc8279_plane_write(s->cmd, s->pos,
                     qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->plane_start_ns);
             }
@@ -733,6 +792,8 @@ static void uc8279_reset_regs(Uc8279State *s)
     s->cdi = 0x31;
     s->pll = s->uc8253 ? 0x09 : 0x0f;
     s->partial = false;
+    s->cropped_old = false;
+    s->last_drf_us = 0;
     s->tres_w = RAM_W;
     s->tres_h = RAM_H;
     uc8279_set_window(s, 0, RAM_W - 1, 0, RAM_H - 1);
