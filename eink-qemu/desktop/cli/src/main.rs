@@ -208,9 +208,9 @@ pub struct RunArgs {
     /// Board: x3, x4, x4pro or picco. Default: filename hint, else the chip's default (ESP32-C3 = x3, ESP32-S3 = x4pro).
     #[arg(long, value_parser = ["x3", "x4", "x4pro", "picco"])]
     pub machine: Option<String>,
-    /// X4 Pro display panel: uc8279-68 or uc8179.
-    #[arg(long, default_value = "uc8279-68", value_parser = ["uc8279-68", "uc8179"])]
-    pub panel: String,
+    /// Display panel for X4 (default ssd1677) or X4 Pro (default uc8279-68).
+    #[arg(long, value_parser = ["ssd1677", "uc8279-68", "uc8179"])]
+    pub panel: Option<String>,
     /// Partition table for an app .bin or a build directory: the firmware's partitions.csv or its binary table.
     /// Default for an app: Arduino-ESP32's 16 MB table (the Picco's stock layout on --machine picco).
     #[arg(long, value_name = "CSV|BIN")]
@@ -259,7 +259,7 @@ pub struct RunArgs {
     /// Simulate e-ink ghosting (screenshots then depend on history).
     #[arg(long)]
     pub ghosting: bool,
-    /// Animate panel refreshes (X3, X4 Pro); off by default so frames are final images.
+    /// Animate UltraChip panel refreshes; off by default so frames are final images.
     #[arg(long)]
     pub animate: bool,
     /// Enable Wi-Fi (NAT by default; no host setup needed).
