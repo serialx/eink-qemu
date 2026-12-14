@@ -49,6 +49,8 @@ typedef struct ESP32C3ClockState {
     uint32_t sysclk;
     uint32_t bt_lpck_div_int;
     uint32_t bt_lpck_div_frac;
+    uint32_t perip_rst_en0;
+    DeviceState *reset_devices[32];
     CPUState *cpu;
     uint32_t cpu_hz;
 

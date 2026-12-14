@@ -180,6 +180,7 @@ static void usb_jtag_reset_hold(Object *obj, ResetType type)
     s->int_ena = 0;
     s->frame = 0;
     fifo8_reset(&s->rx);
+    qemu_irq_lower(s->irq);
     timer_mod(&s->sof_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 1);
 }
 
