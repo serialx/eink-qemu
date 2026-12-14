@@ -425,7 +425,9 @@ static void esp_t0_config_update(ESPT0State* t0, uint32_t value)
     }
 
     /* Calculate the new frequency */
-    const uint32_t new_divider = FIELD_EX32(value, TIMG_T0CONFIG, DIVIDER);
+    /* TRM: a DIVIDER of 0 divides by 65536, and 1 divides by 2, like 2. */
+    const uint32_t field = FIELD_EX32(value, TIMG_T0CONFIG, DIVIDER);
+    const uint32_t new_divider = field == 0 ? 65536 : (field == 1 ? 2 : field);
     const uint64_t new_clk = FIELD_EX32(value, TIMG_T0CONFIG, USE_XTAL) ? ESP_XTAL_CLK : ESP_APB_CLK;
     const uint64_t new_freq = new_clk / new_divider;
     if (new_freq != t0->counter.frequency) {
