@@ -210,3 +210,23 @@ which is a candidate explanation for 459 ms, not a verified attribution.
 POF remains at 2 ms until measured. Temperature, voltage, partial gate range,
 unequal LUT rows, PLL ratios, and repeated PON while already powered require
 separate device experiments; this first fit does not calibrate those effects.
+
+## Data Stop after a cropped UC8253 old-plane write
+
+An X3 GPIO probe sampled BUSY_N before and after each command. After a
+completed cropped DTM1, PTIN, full visible PTL with PT_SCAN, and PTOUT,
+the pin stayed high until Data Stop (0x11). It then went low for 382 ms.
+Full DTM1 with Data Stop and cropped DTM1 ending at PTOUT stayed ready.
+A subsequent DRF 239 ms into one pulse saw the pin rise 143 ms later.
+Waiting an extra 800 ms between inputs removed the short waits.
+
+The model reuses the preceding DRF duration for this pulse (19 frames at
+the measured fast setting). Trace it with `-trace enable=uc8279_stop_busy`.
+The pulse itself adds no optical pass or completed DRF to the counters.
+A DRF during the pulse does not move the observed deadline: the model
+shows its image and counts it as a refresh that completes when the pulse
+ends (`-trace enable=uc8279_stop_busy_drf`). A DTM1 window that covers the
+glass and continues into gate rows is not treated as cropped.
+This is a timing approximation. The probe cannot tell which overlapping
+commands the controller accepted or what appeared on the glass. Other
+waveforms have no measurements for this sequence. UC8279d is unchanged.

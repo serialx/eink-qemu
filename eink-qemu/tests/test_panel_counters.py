@@ -21,7 +21,7 @@ PANEL = '/machine/peripheral/panel'
 
 
 class Qtest:
-    def __init__(self, case, qemu, machine):
+    def __init__(self, case, qemu, machine, extra=()):
         self.case = case
         directory = tempfile.TemporaryDirectory()
         case.addCleanup(directory.cleanup)
@@ -41,7 +41,8 @@ class Qtest:
         self.proc = subprocess.Popen([
             str(qemu), '-L', str(ROOT / 'pc-bios'), '-machine', machine,
             '-accel', 'qtest', '-display', 'none', '-monitor', 'none',
-            '-serial', 'none', '-nic', 'none', '-qtest', 'stdio', *drive,
+            '-serial', 'none', '-nic', 'none', '-qtest', 'stdio',
+            *drive, *extra,
             '-chardev', f'pipe,id=qmp,path={monitor}', '-mon', 'chardev=qmp,mode=control',
         ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, text=True, bufsize=1)
         case.addCleanup(self.stop)
@@ -94,8 +95,8 @@ class Qtest:
     def pin(self, name, value):
         self.command(f'set_irq_in {PANEL} {name} 0 {value}')
 
-    def uc_command(self, value):
-        self.pin('dc', 0)
+    def uc_command(self, value, data=False):
+        self.pin('dc', int(data))
         for bit in range(7, -1, -1):
             self.pin('sclk', 0)
             self.pin('sda', (value >> bit) & 1)
@@ -142,6 +143,73 @@ class PanelCounters(unittest.TestCase):
     @unittest.skipUnless(RISCV.exists(), 'build qemu-system-riscv32 first')
     def test_uc8253_on_x3(self):
         self.check_ultrachip(RISCV, 'x3', rst_cancels=False)
+
+    @unittest.skipUnless(RISCV.exists(), 'build qemu-system-riscv32 first')
+    def test_old_plane_data_stop(self):
+        for uc8253 in (True, False):
+            q = Qtest(self, RISCV, 'x3', [
+                '-global', 'uc8279.busy-ms=382',
+                '-global', 'uc8279.uc8253=' + ('on' if uc8253 else 'off')])
+            q.pin('rst', 0)
+            q.pin('rst', 1)
+            q.pin('ssi-gpio-cs', 0)
+
+            def send(cmd, *data):
+                q.uc_command(cmd)
+                for byte in data:
+                    q.uc_command(byte, data=True)
+
+            def window(plane, *payload):
+                send(0x91)
+                send(0x90, 0, 0, 0, 7, 0, 0, 0, 0, 1)
+                send(plane, *payload)
+                send(0x91)
+                send(0x90, 0, 0, 3, 23, 0, 0, 2, 15, 1)
+                send(0x92)
+
+            send(0x61, 0, 16, 0, 1)
+            send(0x12)
+            q.command('clock_step 382000000')
+            self.assertEqual(q.counters(), (1, 382000000))
+            send(0x10, 0xff, 0xff)
+            send(0x11)
+            self.assertFalse(q.prop('busy'))
+            send(0x61, 3, 24, 2, 88)  # 792 x 600, 528 visible rows
+            window(0x13, 0xff)
+            send(0x11)
+            self.assertFalse(q.prop('busy'))
+            window(0x10)
+            send(0x11)
+            self.assertFalse(q.prop('busy'))
+            window(0x10, 0xff)
+            send(0x91)  # A subsequent command disarms the old tail.
+            send(0x92)
+            send(0x11)
+            self.assertFalse(q.prop('busy'))
+            # A window that runs past the glass into gate rows is not cropped.
+            send(0x61, 0, 8, 2, 88)  # 8 x 600
+            send(0x91)
+            send(0x90, 0, 0, 0, 7, 0, 0, 2, 87, 1)
+            send(0x10, *[0xff] * 600)
+            send(0x91)
+            send(0x90, 0, 0, 0, 7, 0, 0, 2, 15, 1)
+            send(0x92)
+            send(0x11)
+            self.assertFalse(q.prop('busy'))
+            send(0x61, 3, 24, 2, 88)
+            window(0x10, 0xff)
+            self.assertFalse(q.prop('busy'))
+            send(0x11)
+            self.assertEqual(q.prop('busy'), uc8253)
+            if uc8253:
+                q.command('clock_step 239000000')
+                send(0x12)
+                q.command('clock_step 142999999')
+                self.assertTrue(q.prop('busy'))
+                q.command('clock_step 1')
+                self.assertFalse(q.prop('busy'))
+                # The overlapping DRF keeps the release edge and completes there.
+                self.assertEqual(q.counters(), (2, 382000000 + 143000000))
 
     @unittest.skipUnless(RISCV.exists(), 'build qemu-system-riscv32 first')
     def test_ssd1677_on_x4(self):
