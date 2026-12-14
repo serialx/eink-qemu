@@ -71,6 +71,7 @@ typedef struct {
     MemoryRegion iomem;
 
     uint32_t miss_ns, slow_miss_ns;
+    int64_t fill_end_ns;
     uint32_t tags[64][8];
     bool         icache_enable;
     hwaddr       dcache_base;
