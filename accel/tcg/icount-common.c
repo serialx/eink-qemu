@@ -121,6 +121,19 @@ void icount_add_stall(CPUState *cpu, uint64_t ns)
     cpu_exit(cpu);
 }
 
+void icount_consume_ticks(CPUState *cpu, uint32_t ticks)
+{
+    /*
+     * Preserve the asynchronous exit bits and never wrap a small budget.
+     * A deadline crossed here must break chaining at the next TB boundary.
+     */
+    if (ticks <= cpu->neg.icount_decr.u16.low) {
+        cpu->neg.icount_decr.u16.low -= ticks;
+    } else {
+        icount_add_stall(cpu, icount_to_ns(ticks));
+    }
+}
+
 int64_t icount_get_progress_ns(CPUState *cpu)
 {
     unsigned start;
