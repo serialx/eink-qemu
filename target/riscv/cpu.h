@@ -582,6 +582,8 @@ struct ArchCPU {
     uint64_t (*flash_access_ns)(void *opaque, uint32_t addr, unsigned size,
                                 unsigned scale);
     void *flash_opaque;
+    /* Nonzero only for cycle-timed C3 boards. */
+    uint32_t cycle_ps, cycle_remainder_ps;
     RISCVSATPModes satp_modes;
 
     QEMUTimer *pmu_timer;

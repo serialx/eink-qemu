@@ -80,6 +80,8 @@ typedef struct EspRISCVCPU {
     void *mie_changed_opaque;
 } EspRISCVCPU;
 
+void esp_cpu_set_cycle_period(EspRISCVCPU *cpu, uint32_t period_ps);
+
 /**
  * Register a callback to be invoked after every guest write to the mie CSR.
  * Only meaningful when mie_as_bitmap is true on this CPU. The callback is

@@ -89,6 +89,7 @@ struct Esp32C3MachineState {
     ESP32S3GPIOState gpio;      /* eink-qemu: the S3 model, same register map, real pins */
     ESP32C3CacheState cache;
     uint32_t flash_miss_ns, slow_miss_ns;
+    bool cpu_cycle;
     ESP32C3EfuseState efuse;
     ESP32C3ClockState clock;
     ESP32C3GdmaState gdma;
@@ -385,6 +386,13 @@ static void esp32c3_machine_init(MachineState *machine)
             { "cost-branch", 2 },
         };
 
+        if (ms->cpu_cycle) {
+            if (icount_enabled() != ICOUNT_PRECISE || icount_to_ns(1) != 1) {
+                error_report("cpu-cycle requires -icount shift=0");
+                exit(1);
+            }
+            ms->soc.parent_obj.cycle_ps = 6250;
+        }
         if (timed_flash) {
             ms->soc.parent_obj.flash_access_ns = esp32c3_flash_access_ns;
             ms->soc.parent_obj.flash_opaque = &ms->cache;
@@ -987,6 +995,12 @@ static void esp32c3_machine_class_init(ObjectClass *oc, const void *data)
     mc->default_ram_size = 400 * 1024;
 }
 
+static void x3_cpu_cycle(Object *obj, Visitor *v, const char *name,
+                         void *opaque, Error **errp)
+{
+    visit_type_bool(v, name, &ESP32C3_MACHINE(obj)->cpu_cycle, errp);
+}
+
 static void x3_flash_miss_ns(Object *obj, Visitor *v, const char *name,
                              void *opaque, Error **errp)
 {
@@ -1005,6 +1019,10 @@ static void x3_machine_class_init(ObjectClass *oc, const void *data)
     ObjectProperty *prop;
 
     mc->desc = "Xteink X3 (ESP32-C3, UC8279d e-paper)";
+    object_class_property_add(oc, "cpu-cycle", "bool",
+                              x3_cpu_cycle, x3_cpu_cycle, NULL, NULL);
+    object_class_property_set_description(oc, "cpu-cycle",
+        "Use C3 instruction cycles and clocked ESP counters under icount");
     object_class_property_add(oc, "flash-miss-ns", "uint32",
                               x3_flash_miss_ns, x3_flash_miss_ns, NULL, NULL);
     object_class_property_set_description(oc, "flash-miss-ns",

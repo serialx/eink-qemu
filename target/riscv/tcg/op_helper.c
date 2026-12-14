@@ -47,6 +47,45 @@ void HELPER(flash_access)(CPURISCVState *env, target_ulong addr, uint32_t size)
 #endif
 }
 
+void HELPER(c3_time)(CPURISCVState *env, uint32_t ps)
+{
+#ifndef CONFIG_USER_ONLY
+    RISCVCPU *cpu = env_archcpu(env);
+
+    ps += cpu->cycle_remainder_ps;
+    cpu->cycle_remainder_ps = ps % 1000;
+    if (ps >= 1000) {
+        icount_consume_ticks(CPU(cpu), ps / 1000);
+    }
+#endif
+}
+
+void HELPER(c3_div)(CPURISCVState *env, target_ulong rhs, uint32_t is_signed)
+{
+    uint32_t divisor = rhs;
+    int shift = clz32(divisor);
+
+    /* DIV/REM use the divisor normalization shift, even for a zero dividend. */
+    if (is_signed && (int32_t)divisor < 0) {
+        /* Negative divisors round their magnitude up to a power of two. */
+        shift = clz32(~divisor) - 1;
+    }
+    helper_c3_time(env, (2 + shift) * env_archcpu(env)->cycle_ps);
+}
+
+void HELPER(c3_mem)(CPURISCVState *env, target_ulong addr, uint32_t size,
+                    uint32_t store)
+{
+    unsigned extra = (addr & 3) + size > 4;
+
+    if ((addr >> 24) == 0x60) {
+        extra += store ? 2 : 1;
+    }
+    if (extra) {
+        helper_c3_time(env, extra * env_archcpu(env)->cycle_ps);
+    }
+}
+
 /* Exceptions processing helpers */
 G_NORETURN void riscv_raise_exception(CPURISCVState *env,
                                       RISCVException exception,
