@@ -23,9 +23,11 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
+#include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -61,6 +63,53 @@ static uint32_t realloc_old[MAX_VCPUS];
 static unsigned depth = 24;
 static int out_fd = -1;
 static GMutex out_lock;
+static GChecksum *digest;
+static guint64 event_count;
+static gint64 started;
+static gchar *receipt_path;
+
+static gboolean append_bytes(const void *data, size_t len)
+{
+    const uint8_t *p = data;
+    for (size_t pos = 0; pos < len;) {
+        ssize_t n = write(out_fd, p + pos, len - pos);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            perror("heaptrace: write");
+            return FALSE;
+        }
+        pos += n;
+    }
+    g_checksum_update(digest, data, len);
+    return TRUE;
+}
+
+static void finish(void *unused)
+{
+    g_autoptr(GError) error = NULL;
+    g_autofree char *receipt = NULL;
+    g_mutex_lock(&out_lock);
+    if (out_fd >= 0) {
+        int synced = g_fsync(out_fd);
+        int closed = close(out_fd);
+        out_fd = -1;
+        if (synced || closed) {
+            perror("heaptrace: finalizing events");
+        } else {
+            receipt = g_strdup_printf("HTRC-DONE-1 %" G_GUINT64_FORMAT
+                " %s %" G_GINT64_FORMAT " %" G_GINT64_FORMAT "\n",
+                event_count, g_checksum_get_string(digest), started, g_get_real_time());
+            if (!g_file_set_contents_full(receipt_path, receipt, -1,
+                    G_FILE_SET_CONTENTS_CONSISTENT | G_FILE_SET_CONTENTS_DURABLE,
+                    0644, &error)) {
+                fprintf(stderr, "heaptrace: %s\n", error->message);
+            }
+        }
+    }
+    g_mutex_unlock(&out_lock);
+}
 
 /* Register handles are the same for every vCPU. */
 static struct qemu_plugin_register *rv_a0, *rv_a1, *rv_a2, *rv_sp, *rv_ra, *rv_s0;
@@ -551,8 +600,13 @@ static void emit(Record *r)
     /* Stamped under the lock so the file stays in time order across vCPUs. */
     g_mutex_lock(&out_lock);
     r->time = g_get_real_time();
-    if (write(out_fd, r, offsetof(Record, frames) + r->n * 4) < 0) {
-        /* Nothing useful to do; heapview treats a short file as truncated. */
+    if (out_fd >= 0) {
+        if (append_bytes(r, offsetof(Record, frames) + r->n * 4)) {
+            event_count++;
+        } else {
+            close(out_fd);
+            out_fd = -1;
+        }
     }
     g_mutex_unlock(&out_lock);
 }
@@ -732,15 +786,23 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id,
         fprintf(stderr, "heaptrace: %s has no .debug_frame or .eh_frame\n", elf_path);
         return -1;
     }
-    out_fd = open(out, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_BINARY, 0644);
+    started = g_get_real_time();
+    receipt_path = g_strconcat(out, ".done", NULL);
+    if (!access(receipt_path, F_OK) || errno != ENOENT) {
+        fprintf(stderr, "heaptrace: expected a fresh receipt path: %s\n", receipt_path);
+        return -1;
+    }
+    out_fd = open(out, O_WRONLY | O_CREAT | O_EXCL | O_BINARY, 0644);
     if (out_fd < 0) {
         perror(out);
         return -1;
     }
-    if (write(out_fd, magic, sizeof(magic)) != sizeof(magic)) {
-        perror(out);
+    digest = g_checksum_new(G_CHECKSUM_SHA256);
+    if (!append_bytes(magic, sizeof(magic))) {
+        close(out_fd);
         return -1;
     }
+    qemu_plugin_register_atexit_cb(id, finish, NULL);
     qemu_plugin_register_vcpu_init_cb(id, vcpu_init, NULL);
     qemu_plugin_register_vcpu_tb_trans_cb(id, tb_trans, NULL);
     return 0;
