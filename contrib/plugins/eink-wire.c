@@ -209,21 +209,50 @@ static void access_spi(unsigned cpu, qemu_plugin_meminfo_t info, uint64_t addr,
     }
 }
 
+static gboolean read_register(uint32_t addr, uint32_t *value)
+{
+    if (qemu_plugin_read_memory_hwaddr(addr, cmd_value, 4) !=
+        QEMU_PLUGIN_HWADDR_OPERATION_OK) {
+        return FALSE;
+    }
+    *value = cmd_value->data[0] | cmd_value->data[1] << 8 |
+             cmd_value->data[2] << 16 | (uint32_t)cmd_value->data[3] << 24;
+    return TRUE;
+}
+
+// A reset of the CPU alone leaves GPIO and GPSPI2 as they were, so take the
+// state from the registers rather than assuming their reset values.
 static void reset(unsigned cpu, void *arg)
 {
+    uint32_t dlen, dma_conf;
+
     if (cpu != 0) {
         return;
     }
     g_autoptr(GMutexLocker) guard = g_mutex_locker_new(&lock);
+    if (invalid) {
+        return;
+    }
     if (active) {
         fputs("INCOMPLETE\n", trace);
     }
-    active = FALSE;
-    out = enable = 0;
+    fputs("RESET\n", trace);
     pending = FALSE;
-    bits = dma = fresh_words = 0;
+    fresh_words = 0;
     memset(fifo, 0, sizeof(fifo));
-    fprintf(trace, "RESET %" G_GINT64_FORMAT "\n", g_get_real_time());
+    if (!read_register(GPIO_OUT, &out) || !read_register(GPIO_ENABLE, &enable) ||
+        !read_register(SPI_DLEN, &dlen) || !read_register(SPI_DMA_CONF, &dma_conf)) {
+        reject("cannot read peripheral state after reset");
+        return;
+    }
+    bits = 1 + (dlen & 0x3ffff);
+    dma = dma_conf & (3u << 27);
+    active = !((out | ~enable) & panel_cs);
+    if (active) {
+        g_checksum_reset(digest);
+        length = 0;
+        g_string_truncate(commands, 0);
+    }
 }
 
 static void translate(struct qemu_plugin_tb *tb, void *arg)
