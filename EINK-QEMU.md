@@ -838,9 +838,25 @@ Notes:
   `cost-load=0`, `cost-store=3`, `cost-mul=0`, `cost-div=160`, `cost-branch=2`.
   The clock registers select a factor relative to 160 MHz; 10 MHz costs 16x.
   Override with `-global espressif-riscv-cpu.cost-flash-ns=9`, for example.
-  These are effective calibrated costs, not a cache or pipeline simulation.
+  These effective CPU costs already absorb some memory stalls.
   See [CPU and SD refit](eink-qemu/sdcal/cpu.md) for probe residuals, page
   rendering measurements, clock validation, and the current 30-row SD table.
+- X3 and X4 can add a runtime flash miss penalty under icount. Pass
+  `-machine x3,flash-miss-ns=1944` or append
+  `--qemu-arg=-machine --qemu-arg=flash-miss-ns=1944` to the CLI.
+  The default `flash-miss-ns=0` emits no cache hooks. With the default
+  CPU model, enabling fills uses the 8 ns SRAM instruction
+  base for flash hits because the old 10 ns fit includes memory stalls.
+  An explicit `-global espressif-riscv-cpu.cost-flash-ns=10` still wins.
+  Record both properties with both sides of comparisons.
+  At 160 MHz a 512-line cold scan minus a warm pass measured about 311
+  cycles per line on one C3 with 80 MHz DIO, close to the 152 flash clocks
+  (1900 ns) on the wire. At 10 MHz a 32-line cold pass added 480 µs, so
+  `flash-miss-10mhz-ns` defaults to 15000 when timing is enabled.
+  See [C3 flash timing](#c3-flash-timing) for scope and limitations.
+- X3 and X4 also offer an [experimental cycle model](#c3-instruction-cycles).
+  For both features pass `-machine x3,cpu-cycle=on,flash-miss-ns=1944`
+  with `-icount shift=0`. Omit both properties for legacy CPU costs.
 - GPSPI2 completes CPU transfers on a virtual-clock timer. `SPI_CLOCK` selects
   an 80 MHz APB clock divided by `(clkdiv_pre + 1) * (clkcnt_n + 1)`, or 80 MHz
   directly with `clk_equ_sysclk`. The rate is sampled for each transaction, so
@@ -962,6 +978,97 @@ Notes:
   the traces so far (exchange-memory mapping, control structure, register use)
   and `contrib/plugins/iotrace.c`, a plugin that logs guest accesses to chosen
   address ranges with their PC.
+
+### C3 instruction cycles
+
+`cpu-cycle=on` replaces the region and instruction cost properties with
+cycle counts. Flash fills remain independently selectable. For the CLI,
+append `--qemu-arg=-machine --qemu-arg=cpu-cycle=on,flash-miss-ns=1944`.
+Keep the default fixed icount shift of zero. Record the CPU and flash
+options alongside the firmware and SD image. A slower boot can outlast
+the default 1500 ms virtual power press. For firmware that checks the
+key late, try `-global x3-keys.power-boot-ms=2200` on X3.
+
+The model uses the C3 clock mux and divider. It carries fractions of
+a nanosecond between blocks. ESP counters 0x7e2 and 0x802 accumulate
+cycles at the selected rate, including elapsed stalls. Static costs use
+the translated instruction budget. Dynamic costs consume remaining
+ticks or use a virtual-time stall when the budget runs out.
+
+| RV32IMC operation | Cycles |
+|---|---:|
+| Base, including compressed forms, MUL and ESP counter reads | 1 |
+| Conditional branch, not taken / taken | 1 / 3 |
+| Direct or indirect jump | 2 |
+| MULH, MULHSU, MULHU | 5 |
+| DIV, DIVU, REM, REMU | 3–35 |
+| FENCE, FENCE.I, mstatus access | 4 |
+| Peripheral load / store in the 0x60xxxxxx window | 2 / 3 |
+
+In a divisor sweep on a C3, unsigned division took three cycles plus
+the divisor's leading zero count, including 35 cycles for zero. For a
+negative signed divisor use two cycles plus the leading zero count of
+its bitwise complement. Remainder followed the same rule.
+
+One extra cycle covers each immediate load consumer, dependent indirect
+jump, or data transfer crossing a word boundary. Consecutive loads from
+mapped flash can contend with instruction fetch. A block starting at
+a 32-bit instruction on a halfword boundary approximates a misaligned
+redirect. Dependency tracking stops at block boundaries. Single-step
+translation and MMIO can therefore change estimates. IRAM bank conflicts,
+full pipeline state, interrupt entry hardware and exact bus arbitration
+are outside the model. It remains opt-in because better instruction
+latencies alone have not made boot and repeated views reliable.
+
+### C3 flash timing
+
+The [C3 TRM, sections 3.3.3.2–3](https://www.espressif.com/sites/default/files/documentation/esp32-c3_technical_reference_manual_en.pdf#page=95)
+specifies one 16 KiB cache with eight ways and 32-byte lines. The model
+indexes 64 sets by bits 5–10 of the mapped address. The two CPU windows
+share a 23-bit MMU offset and 64 KiB pages. They use distinct virtual
+tags in the same sets. Accessing the same offset via the other bus missed
+in a cycle-counter probe. Inserting a ninth line evicted the oldest line
+even after a reread, so the model uses FIFO. Only valid mappings
+participate. Reset clears all tags. Changing an MMU entry removes that
+virtual page. The EXTMEM sync command removes a range in blocks or the
+whole cache for zero length. This covers the IDF invalidation path after
+mapped flash writes and erases. Suspending access retains tags.
+
+TCG emits execution helpers at flash translation-block entry and on line
+crossings, including a four-byte instruction starting at byte 30. The last
+word of a line also fetches the following line when mapped. In a sweep of
+256 returns spaced 64 bytes apart the device reported 256 instruction
+misses at offsets 0 through 24 and 512 at offset 28, with autoload off.
+Mixed code and data conflict loops matched FIFO, including reverse walks,
+random order and rereads of the oldest entry.
+
+At 160 MHz the first requested word can arrive before refill completes.
+With enough independent IRAM work between requests, the measured delay
+fell to 104 cycles for data and 135 for instructions at offset zero.
+The model adds 32 cycles per four-byte word on the 80 MHz DIO bus, up
+to a 326-cycle service time. Another miss waits for any remaining service.
+The `flash-miss-ns` property scales these times relative to the 311-cycle
+stall in the tight scan. Other CPU rates use the entire configured
+penalty. Virtual time includes the prepaid current translation block,
+so the spacing of requests within that block is approximate.
+
+Integer loads from the data window are checked after successful access.
+Stores, ROM, IRAM, DMA and translation itself do not allocate flash lines.
+Misses advance virtual time through the existing icount stall mechanism.
+CPU costs follow clock changes independently. The 10 MHz setting uses
+its own fill cost. Other rates use the fast cost. Timers run at the
+next block boundary. A different number of polling iterations can change
+the executed instruction total even for unchanged guest code. The
+legacy ESP cycle CSR counts 160 MHz equivalent ticks at low CPU rates.
+Use a peripheral timer for elapsed time across frequency switches.
+
+This is a timing model. It does not refresh the emulator's backing copy of
+flash after arbitrary raw SPI commands. It omits cache locks, explicit
+preload, stalls on hits to partially filled lines and detailed bus
+arbitration. Compare matched workloads with a fixed RTC and the same
+SD image. Use
+`RISCV32_CC=riscv32-esp-elf-gcc python3 -m unittest eink-qemu.tests.test_c3_flash`
+to check cycle differences with a synthetic guest.
 
 ## Xteink X4 (`-machine x4`, ESP32-C3)
 

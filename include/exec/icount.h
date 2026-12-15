@@ -46,6 +46,8 @@ void icount_update(CPUState *cpu);
 /* Charge a synchronous device stall in ns and leave translated code at the
  * next TB boundary so the scheduler can service newly expired deadlines. */
 void icount_add_stall(CPUState *cpu, uint64_t ns);
+/* Extra execution ticks on the current vCPU, outside the static TB cost. */
+void icount_consume_ticks(CPUState *cpu, uint32_t ticks);
 /* vCPU-only timing snapshot, including the prepaid current TB. No I/O. */
 int64_t icount_get_progress_ns(CPUState *cpu);
 

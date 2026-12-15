@@ -21,7 +21,7 @@
 #include "exec/cpu-common.h"
 #include "system/physmem.h"
 #include "exec/tb-flush.h"
-#include "cpu.h"
+#include "target/riscv/esp_cpu.h"
 #include "trace.h"
 #include <zlib.h>
 
@@ -84,7 +84,10 @@ static void esp32c3_clock_update(ESP32C3ClockState *s)
         trace_esp32c3_cpu_clock(hz, scale, s->sysclk, s->cpuperconf);
         if (s->cpu) {
             RISCVCPU *cpu = RISCV_CPU(s->cpu);
-            if (cpu->cost_clock_scale != scale) {
+            if (cpu->cycle_ps) {
+                esp_cpu_set_cycle_period(ESP_CPU(cpu), 1000000000000ULL / hz);
+            }
+            if (cpu->cycle_ps || cpu->cost_clock_scale != scale) {
                 cpu->cost_clock_scale = scale;
                 /* Reset can update clocks from the main thread. */
                 queue_tb_flush(s->cpu);

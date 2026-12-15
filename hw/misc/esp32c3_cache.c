@@ -13,6 +13,8 @@
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "qemu/timer.h"
+#include "exec/icount.h"
+#include "hw/core/cpu.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
 #include "hw/core/sysbus.h"
@@ -46,6 +48,106 @@ static inline uint32_t check_and_reset_ena(uint32_t* hwreg, uint32_t ena_mask, u
     return regval;
 }
 
+
+/* FIFO, newest first. The two MMU aliases have distinct virtual tags. */
+static bool flash_touch(ESP32C3CacheState *s, uint32_t addr)
+{
+    uint32_t offset = addr & (ESP32C3_EXTMEM_REGION_SIZE - 1);
+    uint32_t line = addr / ESP32C3_CACHE_BLOCK_SIZE;
+    uint32_t *set = s->tags[line % ARRAY_SIZE(s->tags)];
+    unsigned ways = ARRAY_SIZE(s->tags[0]);
+
+    if (s->mmu[offset / ESP32C3_PAGE_SIZE].invalid) {
+        return false;
+    }
+    for (unsigned i = 0; i < ways; i++) {
+        if (set[i] == line) {
+            return false;
+        }
+    }
+    memmove(set + 1, set, (ways - 1) * sizeof(*set));
+    set[0] = line;
+    return true;
+}
+
+/*
+ * At 160 MHz the next line can start after 326 cycles. A tight scan
+ * already spends 15 cycles per access, leaving 311 measured stall cycles.
+ * The first word arrives earlier. DIO at 80 MHz delivers 4 bytes every
+ * 32 CPU cycles. Scale both intervals with the configured scan penalty.
+ */
+static uint64_t flash_fill_ns(ESP32C3CacheState *s, uint32_t addr,
+                              unsigned misses, unsigned scale)
+{
+    uint64_t cost = s->miss_ns;
+    uint64_t service, ready;
+    int64_t now, start;
+    unsigned first;
+
+    if (scale != 1) {
+        return misses * (scale == 16 ? (uint64_t)s->slow_miss_ns : cost);
+    }
+    first = addr >= ESP32C3_ICACHE_BASE ? 135 : 104;
+    first += 32 * ((addr % ESP32C3_CACHE_BLOCK_SIZE) / 4);
+    service = DIV_ROUND_UP(cost * 326, 311);
+    ready = DIV_ROUND_UP(cost * MIN(first, 326), 311);
+    now = icount_get_progress_ns(current_cpu);
+    start = MAX(now, s->fill_end_ns);
+    s->fill_end_ns = start + misses * service;
+    return start - now + (misses - 1) * service + ready;
+}
+
+uint64_t esp32c3_flash_access_ns(void *opaque, uint32_t addr, unsigned size,
+                                unsigned scale)
+{
+    ESP32C3CacheState *s = opaque;
+    unsigned misses;
+
+    if (!s->icache_enable) {
+        return 0;
+    }
+    misses = flash_touch(s, addr);
+    if (addr % ESP32C3_CACHE_BLOCK_SIZE + size > ESP32C3_CACHE_BLOCK_SIZE) {
+        uint32_t last = addr + size - 1;
+
+        if (flash_touch(s, last)) {
+            /* The final refill starts at the next line's first word. */
+            addr = last;
+            misses++;
+        }
+    }
+    return misses ? flash_fill_ns(s, addr, misses, scale) : 0;
+}
+
+static void flash_invalidate(ESP32C3CacheState *s, uint32_t addr,
+                             uint32_t blocks)
+{
+    uint32_t start = (addr & (ESP32C3_EXTMEM_REGION_SIZE - 1)) /
+                     ESP32C3_CACHE_BLOCK_SIZE;
+
+    if (!s->miss_ns) {
+        return;
+    }
+    if (!blocks) {
+        memset(s->tags, 0, sizeof(s->tags));
+        return;
+    }
+    /* A changed mapping affects both aliases of the virtual page. */
+    for (unsigned i = 0; i < ARRAY_SIZE(s->tags); i++) {
+        uint32_t *set = s->tags[i];
+        unsigned keep = 0;
+
+        for (unsigned j = 0; j < ARRAY_SIZE(s->tags[i]); j++) {
+            uint32_t line = set[j] % (ESP32C3_EXTMEM_REGION_SIZE /
+                                      ESP32C3_CACHE_BLOCK_SIZE);
+
+            if (set[j] && line - start >= blocks) {
+                set[keep++] = set[j];
+            }
+        }
+        memset(set + keep, 0, sizeof(s->tags[i]) - keep * sizeof(*set));
+    }
+}
 
 static inline uint32_t esp32c3_read_mmu_value(ESP32C3CacheState *s, hwaddr reg_addr)
 {
@@ -85,6 +187,8 @@ static inline void esp32c3_write_mmu_value(ESP32C3CacheState *s, hwaddr reg_addr
                 xts_aes_class->decrypt(s->xts_aes, physical_address, cache_data, ESP32C3_PAGE_SIZE);
             }
         }
+        flash_invalidate(s, virtual_address,
+                         ESP32C3_PAGE_SIZE / ESP32C3_CACHE_BLOCK_SIZE);
         s->mmu[index].val = e.val;
     }
 }
@@ -159,6 +263,15 @@ static void esp32c3_cache_write(void *opaque, hwaddr addr, uint64_t value,
             case A_EXTMEM_ICACHE_CTRL:
                 s->icache_enable = value & 1;
                 break;
+            case A_EXTMEM_ICACHE_SYNC_CTRL:
+                s->regs[index] = value;
+                if (value & R_EXTMEM_ICACHE_SYNC_CTRL_INVALIDATE_ENA_MASK) {
+                    unsigned a = A_EXTMEM_ICACHE_SYNC_ADDR / 4;
+                    unsigned n = A_EXTMEM_ICACHE_SYNC_SIZE / 4;
+
+                    flash_invalidate(s, s->regs[a], s->regs[n]);
+                }
+                break;
             case A_EXTMEM_ICACHE_FREEZE:
                 if (value & R_EXTMEM_ICACHE_FREEZE_ICACHE_FREEZE_ENA_MASK) {
                     /* Enable freeze, set DONE bit */
@@ -207,6 +320,9 @@ static void esp32c3_cache_reset_hold(Object *obj, ResetType type)
 {
     ESP32C3CacheState *s = ESP32C3_CACHE(obj);
     memset(s->regs, 0, ESP32C3_CACHE_REG_COUNT * sizeof(*s->regs));
+
+    memset(s->tags, 0, sizeof(s->tags));
+    s->fill_end_ns = 0;
 
     /* Initialize the MMU with invalid entries */
     for (int i = 0; i < ESP32C3_MMU_TABLE_ENTRY_COUNT; i++) {
