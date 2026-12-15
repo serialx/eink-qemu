@@ -99,11 +99,18 @@ static uint32_t read_status_word(Esp32s3IntMatrixState *s, hwaddr addr)
 static uint64_t esp32s3_intmatrix_read(void* opaque, hwaddr addr, unsigned int size)
 {
     Esp32s3IntMatrixState *s = ESP32S3_INTMATRIX(opaque);
+    /* Registers are 32 bits wide: a narrower read picks its bytes out of the word. */
+    const unsigned int shift = (addr & 3) * 8;
+    uint32_t word;
+
+    addr &= ~(hwaddr)3;
     if (is_status_register(addr)) {
-        return read_status_word(s, addr);
+        word = read_status_word(s, addr);
+    } else {
+        uint8_t* map_entry = get_map_entry(s, addr);
+        word = (map_entry != NULL) ? *map_entry : 0;
     }
-    uint8_t* map_entry = get_map_entry(s, addr);
-    return (map_entry != NULL) ? *map_entry : 0;
+    return word >> shift;
 }
 
 static void esp32s3_intmatrix_write(void* opaque, hwaddr addr, uint64_t value, unsigned int size)
@@ -112,7 +119,8 @@ static void esp32s3_intmatrix_write(void* opaque, hwaddr addr, uint64_t value, u
     info_report("\x1b[31m[INTC] esp32s3_intmatrix_write  addr = %ld, value=%ld\x1b[0m", addr, value);
 #endif // INTC_DEBUG
     Esp32s3IntMatrixState *s = ESP32S3_INTMATRIX(opaque);
-    if (is_status_register(addr)) {
+    /* Read-only status, and bytes above a map register's 5-bit field. */
+    if (is_status_register(addr) || (addr & 3)) {
         return;
     }
     uint8_t* map_entry = get_map_entry(s, addr);
@@ -137,6 +145,8 @@ static void esp32s3_intmatrix_reset_hold(Object *obj, ResetType type)
 {
     Esp32s3IntMatrixState *s = ESP32S3_INTMATRIX(obj);
     memset(s->irq_map, INTMATRIX_UNINT_VALUE, sizeof(s->irq_map));
+    /* Sources are reset with the matrix and raise their line again if needed. */
+    memset(s->irq_level, 0, sizeof(s->irq_level));
     for (int i = 0; i < ESP32S3_CPU_COUNT; ++i) {
         if (s->outputs[i] == NULL) {
             continue;
