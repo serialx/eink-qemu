@@ -92,7 +92,7 @@ macOS release packages do not include the signed managed bridge helper.
 
 Download an archive from [Releases](../../releases), or from the latest
 [Actions](../../actions) run (artifacts `dist-qemu-*`). Builds cover Linux
-(x86_64, arm64), macOS (Intel, Apple silicon) and Windows. Each archive holds
+(x86_64, arm64), macOS (Apple silicon) and Windows. Each archive holds
 one emulator: `xtensa-softmmu` for the X4 Pro and Picco, `riscv32-softmmu` for
 the X3 and X4. Linux and macOS need glib, pixman, SDL2, libslirp, libgcrypt and
 libpng installed; the Windows archives bundle them.
