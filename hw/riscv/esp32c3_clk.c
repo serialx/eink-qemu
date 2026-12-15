@@ -122,6 +122,9 @@ static uint64_t esp32c3_clock_read(void *opaque, hwaddr addr, unsigned int size)
     ESP32C3ClockState *s = ESP32C3_CLOCK(opaque);
     uint64_t r = 0;
 
+    if (addr == A_SYSTEM_PERIP_RST_EN0) {
+        return s->perip_rst_en0;
+    }
     switch(addr) {
         case A_SYSTEM_CPU_PER_CONF:
             r = s->cpuperconf;
@@ -165,6 +168,21 @@ static void esp32c3_clock_write(void *opaque, hwaddr addr, uint64_t value,
     ESP32C3ClockState *s = ESP32C3_CLOCK(opaque);
 
     switch(addr) {
+    case A_SYSTEM_PERIP_RST_EN0: {
+        uint32_t asserted = value & ~s->perip_rst_en0;
+
+        s->perip_rst_en0 = value;
+        /* IDF pulses individual reset bits with read-modify-write pairs. */
+        while (asserted) {
+            DeviceState *dev = s->reset_devices[ctz32(asserted)];
+
+            if (dev) {
+                device_cold_reset(dev);
+            }
+            asserted &= asserted - 1;
+        }
+        break;
+    }
     case A_SYSTEM_CPU_PER_CONF:
         s->cpuperconf = value;
         esp32c3_clock_update(s);
@@ -216,6 +234,7 @@ static const MemoryRegionOps esp32c3_clock_ops = {
 static void esp32c3_clock_reset_hold(Object *obj, ResetType type)
 {
     ESP32C3ClockState *s = ESP32C3_CLOCK(obj);
+    s->perip_rst_en0 = 0;
     /* Bluetooth low-power clock: the controller reads its selection back. */
     s->bt_lpck_div_int = 255;
     s->bt_lpck_div_frac = R_SYSTEM_BT_LPCK_DIV_FRAC_LPCLK_SEL_8M_MASK |

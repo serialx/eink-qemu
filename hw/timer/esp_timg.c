@@ -784,6 +784,10 @@ static void esp_timg_reset_hold(Object *obj, ResetType type)
 {
     ESPTimgState *s = ESP_TIMG(obj);
 
+    qemu_irq_lower(s->wdt.interrupt_irq);
+    qemu_irq_lower(s->t0.interrupt_irq);
+    qemu_irq_lower(s->t1.interrupt_irq);
+
     /* Reset watchdog */
     esp_virtual_counter_reset(&s->wdt.counter);
     s->wdt.config0 = 0;
@@ -803,6 +807,9 @@ static void esp_timg_reset_hold(Object *obj, ResetType type)
     s->t0.raw_st = 0;
     s->t0.int_enabled = 0;
     s->t0.value_rel = 0;
+    s->t0.alarm = 0;
+    s->t0.value_flushed = 0;
+    s->t0.value_toload = 0;
     /* DIVIDER resets to 1, which divides by 2 */
     s->t0.config = 1 << R_TIMG_T0CONFIG_DIVIDER_SHIFT;
     s->t0.counter.frequency = esp_t0_config_frequency(s->t0.config);
@@ -812,6 +819,9 @@ static void esp_timg_reset_hold(Object *obj, ResetType type)
     s->t1.raw_st = 0;
     s->t1.int_enabled = 0;
     s->t1.value_rel = 0;
+    s->t1.alarm = 0;
+    s->t1.value_flushed = 0;
+    s->t1.value_toload = 0;
     s->t1.config = 1 << R_TIMG_T0CONFIG_DIVIDER_SHIFT;
     s->t1.counter.frequency = esp_t0_config_frequency(s->t1.config);
 }

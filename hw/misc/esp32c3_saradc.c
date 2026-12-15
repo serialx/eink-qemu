@@ -135,7 +135,25 @@ static void saradc_init(Object *obj)
     qdev_init_gpio_in_named(DEVICE(obj), saradc_set_adc2, "adc2", ADC2_CHANNELS);
 }
 
+static void saradc_reset_hold(Object *obj, ResetType type)
+{
+    Esp32c3SaradcState *s = ESP32C3_SARADC(obj);
+
+    /* External inputs retain their levels across a peripheral reset. */
+    memset(s->regs, 0, sizeof(s->regs));
+    memset(s->data, 0, sizeof(s->data));
+    s->int_raw = 0;
+    s->int_ena = 0;
+    qemu_irq_lower(s->irq);
+}
+
+static void saradc_class_init(ObjectClass *klass, const void *data)
+{
+    RESETTABLE_CLASS(klass)->phases.hold = saradc_reset_hold;
+}
+
 static const TypeInfo saradc_info = {
+    .class_init = saradc_class_init,
     .name = TYPE_ESP32C3_SARADC,
     .parent = TYPE_SYS_BUS_DEVICE,
     .instance_size = sizeof(Esp32c3SaradcState),
