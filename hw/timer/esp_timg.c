@@ -46,9 +46,18 @@ static int64_t esp_virtual_counter_update(ESPVirtualCounter *counter)
 {
     const int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     const int64_t elapsed_ns = now - counter->base;
-    const int64_t ticks = (elapsed_ns * (counter->frequency / 1000)) / 1000000;
+    if (counter->frequency == 0 || elapsed_ns <= 0) {
+        counter->base = now;
+        return counter->value;
+    }
+    const uint64_t ticks = muldiv64(elapsed_ns, counter->frequency, NANOSECONDS_PER_SECOND);
     counter->value += ticks;
-    counter->base = now;
+    /*
+     * Only consume the time the whole ticks account for, so that a slow counter
+     * polled more often than its period still advances. Rounding up never
+     * exceeds elapsed_ns and keeps the counter from running ahead.
+     */
+    counter->base += muldiv64_round_up(ticks, NANOSECONDS_PER_SECOND, counter->frequency);
     return counter->value;
 }
 
@@ -59,8 +68,18 @@ static inline QEMUTimer* esp_virtual_counter_get_timer(ESPVirtualCounter *counte
 
 static void esp_virtual_counter_alarm_in_ticks(ESPVirtualCounter *counter, int64_t ticks)
 {
-    int64_t delay_ns = (ticks * (1000000000UL / counter->frequency));
     const int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    const int64_t max_delay_ns = INT64_MAX - now;
+    int64_t delay_ns = max_delay_ns;
+
+    if (ticks < 0) {
+        ticks = 0;
+    }
+    /* A stopped clock never reaches the alarm; a far one saturates. */
+    if (counter->frequency != 0 &&
+        ticks <= muldiv64(max_delay_ns, counter->frequency, NANOSECONDS_PER_SECOND)) {
+        delay_ns = muldiv64_round_up(ticks, NANOSECONDS_PER_SECOND, counter->frequency);
+    }
     /* This function will reschedule the clock if it was already scheduled */
     counter->base = now;
     counter->value = 0;
@@ -413,6 +432,18 @@ static void esp_t0_counter_load(ESPT0State* t)
     esp_t0_alarm_update(t);
 }
 
+/**
+ * Counter frequency selected by a T0CONFIG value.
+ * TRM: a DIVIDER of 0 divides by 65536, and 1 divides by 2, like 2.
+ */
+static uint64_t esp_t0_config_frequency(uint32_t config)
+{
+    const uint32_t field = FIELD_EX32(config, TIMG_T0CONFIG, DIVIDER);
+    const uint32_t divider = field == 0 ? 65536 : (field == 1 ? 2 : field);
+    const uint64_t clk = FIELD_EX32(config, TIMG_T0CONFIG, USE_XTAL) ? ESP_XTAL_CLK : ESP_APB_CLK;
+    return clk / divider;
+}
+
 static void esp_t0_config_update(ESPT0State* t0, uint32_t value)
 {
     const uint32_t former_conf = t0->config;
@@ -425,15 +456,17 @@ static void esp_t0_config_update(ESPT0State* t0, uint32_t value)
     }
 
     /* Calculate the new frequency */
-    const uint32_t new_divider = FIELD_EX32(value, TIMG_T0CONFIG, DIVIDER);
-    const uint64_t new_clk = FIELD_EX32(value, TIMG_T0CONFIG, USE_XTAL) ? ESP_XTAL_CLK : ESP_APB_CLK;
-    const uint64_t new_freq = new_clk / new_divider;
-    if (new_freq != t0->counter.frequency) {
-        t0->counter.frequency = new_freq;
-    }
+    const uint64_t new_freq = esp_t0_config_frequency(value);
+    const bool freq_changed = new_freq != t0->counter.frequency;
+    t0->counter.frequency = new_freq;
 
     if (value & R_TIMG_T0CONFIG_DIVCNT_RST_MASK) {
-        esp_virtual_counter_reset(&t0->counter);
+        /* Only the prescaler restarts: the counter keeps its value and the new divider */
+        esp_virtual_counter_reenabled(&t0->counter);
+    }
+
+    if (freq_changed || (value & R_TIMG_T0CONFIG_DIVCNT_RST_MASK)) {
+        /* A pending alarm was scheduled with the former tick period */
         esp_t0_alarm_update(t0);
     }
 
@@ -770,8 +803,9 @@ static void esp_timg_reset_hold(Object *obj, ResetType type)
     s->t0.raw_st = 0;
     s->t0.int_enabled = 0;
     s->t0.value_rel = 0;
-    /* Set the divider to 1 */
+    /* DIVIDER resets to 1, which divides by 2 */
     s->t0.config = 1 << R_TIMG_T0CONFIG_DIVIDER_SHIFT;
+    s->t0.counter.frequency = esp_t0_config_frequency(s->t0.config);
 
     /* Reset Timer1 even if the target doesn't have T1 */
     esp_virtual_counter_reset(&s->t1.counter);
@@ -779,6 +813,7 @@ static void esp_timg_reset_hold(Object *obj, ResetType type)
     s->t1.int_enabled = 0;
     s->t1.value_rel = 0;
     s->t1.config = 1 << R_TIMG_T0CONFIG_DIVIDER_SHIFT;
+    s->t1.counter.frequency = esp_t0_config_frequency(s->t1.config);
 }
 
 
