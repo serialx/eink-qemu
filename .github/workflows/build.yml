@@ -1,12 +1,17 @@
 name: 'build'
 
-# eink-qemu: branches always build; only plain version tags (0.1.0, 0.2.0-rc1)
-# build a release. The tree also carries QEMU's own v* tags, which must not.
+# eink-qemu: main and pull requests build; other branches build when asked
+# (workflow_dispatch). Only plain version tags (0.1.0, 0.2.0-rc1) build a
+# release. The tree also carries QEMU's own v* tags, which must not.
+# Changes to Markdown files alone do not build.
 on:
   push:
-    branches: [ '**' ]
+    branches: [ main ]
     tags: [ '[0-9]+.[0-9]+.[0-9]+*' ]
+    paths-ignore: [ '**.md' ]
   pull_request:
+    paths-ignore: [ '**.md' ]
+  workflow_dispatch:
 
 # eink-qemu: a newer push to the same branch or PR cancels the older run
 concurrency:
@@ -24,7 +29,25 @@ jobs:
       VERSION: ${{ steps.Vars.outputs.VERSION }}
       PROJECT_NAME: ${{ steps.Vars.outputs.PROJECT_NAME }}
       REPOSITORY_URL: ${{ steps.Vars.outputs.REPOSITORY_URL }}
+      DESKTOP_MATRIX: ${{ steps.desktop.outputs.matrix }}
     steps:
+      # eink-qemu: a pull request bundles the desktop app for one platform;
+      # main, tags and manual runs bundle it for all of them.
+      - id: desktop
+        env:
+          ALL: >-
+            [{"platform":"aarch64-apple-darwin","runs_on":"macos-15","qemu_platform":"aarch64-apple-darwin"},
+            {"platform":"x86_64-pc-windows-msvc","runs_on":"windows-2022","qemu_platform":"x86_64-w64-mingw32"},
+            {"platform":"x86_64-unknown-linux-gnu","runs_on":"ubuntu-22.04","qemu_platform":"x86_64-linux-gnu"},
+            {"platform":"aarch64-unknown-linux-gnu","runs_on":"ubuntu-22.04-arm","qemu_platform":"aarch64-linux-gnu"}]
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            matrix=$(jq -c '[.[] | select(.platform == "x86_64-unknown-linux-gnu")]' <<< "$ALL")
+          else
+            matrix=$(jq -c . <<< "$ALL")
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "$matrix"
       - id: Vars
         run: |
           echo "ref_type: ${{ github.ref_type }}"
@@ -68,7 +91,6 @@ jobs:
           - x86_64-linux-gnu
           - aarch64-linux-gnu
           - x86_64-w64-mingw32
-          - x86_64-apple-darwin
           - aarch64-apple-darwin
         target: [xtensa-softmmu, riscv32-softmmu]
 
@@ -92,12 +114,6 @@ jobs:
             runs_on: windows-2022
             shell: msys2 {0}
             run_configure: "./.github/workflows/scripts/configure-win.sh"
-
-          - platform: x86_64-apple-darwin
-            runs_on: macos-15-intel
-            shell: bash -e {0}
-            run_prerequisites: "./.github/workflows/scripts/prerequisites-macos.sh"
-            run_configure: "./.github/workflows/scripts/configure-macos.sh"
 
           - platform: aarch64-apple-darwin
             runs_on: macos-15
@@ -247,8 +263,6 @@ jobs:
         include:
           - platform: aarch64-apple-darwin
             runs_on: macos-15
-          - platform: x86_64-apple-darwin
-            runs_on: macos-15-intel
           - platform: x86_64-pc-windows-msvc
             runs_on: windows-2022
           - platform: x86_64-unknown-linux-gnu
@@ -313,22 +327,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: aarch64-apple-darwin
-            runs_on: macos-15
-            qemu_platform: aarch64-apple-darwin
-          - platform: x86_64-apple-darwin
-            runs_on: macos-15-intel
-            qemu_platform: x86_64-apple-darwin
-          - platform: x86_64-pc-windows-msvc
-            runs_on: windows-2022
-            qemu_platform: x86_64-w64-mingw32
-          - platform: x86_64-unknown-linux-gnu
-            runs_on: ubuntu-22.04
-            qemu_platform: x86_64-linux-gnu
-          - platform: aarch64-unknown-linux-gnu
-            runs_on: ubuntu-22.04-arm
-            qemu_platform: aarch64-linux-gnu
+        include: ${{ fromJSON(needs.Vars.outputs.DESKTOP_MATRIX) }}
     runs-on: ${{ matrix.runs_on }}
     defaults:
       run:
