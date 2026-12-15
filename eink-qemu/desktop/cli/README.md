@@ -57,8 +57,7 @@ layout so it can find QEMU; `--gui` opens the app beside it.
 ### From a release archive
 
 Download `eink-qemu-cli-<version>-<platform>.tar.xz` and the matching QEMU
-archives from the same release. CLI platforms are `aarch64-apple-darwin`,
-`x86_64-apple-darwin`, `x86_64-pc-windows-msvc`,
+archives from the same release. CLI platforms are `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`,
 `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`. QEMU uses
 `x86_64-w64-mingw32` for Windows and drops `unknown-` on Linux.
 Take `xtensa-softmmu` for X4 Pro/Picco, `riscv32-softmmu` for X3/X4, or both.
