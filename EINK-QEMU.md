@@ -242,6 +242,38 @@ Node WebAssembly runtime keep their browser network adapter. The older
 `drive.py` has no Wi-Fi connection by default and takes explicit network
 arguments in `QEMU_EXTRA`.
 
+### Guest-time loopback HTTP fixtures
+
+For a scripted test with a local HTTP server on `127.0.0.1:18832`, use
+`http://10.0.2.2:18832/` in the guest and set the matching port at launch.
+The native build needs slirp and QEMU needs fixed-shift icount
+(X3 and X4 use `shift=0`).
+
+```sh
+X4NET='-nic user,model=esp32_wifi,guestfwd=tcp:10.0.2.2:18832-guest-http' \
+  eink-qemu/cli run build-dir --machine x3 --wifi --sleep off --script steps.txt
+```
+
+The `guest-http` rule gives slirp the entire response one guest millisecond
+after the last request header byte. Slirp handles the guest TCP connection
+locally and runs its TCP timers every 10 guest ms. The virtual timer callback
+waits for the loopback server to close, so splitting or delaying writes on
+the host does not change guest packet boundaries or delivery times for the
+same guest traffic. This blocks QMP too, without changing the VM run state
+used to time key presses. Remove the rule to restore ordinary NAT.
+
+Use one rule per backend and one request at a time. Send bodyless requests
+ending in a blank line (CRLF twice, at most 16 KiB including headers).
+Serve fixed bytes with Content-Length and Connection: close. The client
+must use that length and close its connection. Each reply including headers
+must fit slirp's available receive space. QEMU reports a fixture error and
+drops the reply on overflow or timeout (two host seconds). The server must
+work independently of the guest, without waiting for a paint or QMP.
+Streaming, cancellation during a response, TLS, migration and other network
+traffic are outside this guarantee. Other sockets on this backend also
+poll every 10 guest ms. Host-paced script steps can still change when the
+guest makes a request.
+
 ### CrossDink build gotchas (PlatformIO, pioarduino 6.1.19)
 
 - **`ModuleNotFoundError: No module named 'SCons.Tool.FortranCommon'`** at the
