@@ -39,6 +39,7 @@
 #include "qemu/error-report.h"
 #include "qemu/sockets.h"
 #include <libslirp.h>
+#include "exec/icount.h"
 #include "chardev/char-fe.h"
 #include "system/system.h"
 #include "qemu/cutils.h"
@@ -87,6 +88,14 @@ struct GuestFwd {
     Slirp *slirp;
 };
 
+typedef struct GuestHttp {
+    struct in_addr addr;
+    int port;
+    QEMUTimer poll;
+    QEMUTimer reply;
+    GString *request;
+} GuestHttp;
+
 typedef struct SlirpState {
     NetClientState nc;
     QTAILQ_ENTRY(SlirpState) entry;
@@ -97,6 +106,7 @@ typedef struct SlirpState {
     gchar *smb_dir;
 #endif
     GSList *fwd;
+    GuestHttp *http;
 } SlirpState;
 
 static struct slirp_config_str *slirp_configs;
@@ -159,7 +169,14 @@ static void net_slirp_cleanup(NetClientState *nc)
     SlirpState *s = DO_UPCAST(SlirpState, nc, nc);
 
     g_slist_free_full(s->fwd, slirp_free_fwd);
-    main_loop_poll_remove_notifier(&s->poll_notifier);
+    if (s->http) {
+        timer_del(&s->http->poll);
+        timer_del(&s->http->reply);
+        g_string_free(s->http->request, true);
+        g_free(s->http);
+    } else {
+        main_loop_poll_remove_notifier(&s->poll_notifier);
+    }
     unregister_savevm(NULL, "slirp", s->slirp);
     slirp_cleanup(s->slirp);
     if (s->exit_notifier.notify) {
@@ -1098,6 +1115,141 @@ static int slirp_smb(SlirpState* s, const char *exported_dir,
 
 #endif /* defined(CONFIG_SMBD_COMMAND) */
 
+/*
+ * Run libslirp's TCP timers (including delayed ACKs) at guest deadlines,
+ * independent of main loop wakeups. Other host sockets remain best effort.
+ */
+static void guest_http_poll(void *opaque)
+{
+    SlirpState *s = opaque;
+    g_autoptr(GArray) fds = g_array_new(false, false, sizeof(GPollFD));
+    uint32_t timeout = 0;
+    int ret;
+
+    slirp_pollfds_fill_socket(s->slirp, &timeout, net_slirp_add_poll, fds);
+    ret = fds->len ? qemu_poll_ns((GPollFD *)fds->data, fds->len, 0) : 0;
+    slirp_pollfds_poll(s->slirp, ret < 0, net_slirp_get_revents, fds);
+    timer_mod(&s->http->poll, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 10);
+}
+
+/* Bound the entire exchange, even for a fixture that never closes. */
+static bool guest_http_wait(int fd, bool writing, int64_t deadline)
+{
+    int64_t left = deadline - qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+#ifdef _WIN32
+    WSAPOLLFD pfd = {
+        .fd = _get_osfhandle(fd),
+        .events = writing ? POLLWRNORM : POLLRDNORM,
+    };
+
+    return left > 0 && WSAPoll(&pfd, 1, qemu_timeout_ns_to_ms(left)) > 0;
+#else
+    GPollFD pfd = { .fd = fd, .events = writing ? G_IO_OUT : G_IO_IN };
+
+    while (left > 0) {
+        int ret = qemu_poll_ns(&pfd, 1, left);
+
+        if (ret >= 0 || errno != EINTR) {
+            return ret > 0;
+        }
+        left = deadline - qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+    }
+    return false;
+#endif
+}
+
+/*
+ * Hold guest time in the virtual timer callback, without a QMP STOP.
+ * The server closes after one reply. Read through EOF so the host's TCP
+ * segmentation cannot affect the packets slirp produces for the guest.
+ */
+static void guest_http_reply(void *opaque)
+{
+    SlirpState *s = opaque;
+    GuestHttp *http = s->http;
+    struct sockaddr_in addr = {
+        .sin_family = AF_INET,
+        .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+        .sin_port = htons(http->port),
+    };
+    size_t cap = slirp_socket_can_recv(s->slirp, http->addr, http->port);
+    g_autofree uint8_t *buf = g_malloc(cap + 1);
+    int64_t deadline = qemu_clock_get_ns(QEMU_CLOCK_REALTIME) +
+                       2 * NANOSECONDS_PER_SECOND;
+    size_t sent = 0, len = 0;
+    int fd = qemu_socket(AF_INET, SOCK_STREAM, 0);
+
+    if (fd < 0 || !qemu_set_blocking(fd, false, NULL)) {
+        goto fail;
+    }
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 &&
+        errno != EINPROGRESS && errno != EWOULDBLOCK && errno != EINTR) {
+        goto fail;
+    }
+
+    while (len <= cap) {
+        bool writing = sent < http->request->len;
+        ssize_t n;
+
+        if (!guest_http_wait(fd, writing, deadline)) {
+            error_report("guest-http: fixture wait failed or timed out");
+            goto out;
+        }
+        if (writing) {
+            n = send(fd, http->request->str + sent,
+                     http->request->len - sent, 0);
+        } else {
+            n = recv(fd, buf + len, cap + 1 - len, 0);
+        }
+        if (n < 0 && (errno == EINTR || errno == EAGAIN ||
+                      errno == EWOULDBLOCK)) {
+            continue;
+        }
+        if (n < 0) {
+            goto fail;
+        }
+        if (!n) {
+            if (len) {
+                slirp_socket_recv(s->slirp, http->addr, http->port, buf, len);
+            } else {
+                error_report("guest-http: empty fixture reply");
+            }
+            goto out;
+        }
+        if (writing) {
+            sent += n;
+        } else {
+            len += n;
+        }
+    }
+    error_report("guest-http: fixture reply exceeds %zu bytes", cap);
+    goto out;
+fail:
+    error_report("guest-http: fixture I/O failed: %s", strerror(errno));
+out:
+    if (fd >= 0) {
+        close(fd);
+    }
+    g_string_truncate(http->request, 0);
+}
+
+static ssize_t guest_http_write(const void *buf, size_t len, void *opaque)
+{
+    SlirpState *s = opaque;
+    GuestHttp *http = s->http;
+
+    if (timer_pending(&http->reply) || len > 16384 - http->request->len) {
+        error_report("guest-http: concurrent or oversized request");
+        return -1;
+    }
+    g_string_append_len(http->request, buf, len);
+    if (g_str_has_suffix(http->request->str, "\r\n\r\n")) {
+        timer_mod(&http->reply, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  SCALE_MS);
+    }
+    return len;
+}
+
 static int guestfwd_can_read(void *opaque)
 {
     struct GuestFwd *fwd = opaque;
@@ -1148,6 +1300,28 @@ static int slirp_guestfwd(SlirpState *s, const char *config_str, Error **errp)
 
     snprintf(buf, sizeof(buf), "guestfwd.tcp.%d", port);
 
+    if (!strcmp(p, "guest-http")) {
+        GuestHttp *http;
+
+        if (icount_enabled() != ICOUNT_PRECISE) {
+            error_setg(errp, "guest-http requires fixed-shift icount");
+            return -1;
+        }
+        if (s->http || slirp_add_guestfwd(s->slirp, guest_http_write, s,
+                                          &server, port) < 0) {
+            goto fail_syntax;
+        }
+        http = g_new0(GuestHttp, 1);
+        s->http = http;
+        http->addr = server;
+        http->port = port;
+        http->request = g_string_new(NULL);
+        timer_init_ns(&http->reply, QEMU_CLOCK_VIRTUAL, guest_http_reply, s);
+        main_loop_poll_remove_notifier(&s->poll_notifier);
+        timer_init_ms(&http->poll, QEMU_CLOCK_VIRTUAL, guest_http_poll, s);
+        timer_mod(&http->poll, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 10);
+        return 0;
+    }
     if (g_str_has_prefix(p, "cmd:")) {
         if (slirp_add_exec(s->slirp, &p[4], &server, port) < 0) {
             error_setg(errp, "Conflicting/invalid host:port in guest "
