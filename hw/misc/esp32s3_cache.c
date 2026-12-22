@@ -22,7 +22,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/esp32s3_cache.h"
 #include "hw/misc/esp32s3_xts_aes.h"
-#include "system/block-backend-io.h"
+#include "hw/block/flash.h"
 #include "hw/misc/esp32s3_reg.h"
 
 
@@ -115,19 +115,28 @@ uint64_t esp32s3_cache_access_ns(void *opaque, uint32_t addr,
     return ns;
 }
 
+static void esp32s3_flash_changed(void *opaque, uint32_t offset, uint32_t len)
+{
+    ESP32S3CacheState *s = opaque;
+    unsigned first = offset / ESP32S3_PAGE_SIZE;
+    unsigned end = DIV_ROUND_UP(offset + len, ESP32S3_PAGE_SIZE);
+
+    bitmap_set(s->flash_dirty, first, end - first);
+}
+
 static void esp32s3_cache_fill_flash(ESP32S3CacheState *s, uint32_t page)
 {
     ESP32S3XtsAesClass *xts;
     uint32_t addr = page * ESP32S3_PAGE_SIZE;
     uint8_t *data;
 
-    if (!s->flash_blk || addr >= memory_region_size(&s->flash_mr)) {
+    if (!s->flash_data || addr >= memory_region_size(&s->flash_mr)) {
         return;
     }
     data = memory_region_get_ram_ptr(&s->flash_mr) + addr;
-    if (blk_pread(s->flash_blk, addr, ESP32S3_PAGE_SIZE, data, 0) < 0) {
-        return;
-    }
+    /* SPI writes are visible on the chip before the host image flushes. */
+    memcpy(data, s->flash_data + addr, ESP32S3_PAGE_SIZE);
+    clear_bit(page, s->flash_dirty);
     xts = ESP32S3_XTS_AES_GET_CLASS(s->xts_aes);
     if (xts->is_flash_enc_enabled(s->xts_aes)) {
         xts->decrypt(s->xts_aes, addr, data, ESP32S3_PAGE_SIZE);
@@ -143,11 +152,13 @@ static void esp32s3_cache_sync(ESP32S3CacheState *s, uint32_t value)
     /* ROM Cache_{Invalidate_DCache,Clean,WriteBack}_All use (0, 0).
      * Visit physical tags directly, including pages no longer mapped. */
     if (addr == 0 && size == 0) {
-        if (value & 1) {
+        if ((value & 1) &&
+            !bitmap_empty(s->flash_dirty, ESP32S3_MMU_PAGE_MAX)) {
             for (unsigned i = 0; i < ARRAY_SIZE(s->mmu); i++) {
                 ESP32S3MMUEntry e = s->mmu[i];
 
-                if (!e.invalid && e.type == ESP32S3_MMU_TYPE_FLASH) {
+                if (!e.invalid && e.type == ESP32S3_MMU_TYPE_FLASH &&
+                    test_bit(e.page_number, s->flash_dirty)) {
                     esp32s3_cache_fill_flash(s, e.page_number);
                 }
             }
@@ -173,7 +184,8 @@ static void esp32s3_cache_sync(ESP32S3CacheState *s, uint32_t value)
         uint32_t off = a - ESP32S3_DCACHE_BASE;
         ESP32S3MMUEntry e = s->mmu[off / ESP32S3_PAGE_SIZE];
         if (e.invalid || e.type == ESP32S3_MMU_TYPE_FLASH) {
-            if (!e.invalid && (value & 1)) {
+            if (!e.invalid && (value & 1) &&
+                test_bit(e.page_number, s->flash_dirty)) {
                 esp32s3_cache_fill_flash(s, e.page_number);
             }
             /* A flash refill covers the whole mapped page. */
@@ -416,6 +428,7 @@ static void esp32s3_cache_reset_hold(Object *obj, ResetType type)
     memset(s->regs, 0, ESP32S3_CACHE_REG_COUNT * sizeof(*s->regs));
     memset(s->timing_lines, 0, sizeof(s->timing_lines));
     s->timing_age = 0;
+    bitmap_zero(s->flash_dirty, ESP32S3_MMU_PAGE_MAX);
     s->bus_until_ns = 0;
     s->dcache_enable = false;
     s->icache_enable = false;
@@ -451,12 +464,13 @@ static void esp32s3_cache_realize(DeviceState *dev, Error **errp)
         error_report("[CACHE] XTS_AES controller must be set!");
     }
 
-    if (s->flash_blk != NULL) {
-        /* There is no way to have a MemoryRegion bound to a block device, nor a protable way to have a MemoryRegion
-        * region mmap-ed to a file (POSIX systems only). So workaround this by defining some RAM that will be filled
-        * with the flash block content every time a map is requested */
+    if (s->flash_dev) {
+        uint32_t size;
+
+        s->flash_data = m25p80_get_storage(s->flash_dev, &size);
+        m25p80_set_write_notify(s->flash_dev, esp32s3_flash_changed, s);
         memory_region_init_ram(&s->flash_mr, OBJECT(s), "esp32s3.cache.flash_mr",
-                            blk_getlength(s->flash_blk), &error_fatal);
+                               size, &error_fatal);
 
         /* Initialize the address space that will contain the flash MemoryRegion */
         address_space_init(&s->flash_as, &s->flash_mr, "esp32s3.cache.flash_as");
@@ -559,7 +573,7 @@ static IOMMUTLBEntry esp32s3_mmu_region_translate(IOMMUMemoryRegion *iommu, hwad
         /* If there is no PSRAM connected to the machine, give no permission to the address space */
         ret.perm = (s->psram == NULL) ? IOMMU_NONE : IOMMU_RW;
     } else {
-        ret.perm = (s->flash_blk == NULL) ? IOMMU_NONE : IOMMU_RO;
+        ret.perm = s->flash_data ? IOMMU_RO : IOMMU_NONE;
     }
 
 #if CACHE_DEBUG

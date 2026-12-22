@@ -336,6 +336,7 @@ static void esp32s3_init_spi_flash(Esp32s3SocState *ms, BlockBackend* blk)
 
     /* Realize the SPI flash, its "drive" (blk) property must already be set! */
     qdev_realize(flash_dev, spi_bus, &error_fatal);
+    ms->cache.flash_dev = flash_dev;
     qdev_connect_gpio_out_named(spi_master, SSI_GPIO_CS, 0,
                                 qdev_get_gpio_in_named(flash_dev, SSI_GPIO_CS, 0));
 }
@@ -783,9 +784,6 @@ static void esp32s3_machine_init(MachineState *machine)
 
     /* (Extmem) Cache realization */
     {
-        if (blk) {
-            ss->cache.flash_blk = blk;
-        }
         if (ss->psram) {
             ss->cache.psram = ss->psram;
         }
