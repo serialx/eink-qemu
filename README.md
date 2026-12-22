@@ -38,10 +38,9 @@ and Kohei Tokunaga's WebAssembly JIT. Where each piece came from is in
 | EEGOREAD A4 | ESP32-S3 | `eego_a4` | `qemu-system-xtensa` | UC8279C, touch and Home, SPI card, ADC or CW2015 battery gauge, optional frontlight controller |
 | Seeed Studio reTerminal Sticky | ESP32-S3 | `sticky` | `qemu-system-xtensa` | SSD1677 or SSD2677, touch, shared SPI card bus, 32 MiB flash, UART0 |
 
-The board defaults to X4 Pro for ESP32-S3 firmware and X3 for ESP32-C3.
-The desktop app, browser and Rust CLI also recognize board filename
-hints, as described below. Select the board explicitly when the default or
-filename hint does not match the device.
+The launchers recognize the linked EEGOREAD and Seeed images by contents
+when the filename gives no hint. You can keep the vendor’s filename.
+Otherwise the default is X4 Pro for ESP32-S3 and X3 for ESP32-C3.
 
 ## Try it in the browser
 
@@ -50,8 +49,7 @@ filename hint does not match the device.
 2. Choose the **Firmware**: a release app `.bin` (a CrossPoint release, for
    example), a merged firmware `.bin`, an X4 Pro `.xota` update, or a 16 or 32 MiB
    flash dump. The emulator starts as soon as the file loads.
-3. New firmware defaults to X3 for ESP32-C3 and X4 Pro for ESP32-S3. An `x4`
-   filename token without `x3` selects X4. On S3, `picco` selects Picco,
+3. An `x4` filename token without `x3` selects X4. On S3, `picco` selects Picco,
    `sticky` selects Sticky and `eego` or `eegoread` selects A4. Images over
    16 MiB require Sticky.
    Tokens are ASCII alphanumeric runs and ignore case. A remembered choice
@@ -107,6 +105,15 @@ Download an archive from [Releases](../../releases), or from the latest
 one emulator: `xtensa-softmmu` for X4 Pro, Picco, A4 and Sticky, `riscv32-softmmu` for
 the X3 and X4. Linux and macOS need glib, pixman, SDL2, libslirp, libgcrypt and
 libpng installed; the Windows archives bundle them.
+
+On macOS, creating the SD card needs `mkfs.vfat` and mtools. Homebrew
+puts `mkfs.vfat` in `sbin`. If your shell already finds it, skip the
+second line.
+
+```sh
+brew install dosfstools mtools
+export PATH="$(brew --prefix dosfstools)/sbin:$PATH"
+```
 
 To build from source instead, use Python 3.9+, GLib 2.66+ and libgcrypt 1.9.4+
 (Debian 12 has all three). The first configure needs network access to fetch
@@ -167,7 +174,8 @@ For Sticky use `esptool.py --chip esp32s3 read_flash 0 0x2000000 flash.bin`
 to include all 32 MiB.
 
 `run.sh` creates `sd.img` on first run, an empty card shaped like the stock X3
-card. To start with books on it, build one from a folder with
+card. If an earlier format failed, retry with a fresh filename in place
+of `sd.img`. To start with books, build a card from a folder with
 `python3 eink-qemu/mksd.py sd.img 2050 books/`.
 
 **Controls:** arrow keys are Up and Down, and `P` is Power. Click in the window
@@ -197,8 +205,11 @@ device timing. Leave `--turbo` off for firmware benchmarks. Older CLIs without
 firmware timings; host elapsed time depends on pacing. Pass `--sleep on`
 for interactive CLI sessions, including `start`/`do` and `--gui`.
 
-`ready` waits for a quiet screen (for CrossPoint, its Home and memory
-report). `compare` runs two builds side by side and writes a table for a
+`ready` uses CrossPoint’s Home and memory milestones when it logs them.
+Otherwise a quiet screen decides. For EEGOREAD China expect the library,
+and for Seeed’s first-run guide expect the language page.
+
+`compare` runs two builds side by side and writes a table for a
 pull request: boot time, panel refreshes and guest time per marked window,
 heaps and screenshot differences, and CrossPoint's render times when it logs
 them. `start`, `do` and
@@ -244,10 +255,10 @@ asleep and starts again on its own 30 minutes later.
 **Seeed Studio reTerminal Sticky** has a 480 × 800 screen, GT911 touch,
 a battery gauge and a clock. The panel and microSD share one SPI bus.
 It also models temperature, humidity and motion sensors. The microphone,
-buzzer, phone pairing and cloud features are unavailable. With erased
-settings, Seeed 1.2.0 opens the offline launcher after about 18 seconds
-of device time. If you choose **Show Seeed’s first-run guide**, the guide
-stops at the pairing QR code.
+buzzer, phone pairing and cloud features are unavailable. With default options,
+the linked Seeed 1.2.0 factory download opens the offline launcher after
+about 18 seconds inside the emulated reader. **Show Seeed’s first-run
+guide** opens the original setup, which stops at the pairing QR code.
 
 Seeed firmware sleeps after 2 minutes without input and turns off touch.
 Any of the three keys wakes it. CrossPoint sleeps after 10 minutes by

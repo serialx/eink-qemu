@@ -1084,16 +1084,9 @@ the Turbo settings. `?sleep=off` permits unpaced benchmarks.
 
 ## EEGOREAD A4
 
-| Part | Model and connections |
-| --- | --- |
-| CPU and memory | ESP32-S3 N16R8, 16 MiB DIO flash, 8 MiB octal PSRAM, `-icount shift=0` |
-| Panel | UC8279C, 768 × 552 visible in 768 × 600 RAM, shown as 552 × 768. SCLK 42, MOSI 45, CS 21, DC 14, RST 13, BUSY 41 active low |
-| microSD | Separate SPI bus, SCLK 39, MISO 40, MOSI 38, CS 47. GPIO6 low enables the card on the CW2015 board |
-| Keys | Up 5 and Down 7 active low, Power 8 active high. The front Home pad is part of the touch controller |
-| I²C | SDA 2, SCL 1. GSLX680 touch 0x40 (RST 3, INT 9), PCF8563 clock 0x51, CW2015 gauge 0x62, LM3630A light 0x36 (enable 12) |
-| Power and console | Latch 4, battery ADC 10, charging 11. USB Serial/JTAG |
-
-Download one of these images. SHA-256 values are for the uncompressed files.
+Save one download in the directory where you run the commands, or use
+its path. An app needs boot files. A factory image includes them and
+starts at flash address zero.
 
 | Firmware | SHA-256 |
 | --- | --- |
@@ -1102,8 +1095,18 @@ Download one of these images. SHA-256 values are for the uncompressed files.
 | [EEGOREAD China 1.3.2 factory](https://flash.eegoread.cn/firmware/EEGOREAD_A4_132_FACTORY_4IN1.bin) | `7d653f77963bec02ca47c50a33f02cb23a07a91b149920acc3a6788d10c1d53a` |
 | [EEGOREAD global 1.2.0 factory, gzip](https://flash.eegoread.com/firmware-b63e78b9afd2ab99088e0614f4ae5ced848708332a6f3d929f580b7387d51e61.bin.gz) | `b63e78b9afd2ab99088e0614f4ae5ced848708332a6f3d929f580b7387d51e61` |
 
-Run one pair of commands at a time. The examples keep the virtual radio
-offline. In the browser use `?device=eego_a4&wifi=off` and choose the .bin.
+You can keep the original names. For these commands, save China 1.3.6 as
+`EEGOREAD_A4_136.bin` or global as `global.bin.gz`. Decompress global
+first. Compare the SHA-256 of the resulting file with the table.
+
+```sh
+gzip -d global.bin.gz
+shasum -a 256 global.bin    # Linux: sha256sum global.bin
+```
+
+In the browser use `?device=eego_a4&wifi=off` and choose the uncompressed
+file. For a window, run one pair below. Substitute your vendor file in
+the second pair.
 
 ```sh
 python3 eink-qemu/mkflash.py --machine eego_a4 crosspoint-2.1.0-eego_a4.bin cp-a4.bin
@@ -1113,16 +1116,26 @@ python3 eink-qemu/mkflash.py --machine eego_a4 EEGOREAD_A4_136.bin eego.bin
 X4MACHINE=eego_a4 X4NET='-nic none' eink-qemu/run.sh eego.bin sd.img
 ```
 
-For either factory image substitute its .bin in the second pair. Decompress
-the global download first. A factory image keeps its own bootloader and
-partition table, including the global fonts partition. Standalone apps use
-the Chinese factory layout with two 0x770000-byte slots, app0 at 0x10000
-and both OTA selection sectors initialized. The GPIO matrix routes the
-panel and card by pin so firmware can swap SPI hosts.
+For the A4 Lite, replace the last command with this one.
 
-The launchers check the active app in flash on each start and select the
-board variant and touch calibration automatically. On the CW2015 board,
-both China versions leave the card unpowered and ask you to insert one.
+```sh
+X4MACHINE=eego_a4,frontlight=off X4NET='-nic none' eink-qemu/run.sh eego.bin sd.img
+```
+
+For a headless screenshot with the Rust CLI, run
+`eink-qemu/cli run EEGOREAD_A4_136.bin --machine eego_a4 ready shot:boot`.
+
+The A4 Lite has no front light. All four versions hide their light
+controls with `frontlight=off`. EEGOREAD global identifies the Lite by name.
+
+Factory images keep their own partition tables, including the global
+fonts partition. For apps, `mkflash.py` uses the China layout with two
+0x770000-byte slots, app0 at 0x10000 and both firmware update selection
+sectors initialized.
+
+At each start the launchers select the battery circuit and touch
+calibration from the active app. Both China versions leave the card
+unpowered on the CW2015 board and ask you to insert one.
 
 | Firmware | Machine | Touch option |
 | --- | --- | --- |
@@ -1130,12 +1143,7 @@ both China versions leave the card unpowered and ask you to insert one.
 | EEGOREAD global 1.2.0 | `eego_a4,gauge=cw2015` (default) | `-global gslx680.touch-map=five-point` |
 | CrossPoint 2.1.0 | `eego_a4,gauge=cw2015` (default) | fitted (default) |
 
-The A4 has a front light. For the A4 Lite, add `frontlight=off` to the
-machine options to omit the light controller. All four firmware versions
-start and hide their light controls. EEGOREAD global identifies the
-device as A4 Lite.
-
-The Home pad has a separate report. For example, send
+To press Home in the QEMU monitor, enter
 `qom-set /machine/gslx680 home true`, then set it to `false` to release.
 In the desktop app and browser, Esc, H and Home do the same. CrossPoint
 2.1.0 defaults to Home on tap and the reader menu on a 700 ms hold.
@@ -1150,6 +1158,15 @@ The firmware leaves the timer running, so the emulated reader starts
 again on its own after another 30 minutes. Changing the power-off delay
 changes both intervals.
 
+| Part | Model and connections |
+| --- | --- |
+| CPU and memory | ESP32-S3 N16R8, 16 MiB DIO flash, 8 MiB octal PSRAM, `-icount shift=0` |
+| Panel | UC8279C, 768 × 552 visible in 768 × 600 RAM, shown as 552 × 768. SCLK 42, MOSI 45, CS 21, DC 14, RST 13, BUSY 41 active low |
+| microSD | Separate SPI bus, SCLK 39, MISO 40, MOSI 38, CS 47. GPIO6 low enables the card on the CW2015 board |
+| Keys | Up 5 and Down 7 active low, Power 8 active high. The front Home pad is part of the touch controller |
+| I²C | SDA 2, SCL 1. GSLX680 touch 0x40 (RST 3, INT 9), PCF8563 clock 0x51, CW2015 gauge 0x62, LM3630A light 0x36 (enable 12) |
+| Power and console | Latch 4, battery ADC 10, charging 11. USB Serial/JTAG |
+
 ### Limits
 
 - Touch reports one contact. The light controller records both brightness
@@ -1162,15 +1179,8 @@ changes both intervals.
 
 ## Seeed Studio reTerminal Sticky
 
-| Part | Model and connections |
-| --- | --- |
-| CPU and memory | ESP32-S3R8, 32 MiB quad flash, 8 MiB octal PSRAM, `-icount shift=0` |
-| Panel | SSD1677 or SSD2677, 800 × 480 shown as 480 × 800. CS 15, DC 16, RST 17, BUSY 18, enable 47 |
-| microSD | Shares SCLK 13, MOSI 14 and MISO 12 with the panel. CS 8, power 10, card detect 11 |
-| Keys | AI / Power 4, Up 5, Down 6, active low. Reset pinhole pulls CHIP_PU low |
-| I²C0 | SDA 3, SCL 2. GT911 touch 0x5d, INT 21, RST 41, power 42 |
-| I²C1 | SDA 1, SCL 0. BQ27220 gauge 0x55, PCF8563 clock 0x51, SHT40 temperature and humidity 0x44, LSM6DS3TR-C motion 0x6a |
-| Power and console | Latches 45 and 46, external power 9, charger enable 39, status 40. UART0 via USB bridge |
+Save one file below and run the matching pair of commands. In the browser
+use `?device=sticky&wifi=off` and choose the file.
 
 | Firmware | SHA-256 |
 | --- | --- |
@@ -1185,26 +1195,30 @@ python3 eink-qemu/mkflash.py --machine sticky reterminal_sticky_1_2_0.bin seeed.
 X4MACHINE=sticky X4NET='-nic none' eink-qemu/run.sh seeed.bin sd.img
 ```
 
-The CrossPoint app uses Arduino's 16 MB partition table in a 32 MiB flash.
-The Seeed image starts at zero and uses storage above 16 MiB. The composer
-keeps its layout and fills the unused tail with 0xff. For Seeed 1.2.0 only,
-when the entire NVS partition is erased, the composer sets the single
-byte `UserCfg/bind_state=1` to reach the launcher offline. The application
-bytes stay unchanged. Full dumps retain their settings. This creates no
-account or credentials. Keep the image offline.
+For a headless screenshot, run
+`eink-qemu/cli run reterminal_sticky_1_2_0.bin ready shot:boot`.
+To start at the language page, add `--no-seed` before `ready` or pass it
+to `mkflash.py` when composing the image. In the desktop app or browser,
+open Firmware and select **Show Seeed’s first-run guide**. The browser
+also accepts `?device=sticky&seed=0&wifi=off`.
 
-Seeed 1.2.0 takes about 18 seconds of device time to start. The firmware
-spends most of that time loading resources and walking the heap. If your
-computer runs the emulator slower than real time, startup takes longer.
+For newer units use `X4MACHINE=sticky,panel=ssd2677` or
+`?device=sticky&panel=ssd2677&wifi=off`. The default is SSD1677.
+Both panels respond to the firmware’s 0x70 probe.
 
-To see the original guide, pass `--no-seed` to `mkflash.py`, select **Show
-Seeed’s first-run guide** in the firmware card, or open the browser with
-`?device=sticky&seed=0&wifi=off`.
+With default options, the Seeed factory download above starts at the
+offline launcher. The composer prefills one local setting,
+`UserCfg/bind_state=1`. It creates no account and leaves the app unchanged.
+It skips prefill for full 32 MiB dumps, existing settings in NVS or an
+occupied record area at `0x8c00`. Keep Seeed firmware offline.
 
-Use `-machine sticky,panel=ssd2677` or `X4PANEL=ssd2677` for newer units.
-The default is SSD1677. Both respond to the firmware's 0x70 probe. In
-the browser use `?device=sticky&panel=ssd2677&wifi=off`. The panels model
-the resulting pixels and BUSY intervals.
+Seeed 1.2.0 takes about 18 seconds of device time to start, mostly to
+load resources and walk the heap. Device time runs inside the emulated
+reader. Startup takes longer on slower computers.
+
+CrossPoint uses Arduino’s 16 MB partition table in 32 MiB of flash.
+The Seeed image uses storage above 16 MiB. The composer keeps its
+layout and fills the unused tail with 0xff.
 
 The emulator holds AI / Power for three seconds at startup.
 In the desktop app and browser, P and Enter both press AI / Power.
@@ -1217,6 +1231,16 @@ In the SDL window use P, Up and Down. The bottom Reset pinhole resets the chip.
   off touch. Any of the three keys wakes it.
 - In CrossPoint, tap AI / Power to confirm or hold it to sleep. By default
   the device sleeps after 10 minutes without input. Only AI / Power wakes it.
+
+| Part | Model and connections |
+| --- | --- |
+| CPU and memory | ESP32-S3R8, 32 MiB quad flash, 8 MiB octal PSRAM, `-icount shift=0` |
+| Panel | SSD1677 or SSD2677, 800 × 480 shown as 480 × 800. CS 15, DC 16, RST 17, BUSY 18, enable 47 |
+| microSD | Shares SCLK 13, MOSI 14 and MISO 12 with the panel. CS 8, power 10, card detect 11 |
+| Keys | AI / Power 4, Up 5, Down 6, active low. Reset pinhole pulls CHIP_PU low |
+| I²C0 | SDA 3, SCL 2. GT911 touch 0x5d, INT 21, RST 41, power 42 |
+| I²C1 | SDA 1, SCL 0. BQ27220 gauge 0x55, PCF8563 clock 0x51, SHT40 temperature and humidity 0x44, LSM6DS3TR-C motion 0x6a |
+| Power and console | Latches 45 and 46, external power 9, charger enable 39, status 40. UART0 via USB bridge |
 
 ### Limits
 
