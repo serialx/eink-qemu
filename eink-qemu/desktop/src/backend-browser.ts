@@ -176,7 +176,8 @@ async function useFile(file: File, keep = true): Promise<Setup> {
   const head = new Uint8Array(await file.slice(0, HEAD).arrayBuffer());
   const info = { ...describeFirmware(file.name, file.size, head, file.lastModified || null), path: keptId(file) };
   const remembered = recent.find((r) => r.id === info.path)?.device;
-  settings.device = deviceOverride ?? deviceOf(info.chip, file.name, remembered, file.size) ?? 'auto';
+  const selected = remembered && remembered !== 'auto' ? remembered : FlashImage.imageRecord(head).machine ?? undefined;
+  settings.device = deviceOverride ?? deviceOf(info.chip, file.name, selected, file.size) ?? 'auto';
   firmware = { source: { kind: 'file', file }, info, bytes: null };
   if (keep) {
     // The list changes now; the copy is kept in the background.
@@ -614,7 +615,7 @@ export const browser: Backend = {
         const bytes = await fetchBytes(flash);
         const name = flash.split('/').pop() || flash;
         firmware = { source: { kind: 'url', url: flash }, info: describeFirmware(name, bytes.length, bytes.subarray(0, HEAD), null), bytes };
-        settings.device = deviceOverride ?? deviceOf(firmware.info.chip, name, undefined, bytes.length) ?? 'auto';
+        settings.device = deviceOverride ?? deviceOf(firmware.info.chip, name, FlashImage.imageRecord(bytes).machine ?? undefined, bytes.length) ?? 'auto';
       } catch (error) { problems.push(`Firmware: ${errorMessage(error)}`); }
     } else if (recent.length) {
       // The firmware last chosen in this browser, ready for Start.

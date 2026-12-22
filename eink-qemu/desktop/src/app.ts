@@ -91,7 +91,7 @@ function onSession(info: SessionInfo) {
     createScreen(info.machine);
   }
   if (info.state === 'running' && previous !== 'running') {
-    status(`${deviceLabel()} · ${timingLabel()} · Booting…`);
+    status(startNotice || `${deviceLabel()} · ${timingLabel()} · Booting…`);
     void sdRefresh();
   }
   if (info.state === 'idle' && previous !== 'idle') {
@@ -126,6 +126,7 @@ async function manageBridge(trigger: HTMLElement) {
   try { paintBridgeInspection(await api.bridge.inspect()); } catch (error) { fail(errorMessage(error)); }
 }
 
+let startNotice = '';
 async function start() {
   if (pending || session.state !== 'idle') return;
   if (!firmware) {
@@ -148,7 +149,8 @@ async function start() {
     const seed = !$<HTMLInputElement>('sticky-guide').checked;
     const { flash, machine, composed, composition: composedFrom, offline } = await prepareFlash(input, device, status, seed);
     const composition = composedFrom ? `${composedFrom} · ` : '';
-    if (composed || offline) {
+    startNotice = composed ? '' : composedFrom ?? '';
+    if (composition) {
       appendLines([composition.replace(/ · $/, '')]);
       api.note(composition.replace(/ · $/, ''));
     }

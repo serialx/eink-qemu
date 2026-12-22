@@ -6,6 +6,28 @@
 globalThis.FlashImage = (() => {
     const chips = {x3: 5, x4: 5, x4pro: 9, picco: 9, eego_a4: 9, sticky: 9};
     const flashSize = machine => machine === 'sticky' ? 0x2000000 : 0x1000000;
+    const recordAt = 0x8c00, recordSize = 64;
+    const recordArea = bytes => bytes.subarray(recordAt, recordAt + recordSize);
+    function imageRecord(bytes) {
+        const record = {machine: null, offline: false};
+        const area = recordArea(bytes), end = area.indexOf(10);
+        if (end < 0) return record;
+        const line = String.fromCharCode(...area.subarray(0, end));
+        if (!line.startsWith('eink-qemu ')) return record;
+        for (const word of line.slice(10).split(' ')) {
+            if (word === 'offline=1') record.offline = true;
+            if (word.startsWith('machine=') && Object.hasOwn(chips, word.slice(8))) record.machine = word.slice(8);
+        }
+        return record;
+    }
+    function writeRecord(flash, machine, offline = false) {
+        const fallback = flash.length > 0x1000000 ? 'sticky' : chips[machine] === 5 ? 'x3' : 'x4pro';
+        if (!offline && machine === fallback) return;
+        const area = recordArea(flash);
+        if (area.length === recordSize && area.every(byte => byte === 0xff)) {
+            area.set(new TextEncoder().encode(`eink-qemu machine=${machine}${offline ? ' offline=1' : ''}\n`));
+        }
+    }
     function selectMachine(chip, selected = 'auto') {
         if (chip !== 5 && chip !== 9) throw new Error(`Unsupported ESP chip ID ${chip}.`);
         if (selected === 'auto') {
@@ -130,6 +152,7 @@ globalThis.FlashImage = (() => {
             view.setUint32(layout.otaOffset + 28, 0x4743989a, true);
         }
         flash.set(bytes, layout.appOffset);
+        writeRecord(flash, machine);
         return flash;
     }
     function expandMerged(bytes, selected = 'auto') {
@@ -139,7 +162,8 @@ globalThis.FlashImage = (() => {
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const chip = view.getUint16(12, true);
         if (chip !== 5 && chip !== 9) throw new Error('Unsupported chip in merged firmware.');
-        const machine = selectMachine(chip, selected === 'auto' && bytes.length > 0x1000000 ? 'sticky' : selected);
+        if (selected === 'auto') selected = imageRecord(bytes).machine ?? (bytes.length > 0x1000000 ? 'sticky' : 'auto');
+        const machine = selectMachine(chip, selected);
         const capacity = flashSize(machine);
         if (bytes.length > capacity) throw new Error(`Merged firmware exceeds ${capacity >> 20} MiB flash on ${machine}.`);
         const partitions = readPartitions(bytes, capacity, 0x8000);
@@ -156,6 +180,7 @@ globalThis.FlashImage = (() => {
         if (bytes.length === capacity) return bytes;
         const flash = new Uint8Array(capacity).fill(0xff);
         flash.set(bytes);
+        if (bytes.length !== 0x1000000) writeRecord(flash, machine);
         return flash;
     }
     /** Match the OTA app descriptor before writing saved settings. A full
@@ -163,9 +188,9 @@ globalThis.FlashImage = (() => {
     function blankSettingsPage(flash, machine, inputSize, profile) {
         const seed = profile.nvs_seed;
         if (inputSize === 0x1000000 || inputSize === 0x2000000 ||
-            !seed.machines.includes(machine)) return null;
+            !seed.machines.includes(machine) || !recordArea(flash).every(byte => byte === 0xff)) return null;
         const parts = readPartitions(flash, flash.length, 0x8000);
-        const app = parts.find(p => p.type === 0 && p.subtype === 0x10);
+        const app = bootApp(flash, parts);
         const nvs = parts.find(p => p.type === 1 && p.subtype === 2);
         if (!app || app.size < 112 || flash[app.offset] !== 0xe9 ||
             flash[app.offset + 12] !== 9 || flash[app.offset + 13] !== 0 ||
@@ -191,8 +216,7 @@ globalThis.FlashImage = (() => {
         });
     }
     // Match touchmap.py on each launch. Ignore stale markers in inactive OTA slots.
-    function a4Profile(flash, globalA4, china) {
-        const parts = readPartitions(flash, flash.length, 0x8000);
+    function bootApp(flash, parts) {
         const slots = parts.filter(p => p.type === 0 && p.subtype >= 0x10 && p.subtype < 0x20)
             .sort((a, b) => a.subtype - b.subtype);
         let target = parts.find(p => p.type === 0 && p.subtype === 0) ?? slots[0];
@@ -212,11 +236,15 @@ globalThis.FlashImage = (() => {
                 target = slots[(seq - 1) % slots.length];
             }
         }
+        return target;
+    }
+    function a4Profile(flash, globalA4, china) {
+        const target = bootApp(flash, readPartitions(flash, flash.length, 0x8000));
         if (!target) return null;
         const app = flash.subarray(target.offset, target.offset + target.size);
         const project = new TextDecoder().decode(app.subarray(80, 112)).split('\0')[0];
         if (project === globalA4.detect.project) return globalA4;
         return hasCStrings(app, china.detect.image_strings) ? china : null;
     }
-    return Object.freeze({appSegments, a4Profile, blankSettingsPage, flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
+    return Object.freeze({imageRecord, writeRecord, appSegments, a4Profile, blankSettingsPage, flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
 })();

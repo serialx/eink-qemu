@@ -211,6 +211,9 @@ test('saved settings require a matching OTA descriptor and a fully erased NVS pa
     flash[0x9000] = 0xff;
     assert.equal(page().byteOffset, 0x9000);
     assert.equal(page().length, 4096);
+    flash[0x8c3f] = 0;
+    assert.equal(page(), null, 'cannot mark the settings offline');
+    flash[0x8c3f] = 0xff;
     assert.equal(page(0x2000000), null, 'full dump');
     assert.equal(page(0x1000000), null, 'short full dump');
     flash[0xdfff] = 0;
@@ -320,4 +323,37 @@ test('partition MD5 covers exactly the entries before the digest', () => {
     assert.doesNotThrow(() => FlashImage.expandMerged(data));
     data[0x800c] ^= 1;
     assert.throws(() => FlashImage.expandMerged(data), /partition table MD5 mismatch/);
+});
+
+test('record only non-default boards and keep saved dumps byte-identical', () => {
+    for (const machine of ['x3', 'x4', 'x4pro', 'sticky', 'picco', 'eego_a4']) {
+        const chip = machine === 'x3' || machine === 'x4' ? 5 : 9;
+        const input = merged(chip);
+        const flash = FlashImage.expandMerged(input, machine);
+        const recorded = ['x4', 'picco', 'eego_a4'].includes(machine);
+        const expected = new Uint8Array(64).fill(255);
+        if (recorded) expected.set(new TextEncoder().encode(`eink-qemu machine=${machine}\n`));
+        assert.deepEqual(flash.subarray(0x8c00, 0x8c40), expected);
+        assert.deepEqual(FlashImage.imageRecord(flash), {machine: recorded ? machine : null, offline: false});
+        assert.equal(FlashImage.expandMerged(flash), flash);
+    }
+    const input = merged();
+    input[0x8c3f] = 1;
+    const flash = FlashImage.expandMerged(input, 'picco');
+    assert.deepEqual(flash.subarray(0, input.length), input);
+});
+
+test('image record ignores unknown fields and requires a bounded, prefixed line', () => {
+    const bytes = new Uint8Array(0x8c50).fill(255);
+    const read = text => {
+        bytes.fill(255);
+        bytes.set(new TextEncoder().encode(text), 0x8c00);
+        return FlashImage.imageRecord(bytes);
+    };
+    const none = {machine: null, offline: false};
+    assert.deepEqual(read('eink-qemu machine=other offline=0\n'), none);
+    assert.deepEqual(read('eink-qemu machine=sticky default=1 offline=1\n'), {machine: 'sticky', offline: true});
+    assert.deepEqual(read('eink-qemu machine=sticky offline=1'.padEnd(64) + '\n'), none);
+    assert.deepEqual(read('other machine=sticky offline=1\n'), none);
+    assert.deepEqual(read('eink-qemu offline=1\n'), {machine: null, offline: true});
 });
