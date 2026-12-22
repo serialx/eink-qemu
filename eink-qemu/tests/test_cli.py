@@ -123,6 +123,37 @@ class Cli(unittest.TestCase):
                     self.assertEqual(out.read_bytes(), flash)
                     self.assertEqual(mkflash.make_flash(source), flash)
 
+    def assert_incomplete(self, source):
+        from importlib import import_module
+        mkflash = import_module('eink-qemu.mkflash')
+        with self.assertRaisesRegex(ValueError, 'incomplete.*Download it again'):
+            mkflash.make_flash(source)
+        result = cli('flash', str(source), str(self.tmp / 'out.bin'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stderr, 'incomplete.*Download it again')
+
+    def test_incomplete_segments_before_padding(self):
+        from importlib import import_module
+        mkflash = import_module('eink-qemu.mkflash')
+        for chip in (5, 9):
+            app = self.tmp / 'app.bin'
+            app.write_bytes(app_image(chip))
+            image = mkflash.make_flash(app)
+            merged = self.tmp / 'merged.bin'
+            build = self.tmp / str(chip)
+            build.mkdir()
+            (build / 'bootloader.bin').write_bytes(image[:0x8000])
+            (build / 'partitions.bin').write_bytes(image[0x8000:0x8c00])
+            for length in (12, 28, 40):
+                short = app_image(chip)[:length]
+                app.write_bytes(short)
+                self.assert_incomplete(app)
+                (build / 'app.bin').write_bytes(short)
+                self.assert_incomplete(build)
+                for slot in (0x10000, 0x650000):
+                    merged.write_bytes(image[:slot] + short)
+                    self.assert_incomplete(merged)
+
     def test_opaque_sticky_dump(self):
         from importlib import import_module
         mkflash = import_module('eink-qemu.mkflash')
@@ -209,6 +240,11 @@ class Cli(unittest.TestCase):
                 result = cli('flash', source, str(out), '--machine', board)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(out.read_bytes(), mkflash.make_flash(source, board))
+                if key in ('EEGO_APP', 'EEGO_FACTORY'):
+                    data = Path(source).read_bytes()
+                    short = self.tmp / 'short-eego.bin'
+                    short.write_bytes(data[:len(data) // 2])
+                    self.assert_incomplete(short)
                 if key == 'EEGO_FACTORY':
                     self.assertEqual(out.read_bytes()[0x8000:0x8c00],
                                      mkflash.partition_table(mkflash.BOOT_DIR / 'partitions-eego-a4.csv'))
