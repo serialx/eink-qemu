@@ -128,7 +128,8 @@ test('Node auto-detects S3 filenames, routes UART0 and sends the selected turbo 
     for (const [name, board, panel] of [['EEGOREAD_A4_136.bin', 'eego_a4', 'uc8279c-a4'],
         ['crosspoint-2.1.0-sticky.bin', 'sticky,panel=ssd2677', 'ssd2677']]) {
         const file = join(dir, name);
-        const header = Buffer.alloc(24);
+        const header = Buffer.alloc(board === 'eego_a4' ? 16 << 20 : 32 << 20);
+        header[0] = 0xe9;
         header[12] = 9;
         writeFileSync(file, header);
         const env = {...process.env, NODE: '/bin/echo', TURBO: '1', X4MACHINE: '',
@@ -139,8 +140,8 @@ test('Node auto-detects S3 filenames, routes UART0 and sends the selected turbo 
         assert.ok(args.includes(`${panel}.busy-ms=1`));
         assert.ok(args.includes('ssi-sd.read-access-us=0'));
         if (board === 'eego_a4') {
-            const data = Buffer.alloc(0x11000, 0xff);
-            header.copy(data);
+            const data = header;
+            data.fill(0xff, 24);
             data.writeUInt32LE(0x100050aa, 0x8000);
             data.writeUInt32LE(0x10000, 0x8004);
             data.writeUInt32LE(0x770000, 0x8008);
@@ -180,4 +181,39 @@ test('the China profile selects the ADC A4 without affecting global or other boa
         const {args} = await boot(machine, undefined, false, false, profile.touch_map, profile.machine_options);
         assert.equal(args[args.indexOf('-machine') + 1], expected);
     }
+});
+
+test('Node reads the image record before filename hints and refuses explicit Wi-Fi', t => {
+    const dir = mkdtempSync(join(tmpdir(), 'node-record-'));
+    t.after(() => rmSync(dir, {recursive: true, force: true}));
+    const launcher = fileURLToPath(new URL('../run-node.sh', import.meta.url));
+    const file = join(dir, 'x3.bin'), sd = join(dir, 'sd.img');
+    const env = {...process.env, NODE: '/bin/echo', X4MACHINE: '', X4PANEL: '', WIFI_ASSETS: ''};
+    const data = Buffer.alloc(16 << 20, 0xff);
+    data[0] = 0xe9;
+    data.writeUInt16LE(5, 12);
+    data.write('eink-qemu future=x machine=x4\n', 0x8c00);
+    writeFileSync(file, data);
+    writeFileSync(sd, '');
+    const run = extra => execFileSync('bash', [launcher, file, sd], {
+        env: {...env, ...extra}, encoding: 'utf8', timeout: 5000, stdio: 'pipe',
+    });
+    assert.match(run({}), /-machine x4 /);
+    assert.match(run({X4MACHINE: 'x3'}), /-machine x3 /);
+    const sticky = Buffer.alloc(32 << 20, 0xff);
+    sticky[0] = 0xe9;
+    sticky.writeUInt16LE(9, 12);
+    sticky.write('eink-qemu machine=sticky offline=1\n', 0x8c00);
+    writeFileSync(file, sticky);
+    assert.match(run({}), /-nic none/);
+    assert.throws(() => run({WIFI_ASSETS: 'fixtures'}), /made-up Seeed/);
+    assert.throws(() => run({X4WIFI_MODE: 'nat'}), /made-up Seeed/);
+    const tooBig = Buffer.alloc(32 << 20);
+    tooBig[0] = 0xe9;
+    tooBig[12] = 5;
+    writeFileSync(file, tooBig);
+    assert.throws(() => run({}), /ESP32-C3 flash cannot exceed 16 MiB/);
+    tooBig[12] = 9;
+    writeFileSync(file, tooBig);
+    assert.throws(() => run({X4MACHINE: 'x4pro'}), /complete flash image/);
 });

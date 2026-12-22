@@ -161,8 +161,10 @@ python3 eink-qemu/mkflash.py --machine picco picco1.0.2920.bin flash-picco.bin
 X4MACHINE=picco eink-qemu/run.sh flash-picco.bin sd.img
 ```
 
-A dump of a real device works too, as long as it doesn't use flash encryption:
-`esptool.py --chip esp32s3 read_flash 0 0x1000000 flash.bin`.
+For an unencrypted ESP32-S3 dump use
+`esptool.py --chip esp32s3 read_flash 0 0x1000000 flash.bin` on 16 MiB boards.
+For Sticky use `esptool.py --chip esp32s3 read_flash 0 0x2000000 flash.bin`
+to include all 32 MiB.
 
 `run.sh` creates `sd.img` on first run, an empty card shaped like the stock X3
 card. To start with books on it, build one from a folder with

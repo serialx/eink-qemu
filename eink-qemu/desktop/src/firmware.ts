@@ -37,7 +37,8 @@ export async function prepareFlash(input: Uint8Array, device: string, progress: 
     progress('Reading and verifying XOTA firmware…');
     bytes = await XOTA.decode(bytes);
   }
-  if (device === 'auto' && bytes.length > 0x1000000) device = 'sticky';
+  const record = FlashImage.imageRecord(bytes);
+  if (device === 'auto') device = record.machine ?? (bytes.length > 0x1000000 ? 'sticky' : 'auto');
   const merged = !xota && FlashImage.expandMerged(bytes, device);
   if (merged) {
     await validateFlash(merged);
@@ -47,9 +48,13 @@ export async function prepareFlash(input: Uint8Array, device: string, progress: 
       const saved = await bootAsset('nvs-seeed.bin');
       if (saved.length !== page.length) throw new Error('Invalid Seeed settings page.');
       page.set(saved);
-      return { flash: merged, machine, composed: false, offline: true, composition: 'Loaded Seeed settings with Wi-Fi off' };
+      FlashImage.writeRecord(merged, machine, true);
     }
-    return { flash: merged, machine, composed: false, composition: null };
+    const offline = FlashImage.imageRecord(merged).offline;
+    const notice = [];
+    if (record.machine && record.machine !== machine) notice.push(`This image was made for ${record.machine}. Starting ${machine}.`);
+    if (offline) notice.push('This image has made-up Seeed account settings, so Wi-Fi stays off. Choose “Show Seeed’s first-run guide” with the original download to use Wi-Fi.');
+    return { flash: merged, machine, composed: false, offline, composition: notice.join(' ') || null };
   }
   if (bytes.length === 0x1000000 || bytes.length === 0x2000000) {
     throw new Error('This file is not an ESP flash image: no bootloader or partition table.');
