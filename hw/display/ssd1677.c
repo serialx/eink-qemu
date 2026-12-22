@@ -7,8 +7,9 @@
  * RAM window and address counters, auto-write fills (0x46/0x47), display
  * update control 1 (0x21) RAM options, and master activation (0x20), which
  * holds BUSY for "busy-ms" and then shows the panel on a graphic console.
- * On the Sticky, integrate uploaded waveforms using approximate frame
- * rates and saturation. Other boards retain their existing estimates.
+ * With waveform-drive, integrate uploaded waveforms using approximate
+ * frame rates and saturation. OTP mode 2 drives only changed pixels.
+ * Other boards retain their existing estimates.
  * On those boards OTP and monochrome transition LUTs show the
  * BW plane; grayscale LUTs interpret both RAM planes as four gray levels,
  * or as steps from the shown image when they leave a pixel code undriven.
@@ -276,6 +277,14 @@ static void ssd1677_activate(Ssd1677State *s)
             int shade = 3 - (2 * (code & 1) + (code >> 1));
 
             memset(s->levels[code], shade, sizeof(s->levels[code]));
+        }
+    } else if (s->waveform_drive && !s->gray_lut && (s->ctrl2 & 8)) {
+        /* OTP mode 2 uses RED as the old bit and BW as the new bit.
+         * Equal bits leave the ink in place, including intermediate shades. */
+        for (int old = 0; old < 4; old++) {
+            s->levels[0][old] = s->levels[3][old] = old;
+            s->levels[1][old] = 3;
+            s->levels[2][old] = 0;
         }
     } else if (!s->gray_lut || (!s->waveform_drive && (red_opt & 0xc) == 4)) {
         ssd1677_mono(s, bw_opt);

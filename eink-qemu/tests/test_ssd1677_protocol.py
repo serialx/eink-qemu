@@ -150,6 +150,39 @@ static void bitbang_id(void)
     free(s);
 }
 
+static void mode2_pixels(void)
+{
+    Ssd1677State *s = calloc(1, sizeof(*s));
+    s->waveform_drive = true;
+    ssd1677_reset_regs(s);
+    s->shown[0][0] = 0x6c; /* dark gray, light gray, white, black */
+
+    /* Load the mode 2 waveform, then replace just its first ten bytes. */
+    command(s, 0x22, (uint8_t[]){0xb8}, 1);
+    command(s, 0x20, NULL, 0);
+    timer_del(&s->busy_timer);
+    ssd1677_busy_done(s);
+    command(s, 0x32, (uint8_t[10]){0}, 10);
+    command(s, 0x4f, (uint8_t[]){0xdf,1}, 2);
+    command(s, 0x24, (uint8_t[]){0x50}, 1);
+    command(s, 0x4e, (uint8_t[]){0,0}, 2);
+    command(s, 0x26, (uint8_t[]){0x60}, 1);
+    command(s, 0x21, (uint8_t[]){0}, 1);
+    command(s, 0x22, (uint8_t[]){0xcc}, 1);
+    command(s, 0x20, NULL, 0);
+    assert(s->shown[0][0] == 0x6c);
+    timer_del(&s->busy_timer);
+    ssd1677_busy_done(s);
+    assert(s->shown[0][0] == 0x63); /* hold 00 and 11, drive 10 and 01 */
+
+    command(s, 0x22, (uint8_t[]){0xf7}, 1);
+    command(s, 0x20, NULL, 0);
+    timer_del(&s->busy_timer);
+    ssd1677_busy_done(s);
+    assert(s->shown[0][0] == 0x33); /* full refresh ignores RED */
+    free(s);
+}
+
 static void lut_pixels(void)
 {
     Ssd1677State *s = calloc(1, sizeof(*s));
@@ -219,6 +252,7 @@ int main(int argc, char **argv)
     assert(argc == 2);
     if (!strcmp(argv[1], "id")) read_id();
     else if (!strcmp(argv[1], "bitbang")) bitbang_id();
+    else if (!strcmp(argv[1], "mode2")) mode2_pixels();
     else if (!strcmp(argv[1], "lut")) lut_pixels();
     else abort();
     return 0;
@@ -255,3 +289,6 @@ class SSD1677Protocol(unittest.TestCase):
 
     def test_mono_and_gray_luts_render_the_correct_pixel_levels(self):
         self.check_case('lut')
+
+    def test_mode2_holds_unchanged_pixels(self):
+        self.check_case('mode2')
