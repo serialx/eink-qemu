@@ -94,8 +94,9 @@ case "${X4TURBO:-0}" in
     ;;
   *) echo 'X4TURBO must be 0 or 1' >&2; exit 2 ;;
 esac
-if [ "$X4MACHINE" = eego_a4 ] && python3 "$here/eink-qemu/touchmap.py" "$img.run" "$@"; then
-  set -- -global gslx680.full-range=on "$@"
+if [ "$X4MACHINE" = eego_a4 ]; then
+  touch_map=$(python3 "$here/eink-qemu/touchmap.py" "$img.run" "$@")
+  [ -z "$touch_map" ] || set -- -global "gslx680.touch-map=$touch_map" "$@"
 fi
 machine_args=$X4MACHINE
 if { [ "$X4MACHINE" = sticky ] || [ "$X4MACHINE" = x4pro ] || [ "$X4MACHINE" = x4 ]; } && [ -n "${X4PANEL:-}" ]; then

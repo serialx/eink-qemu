@@ -146,13 +146,12 @@ pub struct StartOptions {
 }
 
 fn touch_args(machine: &str, image: &[u8], extra: &[String]) -> Vec<String> {
-    if machine == "eego_a4" && !extra.iter().any(|s| s.contains("gslx680") && s.contains("full-range"))
-        && crate::profiles::eego_china(image)
-    {
-        vec!["-global".into(), "gslx680.full-range=on".into()]
-    } else {
-        Vec::new()
+    if machine == "eego_a4" && !extra.iter().any(|s| s.contains("gslx680") && s.contains("touch-map")) {
+        if let Some(mapping) = crate::profiles::eego_touch_map(image) {
+            return vec!["-global".into(), format!("gslx680.touch-map={mapping}")];
+        }
     }
+    Vec::new()
 }
 
 pub fn default_console(machine: &str) -> &'static str {
@@ -1570,17 +1569,18 @@ mod wifi_tests {
     }
 
     #[test]
-    fn linear_touch_only_for_china_and_without_an_override() {
+    fn touch_maps_follow_the_profile_unless_overridden() {
         let markers = b"EEGOREADER-A4\0airpage.eegoread.cn\0";
-        assert_eq!(touch_args("eego_a4", markers, &[]), ["-global", "gslx680.full-range=on"]);
+        assert_eq!(touch_args("eego_a4", markers, &[]), ["-global", "gslx680.touch-map=linear"]);
         assert!(touch_args("sticky", markers, &[]).is_empty());
         assert!(touch_args("eego_a4", b"EEGOREADER-A4\0", &[]).is_empty());
-        assert!(touch_args("eego_a4", markers, &["gslx680.full-range=off".into()]).is_empty());
-        assert!(touch_args("eego_a4", markers, &["driver=gslx680,property=full-range,value=off".into()]).is_empty());
+        assert!(touch_args("eego_a4", markers, &["gslx680.touch-map=fitted".into()]).is_empty());
+        assert!(touch_args("eego_a4", markers, &["driver=gslx680,property=touch-map,value=fitted".into()]).is_empty());
         let mut global = vec![0; 112];
         global[80..97].copy_from_slice(b"eegoread_firmware");
         global.extend_from_slice(markers);
-        assert!(touch_args("eego_a4", &global, &[]).is_empty());
+        assert_eq!(touch_args("eego_a4", &global, &[]), ["-global", "gslx680.touch-map=five-point"]);
+        assert!(touch_args("eego_a4", &global, &["gslx680.touch-map=linear".into()]).is_empty());
     }
 
     #[tokio::test]
