@@ -68,11 +68,13 @@ globalThis.FlashImage = (() => {
         flash.set(boot, 0);
         flash.set(partitions, 0x8000);
         if (nvs) flash.set(nvs, nvsPartition.offset);
-        if (machine === 'picco' || selectOta) {
+        if (machine === 'picco' || machine === 'eego_a4' || selectOta) {
             // Select valid ota_0; Picco's factory recovery slot remains erased.
             const view = new DataView(flash.buffer);
             view.setUint32(layout.otaOffset, 1, true);
-            view.setUint32(layout.otaOffset + 24, 2, true);
+            // A4 follows Arduino boot_app0: a second sequence of zero and erased state.
+            if (machine === 'eego_a4') view.setUint32(layout.otaOffset + 0x1000, 0, true);
+            else view.setUint32(layout.otaOffset + 24, 2, true);
             view.setUint32(layout.otaOffset + 28, 0x4743989a, true);
         }
         flash.set(bytes, layout.appOffset);

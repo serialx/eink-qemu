@@ -155,6 +155,11 @@ test('EEGO apps use the larger factory OTA slots and Sticky retains Arduino part
     const a4 = FlashImage.composeApp(large, {machine: 'eego_a4', boot, partitions});
     assert.equal(FlashImage.appLayout('eego_a4').partitionAsset, 'partitions-eego-a4.bin');
     assert.equal(a4.length, 0x1000000);
+    const view = new DataView(a4.buffer);
+    assert.equal(view.getUint32(0xe000, true), 1);
+    assert.equal(view.getUint32(0xe018, true), 0xffffffff);
+    assert.equal(view.getUint32(0xe01c, true), 0x4743989a);
+    assert.equal(view.getUint32(0xf000, true), 0);
     assert.deepEqual(a4.subarray(0x10000, 0x10000 + large.length), large);
     assert.throws(() => FlashImage.composeApp(large, {machine: 'sticky', boot, partitions: table()}), /exceeds/);
     const sticky = FlashImage.composeApp(app(), {machine: 'sticky', boot, partitions: table()});
