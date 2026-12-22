@@ -1378,6 +1378,7 @@ typedef struct StickyMachineState {
     Esp32s3MachineState parent;
     QEMUTimer rail_timer;
     qemu_irq panel_cs;
+    qemu_irq charging;
     bool panel_disabled;
     bool panel_power;
     bool external_power;
@@ -1429,6 +1430,7 @@ static void sticky_power(void *opaque, int pin, int level)
         break;
     case 39:
         s->charge_disabled = level;
+        qemu_set_irq(s->charging, s->external_power && !level);
         qemu_set_irq(qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 40),
                      level || !s->external_power);
         break;
@@ -1521,8 +1523,6 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
         qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, controls[i],
             qemu_allocate_irq(sticky_power, s, controls[i]));
     }
-    s->wired = true;
-    sticky_set_external(OBJECT(s), s->external_power, &error_fatal);
 
     object_property_add_child(OBJECT(s), "sticky-keys", OBJECT(keys));
     qdev_connect_gpio_out(keys, 0, qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 5));
@@ -1542,9 +1542,12 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
     qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 21,
         qdev_get_gpio_in_named(touch, "int-in", 0));
     x4pro_add_i2c(misc, "bm8563", 0x51);
-    x4pro_add_i2c(misc, "bq27220", 0x55);
+    s->charging = qdev_get_gpio_in_named(x4pro_add_i2c(misc, "bq27220", 0x55),
+                                         "charging", 0);
     x4pro_add_i2c(misc, "sht4x", 0x44);
     x4pro_add_i2c(misc, "lsm6ds3", 0x6a);
+    s->wired = true;
+    sticky_set_external(OBJECT(s), s->external_power, &error_fatal);
 }
 
 static char *sticky_get_panel(Object *obj, Error **errp)
