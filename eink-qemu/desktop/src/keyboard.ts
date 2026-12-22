@@ -15,6 +15,18 @@ export function forwardKeyboard(event: KeyboardEvent, target: EventTarget) {
   if (forwarded.defaultPrevented) event.preventDefault();
 }
 
+// Capture keyup before a newly focused control can consume it. Shortcuts and
+// focused buttons share a physical code, independent of the current target.
+export function releaseKeyboardKey(event: KeyboardEvent, held: Map<string, Set<string>>,
+  press: (name: string, owner: string, down: boolean) => void) {
+  const owner = `keyboard:${event.code}`;
+  for (const [name, owners] of held) {
+    if (!owners.has(owner)) continue;
+    event.preventDefault();
+    press(name, owner, false);
+  }
+}
+
 export function keyboardKey(machine: string | null, code: string): string | undefined {
   if ((machine === 'x4pro' || machine === 'eego_a4') && (code === 'Escape' || code === 'KeyH')) return 'Home';
   if (machine === 'sticky' || machine === 'eego_a4') {
