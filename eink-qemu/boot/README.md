@@ -111,6 +111,11 @@ name in `profiles/eego-global.json`, then both Chinese markers in
 `profiles/eego-china.json`. Global firmware uses five-point calibration,
 Chinese firmware uses linear mapping and CrossPoint uses the fitted default.
 Pass `-global gslx680.touch-map=fitted|linear|five-point` to override it.
+The China builds also expect the older ADC battery circuit. Their profile
+adds `gauge=adc` to the machine for SD access. To test the newer circuit,
+pass `-machine gauge=cw2015` as extra QEMU arguments. The CLI spelling is
+`--qemu-arg=-machine --qemu-arg=gauge=cw2015`. An explicit gauge choice
+leaves automatic touch calibration in place.
 
 The [international installer](https://flash.eegoread.com/) serves
 [V1.2.0 as gzip](https://flash.eegoread.com/firmware-b63e78b9afd2ab99088e0614f4ae5ced848708332a6f3d929f580b7387d51e61.bin.gz).
