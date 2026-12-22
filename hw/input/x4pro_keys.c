@@ -6,7 +6,8 @@
  *   qom-set /machine/x4pro-keys down true
  * "power-boot-ms" holds Power pressed that long when the RTC controller
  * signals a cold power-on ("boot" line 0), or a wake from deep sleep by a pad
- * ("boot" line 1) while Power is pressed or was pressed in the last 2 s:
+ * ("boot" line 1) while Power is pressed. If no key is still down, count
+ * a Power press in the last 2 s as the wake source:
  * the hand that turns the device on is still on the button while the
  * firmware checks it. Software resets, watchdog resets and timer wakes boot
  * with Power released. On Sticky, defer new direction presses until that
@@ -49,7 +50,7 @@ struct X4ProKeysState {
     int64_t power_down_ms;      /* virtual ms Power was last pressed, or -1 */
 };
 
-/* A pad wake within this long of a Power press was that press. */
+/* Allow for Power being released before the reset completes. */
 #define POWER_WAKE_WINDOW_MS 2000
 
 static void keys_update(X4ProKeysState *s)
@@ -103,7 +104,7 @@ static void keys_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
 }
 
 static const QemuInputHandler keys_handler = {
-    .name = "X4 Pro keys",
+    .name = "E-paper reader keys",
     .mask = INPUT_EVENT_MASK_KEY,
     .event = keys_event,
 };
@@ -136,9 +137,16 @@ static void keys_boot(void *opaque, int n, int level)
     if (!level || !s->power_boot_ms) {
         return;
     }
-    if (n == 1 && !s->pressed[KEY_POWER] &&
-        (s->power_down_ms < 0 || now - s->power_down_ms > POWER_WAKE_WINDOW_MS)) {
-        return;
+    if (n == 1 && !s->pressed[KEY_POWER]) {
+        if (s->power_down_ms < 0 || now - s->power_down_ms > POWER_WAKE_WINDOW_MS) {
+            return;
+        }
+        /* A held key identifies the wake source better than a recent tap. */
+        for (int k = 0; k < s->num_keys; k++) {
+            if (s->pressed[k]) {
+                return;
+            }
+        }
     }
     memset(s->deferred, 0, sizeof(s->deferred));
     s->boot_hold = true;
@@ -173,9 +181,7 @@ static void keys_realize(DeviceState *dev, Error **errp)
 
     timer_init_ms(&s->boot_timer, QEMU_CLOCK_VIRTUAL, keys_boot_release, s);
     s->input = qemu_input_handler_register(dev, &keys_handler);
-    for (int k = 0; k < s->num_keys; k++) {
-        keys_set(s, k, false);
-    }
+    keys_update(s);
 }
 
 static void keys_unrealize(DeviceState *dev)

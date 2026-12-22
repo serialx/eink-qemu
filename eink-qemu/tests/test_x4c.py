@@ -74,18 +74,35 @@ class Classic(boot.StockBootHarness):
                     self.assertEqual(self.qmp('qom-get', path=path, property='address'),
                                      address)
 
+    def sleep_on_key(self, pin, deep):
+        self.write(RTC + 0x90, int(deep) << 31)
+        self.write(RTC + 0xe0, (1 << 22) | (1 << pin))  # clear, select
+        self.write(RTC + 0x64, 0)  # EXT1 all low
+        self.write(RTC + 0x3c, 2 << 15)
+        self.write(RTC + 0x18, 1 << 31)
+        if deep:
+            self.assertEqual(self.qmp('query-status')['status'], 'suspended')
+        self.assertEqual(self.read(RTC + 0xe4), 0)
+
+    def test_back_wake_after_power_tap(self):
+        self.command(f'clock_step {BOOT_HOLD_NS}')
+        self.key('power', True)
+        self.command('clock_step 50000000')
+        self.key('power', False)
+        self.command('clock_step 300000000')
+        self.sleep_on_key(PINS['back'], True)
+        self.key('back', True)
+        self.assertEqual(self.qmp('query-status')['status'], 'running')
+        self.assertEqual(self.read(RTC + 0xe4), 1 << 9)
+        self.assertEqual(self.pressed(), 1 << 9)
+        self.key('back', False)
+        self.assertEqual(self.pressed(), 0)
+
     def wake_by_key(self, deep):
         self.command(f'clock_step {BOOT_HOLD_NS}')
         for name, pin in PINS.items():
             with self.subTest(key=name):
-                self.write(RTC + 0x90, int(deep) << 31)
-                self.write(RTC + 0xe0, (1 << 22) | (1 << pin))  # clear, select
-                self.write(RTC + 0x64, 0)  # EXT1 all low
-                self.write(RTC + 0x3c, 2 << 15)
-                self.write(RTC + 0x18, 1 << 31)
-                if deep:
-                    self.assertEqual(self.qmp('query-status')['status'], 'suspended')
-                self.assertEqual(self.read(RTC + 0xe4), 0)
+                self.sleep_on_key(pin, deep)
                 self.key(name, True)
                 self.assertEqual(self.qmp('query-status')['status'], 'running')
                 self.assertEqual(self.read(RTC + 0x38) & 63, 5 if deep else 1)
@@ -104,6 +121,16 @@ class Classic(boot.StockBootHarness):
 
     def test_deep_sleep(self):
         self.wake_by_key(True)
+
+
+class BootChord(boot.StockBootHarness):
+    machine = 'x4c'
+    extra_qemu_args = ['-global', 'x4c-keys.back=on']
+
+    def test_preset_back(self):
+        self.assertEqual(~self.read(GPIO + 0x3c) & KEY_MASK, (1 << 9) | (1 << 3))
+        self.command(f'clock_step {BOOT_HOLD_NS}')
+        self.assertEqual(~self.read(GPIO + 0x3c) & KEY_MASK, 1 << 9)
 
 
 class Panel(boot.StockBootHarness):
