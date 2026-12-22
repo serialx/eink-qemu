@@ -8,7 +8,7 @@ import { prepareFlash } from './firmware';
 import { selectedDevice, machineName, shortNames, panelFor } from './devices';
 import { attachHeap, heapSession, setElf, setHeapAvailable, showPane, useElf } from './heap';
 import { Readiness } from './readiness';
-import { keyboardKey, renderKeys } from './keyboard';
+import { keyboardKey, releaseKeyboardKey, renderKeys } from './keyboard';
 import { panelPoint, parseRotation, rotatedPanel, type Rotation } from './screen-rotation';
 import { attachSetup, closeSetup, hasGhosting, paintSetup, paintBridgeInspection } from './setup';
 import { openBridgeDialog } from './bridge-dialog';
@@ -382,19 +382,12 @@ function buttons(machine: Machine) {
         setTimeout(() => press(name, 'click', false), 150);
       }
     });
-    if (element.dataset.edge !== 'row') {
-      for (const type of ['keydown', 'keyup'] as const) {
-        element.addEventListener(type, event => {
-          if (!['Space', 'Enter', 'NumpadEnter'].includes(event.code)) return;
-          event.preventDefault();
-          event.stopPropagation();
-          if (!event.repeat) press(name, 'focus:' + event.code, type === 'keydown');
-        });
-      }
-      element.addEventListener('blur', () => {
-        for (const code of ['Space', 'Enter', 'NumpadEnter']) press(name, 'focus:' + code, false);
-      });
-    }
+    element.addEventListener('keydown', event => {
+      if (!['Space', 'Enter', 'NumpadEnter'].includes(event.code)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) press(name, 'keyboard:' + event.code, true);
+    });
   });
 }
 
@@ -447,11 +440,6 @@ function deviceKeyboard(event: KeyboardEvent) {
   const name = keyboardKey(session.machine, event.code);
   if (!name) return;
   const owner = `keyboard:${event.code}`;
-  // A release belongs to its press, even after focus or modifiers change.
-  if (event.type === 'keyup') {
-    if (held.get(name)?.has(owner)) { event.preventDefault(); press(name, owner, false); }
-    return;
-  }
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || dialogOpen()) return;
   const target = event.target as HTMLElement;
   // Typing in a field and the SD card panel keep their keys, and a control
@@ -1049,7 +1037,7 @@ export async function boot(backend: Backend) {
   watchPixelRatio();
 
   document.addEventListener('keydown', deviceKeyboard);
-  document.addEventListener('keyup', deviceKeyboard);
+  document.addEventListener('keyup', event => releaseKeyboardKey(event, held, press), true);
   window.addEventListener('blur', releaseAll);
 
   button('sd').addEventListener('click', () => void cardMenu());
