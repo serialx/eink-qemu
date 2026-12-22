@@ -170,3 +170,47 @@ class SdmmcTiming(unittest.TestCase):
         self.command('clock_step 1000000')
         self.assertFalse(self.r(0x44)&8);self.assertEqual(self.r(0x8c),0)
         self.assertEqual(self.read(0x3fc91000),0)
+
+    def test_refill_ring_and_auto_stop(self):
+        self.init_card()
+        desc, buf = 0x3fc90000, 0x3fc91000
+        self.w(0x90, 0x103)  # Normal summary, receive and transmit
+        for cmd, flags, done in [(25, 0x1640, 1), (18, 0x1240, 2)]:
+            with self.subTest(cmd=cmd):
+                # Three sectors through a two-descriptor ring.
+                for i in range(3):
+                    self.write(buf + 512*i, 100 + i if cmd == 25 else 0)
+                for i in range(2):
+                    addr = desc + 16*i
+                    self.write(addr, 0x80000018 if not i else 0x80000010)
+                    self.write(addr + 4, 512)
+                    self.write(addr + 8, buf + 512*i)
+                    self.write(addr + 12, desc + 16*(1-i))
+                self.w(0x88, desc)
+                self.w(0x20, 1536)
+                self.issue(cmd, 512, flags)
+                self.command('clock_step 2400')
+                self.assertEqual(self.r(0x44), 4)
+                self.w(0x44, 4)
+                self.command('clock_step 1000000')
+                self.assertEqual(self.r(0x20), 512)
+                self.assertEqual(self.r(0x44), 0)
+                # ESP-IDF refills only on the sticky normal summary (NI).
+                self.assertEqual(self.r(0x8c), 0x110 | done)
+                self.w(0x8c, 0x10 | done)
+                self.assertEqual(self.r(0x8c), 0x100)
+                self.w(0x8c, 0x100)
+                self.write(desc + 8, buf + 1024)
+                self.write(desc, 0x80000014)
+                self.w(0x84, 1)
+                self.command('clock_step 1000000')
+                self.assertEqual(self.r(0x20), 0)
+                self.assertEqual(self.r(0x8c), 0x100 | done)
+                self.assertEqual(self.r(0x44), 0x4008)  # ACD and DATA_OVER
+                self.w(0x8c, 0x100 | done)
+                self.w(0x44, 0x4008)
+                self.w(0x84, 1)
+                self.command('clock_step 1000000')
+                self.assertEqual(self.r(0x44), 0)
+        self.assertEqual([self.read(buf + 512*i) for i in range(3)],
+                         [100, 101, 102])

@@ -229,7 +229,9 @@ static void dwc_sdmmc_update_irq(DWCSDMMCState *s)
     uint32_t irq = 0;
     if (dwc_sdmmc_ctrl_interrupts_enabled(s->ctrl)) {
         irq = s->rintsts & s->intmask;
-        irq |= (s->idsts & s->idinten) << 16;
+        irq |= s->idsts & s->idinten & (SDMMC_IDMAC_INTMASK_NI |
+                                        SDMMC_IDMAC_INTMASK_AI |
+                                        SDMMC_IDMAC_INTMASK_CES);
     }
     DEBUG("%s: mask=0x%04x, sts=0x%04x irq=%d\n", __func__, s->intmask, s->rintsts, irq);
     qemu_set_irq(s->irq, irq);
@@ -290,6 +292,16 @@ static void dwc_sdmmc_update_bytes_left(DWCSDMMCState *s, size_t bytes_done)
     }
 }
 
+/* IDSTS summaries latch enabled events until software clears them (W1C). */
+static void dwc_sdmmc_dma_event(DWCSDMMCState *s, uint32_t event)
+{
+    s->idsts |= event;
+    if (s->idinten & event) {
+        s->idsts |= event & (SDMMC_IDMAC_INTMASK_TI | SDMMC_IDMAC_INTMASK_RI)
+                    ? SDMMC_IDMAC_INTMASK_NI : SDMMC_IDMAC_INTMASK_AI;
+    }
+}
+
 static size_t dwc_sdmmc_handle_one_desc(DWCSDMMCState *s, hwaddr desc_addr, sdmmc_desc_t *desc, bool is_write, size_t max_bytes)
 {
     uint32_t num_done = 0;
@@ -300,7 +312,7 @@ static size_t dwc_sdmmc_handle_one_desc(DWCSDMMCState *s, hwaddr desc_addr, sdmm
     memset(desc, 0, sizeof(*desc));
     if (dma_memory_read(&address_space_memory, desc_addr, desc, sizeof(*desc),
                         MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
-        s->idsts |= SDMMC_IDMAC_INTMASK_FBE | SDMMC_IDMAC_INTMASK_AI;
+        dwc_sdmmc_dma_event(s, SDMMC_IDMAC_INTMASK_FBE);
         return 0;
     }
     if (desc->buffer1_size < num_bytes) {
@@ -309,7 +321,7 @@ static size_t dwc_sdmmc_handle_one_desc(DWCSDMMCState *s, hwaddr desc_addr, sdmm
 
     if (desc->owned_by_idmac == 0) {
         /* ran into a descriptor owned by software */
-        s->idsts |= SDMMC_IDMAC_INTMASK_DU | SDMMC_IDMAC_INTMASK_AI;
+        dwc_sdmmc_dma_event(s, SDMMC_IDMAC_INTMASK_DU);
         return 0;
     }
 
@@ -325,7 +337,7 @@ static size_t dwc_sdmmc_handle_one_desc(DWCSDMMCState *s, hwaddr desc_addr, sdmm
             if (dma_memory_read(&address_space_memory,
                             desc->buffer1_ptr + num_done,
                             buf, buf_bytes, MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
-                s->idsts |= SDMMC_IDMAC_INTMASK_FBE | SDMMC_IDMAC_INTMASK_AI;
+                dwc_sdmmc_dma_event(s, SDMMC_IDMAC_INTMASK_FBE);
                 return 0;
             }
             sdbus_write_data(&s->sdbus, buf, buf_bytes);
@@ -336,7 +348,7 @@ static size_t dwc_sdmmc_handle_one_desc(DWCSDMMCState *s, hwaddr desc_addr, sdmm
             if (dma_memory_write(&address_space_memory,
                              desc->buffer1_ptr + num_done,
                              buf, buf_bytes, MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
-                s->idsts |= SDMMC_IDMAC_INTMASK_FBE | SDMMC_IDMAC_INTMASK_AI;
+                dwc_sdmmc_dma_event(s, SDMMC_IDMAC_INTMASK_FBE);
                 return 0;
             }
         }
@@ -349,7 +361,10 @@ static size_t dwc_sdmmc_handle_one_desc(DWCSDMMCState *s, hwaddr desc_addr, sdmm
     dma_memory_write(&address_space_memory, desc_addr, &new_desc, sizeof(new_desc), MEMTXATTRS_UNSPECIFIED);
 
     /* Update DMAC bits */
-    s->idsts |= is_write ? SDMMC_IDMAC_INTMASK_TI : SDMMC_IDMAC_INTMASK_RI;
+    if (!desc->disable_int_on_completion) {
+        dwc_sdmmc_dma_event(s, is_write ? SDMMC_IDMAC_INTMASK_TI
+                                        : SDMMC_IDMAC_INTMASK_RI);
+    }
 
     return num_done;
 
@@ -377,7 +392,6 @@ static void dwc_sdmmc_handle_dma(DWCSDMMCState *s)
         DEBUG("%s: handling descriptor @0x%0x, bytcnt=%d\n", __func__, (uint32_t) desc_addr, s->bytcnt);
         bytes_done = dwc_sdmmc_handle_one_desc(s, desc_addr, &desc, is_write, s->bytcnt);
         if (!bytes_done) {
-            s->idsts |= SDMMC_IDMAC_INTMASK_DU | SDMMC_IDMAC_INTMASK_AI;
             break;
         }
         dwc_sdmmc_update_bytes_left(s, bytes_done);
@@ -396,31 +410,17 @@ static void dwc_sdmmc_handle_dma(DWCSDMMCState *s)
         }
     }
     DEBUG("%s: finished with bytcnt=%d at dscaddr=0x%08x\n", __func__, s->bytcnt, s->dscaddr);
-}
 
-static void dwc_sdmmc_maybe_autostop(DWCSDMMCState *s)
-{
-    sdmmc_hw_cmd_t hw_cmd = dwc_sdmmc_get_hw_cmd(s);
-    if (hw_cmd.send_auto_stop && s->bytes_left == 0) {
-        /* First save current command registers */
-        uint32_t saved_cmd = s->cmd;
-        uint32_t saved_arg = s->cmdarg;
+    if (hw_cmd.send_auto_stop && !s->bytes_left) {
+        /* Auto CMD12 has its own completion bit. Keep the host response. */
+        SDRequest stop = { .cmd = 12 };
+        uint8_t resp[16];
 
-        /* Prepare stop command (CMD12) */
-        sdmmc_hw_cmd_t auto_stop_cmd = hw_cmd;
-        auto_stop_cmd.cmd_index = 12;
-        memcpy(&s->cmd, &auto_stop_cmd, sizeof(s->cmd));
-        s->cmdarg = 0;
-
-        /* Put the command on SD bus */
-        dwc_sdmmc_handle_cmd(s);
-
-        /* Restore command values */
-        s->cmd = saved_cmd;
-        s->cmdarg = saved_arg;
-
-        /* Set IRQ status bit for automatic stop done */
-        s->rintsts |= SDMMC_INTMASK_ACD;
+        if (sdbus_do_command(&s->sdbus, &stop, resp, sizeof(resp)) == 4) {
+            s->rintsts |= SDMMC_INTMASK_ACD;
+        } else {
+            s->rintsts |= SDMMC_INTMASK_RTO;
+        }
     }
 }
 
@@ -461,7 +461,6 @@ static void dwc_sdmmc_transfer_complete(void *opaque)
     sdmmc_hw_cmd_t cmd = dwc_sdmmc_get_hw_cmd(s);
     if (s->data_phase) {
         dwc_sdmmc_handle_dma(s);
-        dwc_sdmmc_maybe_autostop(s);
         s->waiting_dma = s->bytes_left != 0;
         s->pending = s->waiting_dma;
     } else {
@@ -559,10 +558,11 @@ static void dwc_sdmmc_write(void *opaque, hwaddr offset,
                     dwc_sdmmc_schedule_command(s);
                     break;
                 }
-                dwc_sdmmc_handle_cmd(s);
-                if (!(value & BIT(21))) {
+                s->waiting_dma = false;
+                if (dwc_sdmmc_handle_cmd(s) && !(value & BIT(21)) &&
+                    dwc_sdmmc_get_hw_cmd(s).data_expected) {
                     dwc_sdmmc_handle_dma(s);
-                    dwc_sdmmc_maybe_autostop(s);
+                    s->waiting_dma = s->bytes_left != 0;
                 }
                 dwc_sdmmc_update_irq(s);
             }
@@ -576,9 +576,11 @@ static void dwc_sdmmc_write(void *opaque, hwaddr offset,
                 }
                 break;
             }
-            dwc_sdmmc_handle_dma(s);
-            dwc_sdmmc_maybe_autostop(s);
-            dwc_sdmmc_update_irq(s);
+            if (s->waiting_dma) {
+                dwc_sdmmc_handle_dma(s);
+                s->waiting_dma = s->bytes_left != 0;
+                dwc_sdmmc_update_irq(s);
+            }
             break;
 
         case A_SDMMC_CMDARG:
