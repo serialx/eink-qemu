@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Offline S3 controller tests with exchange entries in internal DRAM."""
+from importlib import import_module
+
+boot = import_module('eink-qemu.tests.test_x4pro_boot')
+BLE = 0x60031000
+LP = 0x60042000
+RTC = 0x60008000
+TABLE = 0x3fc90000
+END = 1 << 5
+
+
+class StickyBleEvents(boot.StockBootHarness):
+    machine = 'sticky'
+    flash_size = 32 << 20
+
+    def program(self, index, coarse, duration):
+        addr = TABLE + 16 * index
+        self.write(BLE + 0x204, (TABLE - 0x3fc00000) >> 2)
+        self.write(BLE + 0x2c4, 1)
+        self.write(addr, (coarse << 16) | 0x2802)
+        self.write(addr + 4, 624 << 16)
+        self.write(addr + 8, (duration << 16) | 0x200)
+        self.write(BLE + 0x100, (1 << 31) | index)
+
+    def test_event_duration_encodings(self):
+        # ROM r_sch_prog_push stores either us or half-slots with bit 15 set.
+        for duration, ns in ((2000, 2000000), (0x8040, 64 * 312500)):
+            with self.subTest(duration=duration):
+                self.write(BLE + 0x1c, 1 << 31)
+                coarse = self.read(BLE + 0x1c) + 4
+                until_start = 3 * 312500 + (1 + self.read(BLE + 0x20)) * 500
+                self.write(BLE + 0x18, END)
+                self.program(0, coarse, duration)
+                self.command(f'clock_step {until_start + ns - 1}')
+                self.assertEqual(self.read(BLE + 0x14) & END, 0)
+                self.command('clock_step 1')
+                self.assertEqual(self.read(BLE + 0x14) & END, END)
