@@ -24,6 +24,12 @@ class EegoA4(boot.StockBootHarness):
     def pin(self, n):
         return (self.read(GPIO + 0x3c + 4 * (n // 32)) >> (n % 32)) & 1
 
+    def test_default_console_is_portrait_panel(self):
+        with tempfile.NamedTemporaryFile() as image:
+            self.qmp('screendump', filename=image.name)
+            self.assertEqual(image.readline(), b'P6\n')
+            self.assertEqual(image.readline(), b'552 768\n')
+
     def transfer(self, base, data, user=DUPLEX):
         self.write(base + 0x10, user)
         self.write(base + 0x1c, len(data) * 8 - 1)
