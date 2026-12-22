@@ -27,7 +27,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "ui/console.h"
-#include "ui/pixel_ops.h"
+#include "ssd-panel.h"
 
 #define TYPE_SSD1677 "ssd1677"
 OBJECT_DECLARE_SIMPLE_TYPE(Ssd1677State, SSD1677)
@@ -496,25 +496,11 @@ static void ssd1677_set_rst(void *opaque, int n, int level)
 static bool ssd1677_update_display(void *opaque)
 {
     Ssd1677State *s = opaque;
-    static const uint8_t shade[4] = { 0x10, 0x60, 0xa8, 0xf0 };
-    DisplaySurface *surface = qemu_console_surface(s->con);
 
-    if (!s->redraw) {
-        return true;
+    if (s->redraw) {
+        s->redraw = false;
+        ssd_panel_draw(s->con, s->portrait, &s->shown[0][0], W, H);
     }
-    s->redraw = false;
-    uint32_t *d = (uint32_t *)surface_data(surface);
-    int stride = surface_stride(surface) / 4;
-    for (int y = 0; y < H; y++) {
-        for (int x = 0; x < W; x++) {
-            uint8_t byte = s->shown[y][x / 4];
-            uint8_t g = shade[(byte >> (6 - 2 * (x % 4))) & 3];
-            int dx = s->portrait ? H - 1 - y : x, dy = s->portrait ? x : y;
-            d[dy * stride + dx] = rgb_to_pixel32(g, g, g);
-        }
-    }
-    qemu_console_update(s->con, 0, 0,
-                        surface_width(surface), surface_height(surface));
     return true;
 }
 
