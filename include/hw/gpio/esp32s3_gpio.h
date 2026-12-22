@@ -3,6 +3,11 @@
 #include "hw/core/sysbus.h"
 #include "hw/core/registerfields.h"
 
+typedef struct Esp32s3SpiBus {
+    struct SSIBus *bus;
+    int clk, mosi, miso;
+} Esp32s3SpiBus;
+
 #define TYPE_ESP32S3_GPIO "esp32s3.gpio"
 #define ESP32S3_GPIO(obj)           OBJECT_CHECK(ESP32S3GPIOState, (obj), TYPE_ESP32S3_GPIO)
 
@@ -23,6 +28,14 @@
 typedef struct ESP32S3State {
     SysBusDevice parent_obj;
     MemoryRegion iomem;
+    MemoryRegion iomux;
+    uint32_t mux[ESP32S3_GPIO_COUNT];
+    uint32_t out_sel[ESP32S3_GPIO_COUNT];
+    uint32_t in_sel[256];
+    Esp32s3SpiBus spi[2];
+    unsigned num_spi;
+    uint8_t cs_level[2];
+    uint64_t cs_mask, cs_out;
     qemu_irq irq;
     qemu_irq out[ESP32S3_GPIO_COUNT];
     qemu_irq wake;          /* a pin with wakeup enabled is at its trigger level */
@@ -38,3 +51,9 @@ typedef struct ESP32S3State {
     uint64_t last_out;      /* last level sent on pin-out lines */
     uint32_t pin[ESP32S3_GPIO_COUNT];
 } ESP32S3GPIOState;
+
+void esp32s3_gpio_add_spi_bus(ESP32S3GPIOState *s, struct SSIBus *bus,
+                              int clk, int mosi, int miso);
+void esp32s3_gpio_spi_cs(ESP32S3GPIOState *s, int host, uint8_t levels);
+bool esp32s3_gpio_spi_output(ESP32S3GPIOState *s, int host, Esp32s3SpiBus *bus);
+bool esp32s3_gpio_spi_input(ESP32S3GPIOState *s, int host, int miso);

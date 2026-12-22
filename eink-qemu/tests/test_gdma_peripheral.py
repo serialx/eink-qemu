@@ -47,6 +47,29 @@ class GDMAPeripheral(boot.StockBootHarness):
         self.assertEqual(self.read(spi + 8) & 0xb, 0xb)
         self.assertFalse(self.read(spi + 0x20) & (1 << 21))
 
+    def test_spi3_pio_and_dma(self):
+        spi3 = SPI + 0x1000
+        self.write(spi3 + 0x10, (3 << 27) | 1)
+        self.write(spi3 + 0x1c, 31)
+        self.write(spi3 + 0x98, 0x12345678)
+        self.write(spi3, 1 << 24)
+        self.assertEqual(self.read(spi3), 1 << 24)
+        self.command('clock_step 1000000')
+        self.assertEqual(self.read(spi3), 0)
+        self.assertEqual(self.read(spi3 + 0x3c), 1 << 12)
+        self.assertEqual(self.read(SPI + 0x3c), 0)
+        other, _, _ = self.channel(0, 0, bytes(64))
+        out, _, _ = self.channel(1, 1, bytes(64))
+        inp, desc, _ = self.channel(1, 1, bytes(64), rx=True)
+        self.write(spi3 + 0x30, 3 << 27)
+        self.write(spi3 + 0x1c, 511)
+        self.write(spi3, 1 << 24)
+        self.command('clock_step 1000000')
+        self.assertEqual(self.read(out + 8) & 0xb, 0xb)
+        self.assertEqual(self.read(inp + 8) & 3, 3)
+        self.assertEqual((self.read(desc) >> 12) & 0xfff, 64)
+        self.assertEqual(self.read(other + 8), 0)
+
     def test_configured_but_unstarted_channel_is_not_consumed(self):
         sha, _, _ = self.channel(0, 7, bytes(64), start=False)
         self.sha()

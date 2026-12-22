@@ -44,11 +44,15 @@ config XTENSA_ESP32S3
     select UNIMP
     select OPENCORES_ETH
     select DWC_SDMMC
+    select SSI_SD
     select TMP105
     select ESP_RGB
     select BM8563
+    select CW2015
     select CW2017
+    select GSLX680
     select GT911
     select QMI8658
+    select LM3630A
     select SGM41562
     select TMA525C
