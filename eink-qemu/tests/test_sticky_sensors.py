@@ -192,3 +192,60 @@ class Environment(SensorBus):
         temp, rh = self.sample()
         self.assertAlmostEqual(175 * temp / 65535 - 45, -5.5, places=2)
         self.assertAlmostEqual(125 * rh / 65535 - 6, 98.7, places=2)
+
+
+class Motion(SensorBus):
+    extra_qemu_args = ['-device', 'lsm6ds3,address=0x6a,id=motion']
+
+    def axis(self, name, value):
+        self.qmp('qom-set', path='/machine/peripheral/motion',
+                 property=name, value=value)
+
+    def reg(self, reg, n=1):
+        return self.transfer(0x6a, [reg], n)
+
+    def test_seeed_rotation(self):
+        self.assertEqual(self.reg(0x0f), b'\x6a')
+        self.assertEqual(self.reg(0x12), b'\x04')
+        self.assertEqual(self.reg(0x1e), b'\x00')
+        self.transfer(0x6a, [0x10, 0x4a, 0x40, 0x44])
+        self.assertEqual(self.reg(0x1e), b'\x07')
+        self.assertEqual(self.reg(0x20, 14), bytes(10) + bytes.fromhex('fb df 00 00'))
+        self.assertEqual(self.reg(0x1e), b'\x00')
+        self.command('clock_step 10000000')
+        self.assertEqual(self.reg(0x1e), b'\x03')
+        for x, y in [(-1000, 0), (0, 1000), (1000, 0)]:
+            self.axis('accel-x-mg', x)
+            self.axis('accel-y-mg', y)
+            self.command('clock_step 10000000')
+            data = self.reg(0x28, 6)
+            for i, mg in enumerate((x, y, 0)):
+                raw = int.from_bytes(data[2*i:2*i+2], 'little', signed=True)
+                self.assertAlmostEqual(raw * 0.122, mg, delta=0.062)
+
+    def test_freeink_ranges_and_bdu(self):
+        self.axis('gyro-x-mdps', 280000)
+        self.axis('gyro-y-mdps', -87500)
+        self.transfer(0x6a, [0x10, 0x40, 0x40, 0x44])
+        self.assertEqual(self.reg(0x22, 6), bytes.fromhex('00 7d f0 d8 00 00'))
+        low = self.reg(0x2a)
+        self.axis('accel-y-mg', 1000)
+        self.command('clock_step 10000000')
+        self.assertEqual(low + self.reg(0x2b), (-16393).to_bytes(2, 'little', signed=True))
+        self.command('clock_step 10000000')
+        for fs, value in enumerate((16393, 2049, 8197, 4098)):
+            self.transfer(0x6a, [0x10, 0x40 | fs << 2])
+            self.assertEqual(self.reg(0x2a, 2), value.to_bytes(2, 'little'))
+        for fs, value in [(2, 32767), (0, 32000), (4, 16000), (8, 8000), (12, 4000)]:
+            self.transfer(0x6a, [0x11, 0x40 | fs])
+            self.assertEqual(self.reg(0x22, 2), value.to_bytes(2, 'little'))
+
+    def test_configuration_and_reset(self):
+        self.transfer(0x6a, [0x5b, 0x22, 0x33, 0x44, 0x55])
+        self.assertEqual(self.reg(0x5b, 4), bytes.fromhex('22 33 44 55'))
+        self.assertEqual(self.reg(0x3a, 2), b'\x00\x10')
+        self.transfer(0x6a, [0x12, 0])
+        self.assertEqual(self.reg(0x0f, 2), b'\x6a\x6a')
+        self.transfer(0x6a, [0x12, 1])
+        self.assertEqual(self.reg(0x12), b'\x04')
+        self.assertEqual(self.reg(0x5b, 4), bytes(4))

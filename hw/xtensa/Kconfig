@@ -51,6 +51,7 @@ config XTENSA_ESP32S3
     select BQ27220
     select GT911
     select SHT4X
+    select LSM6DS3
     select QMI8658
     select SGM41562
     select TMA525C
