@@ -189,3 +189,30 @@ test('Sticky preserves high partitions and data, pads short images and rejects o
     view.setUint32(0x8028, 0x1000001, true);
     assert.throws(() => FlashImage.expandMerged(data, 'sticky'), /partition/);
 });
+
+test('saved settings require a matching OTA descriptor and a fully erased NVS partition', () => {
+    const input = merged(), profile = {
+        detect: {project: 'demo', version: '1.0'},
+        nvs_seed: {machines: ['sticky']},
+    };
+    input.set(table(), 0x8000);
+    new DataView(input.buffer).setUint32(0x10020, 0xabcd5432, true);
+    input.set(new TextEncoder().encode('1.0\0'), 0x10030);
+    input.set(new TextEncoder().encode('demo\0'), 0x10050);
+    const flash = FlashImage.expandMerged(input, 'sticky');
+    const page = (size = input.length) => FlashImage.blankSettingsPage(flash, 'sticky', size, profile);
+    assert.equal(page(), null, 'existing NVS byte');
+    flash[0x9000] = 0xff;
+    assert.equal(page().byteOffset, 0x9000);
+    assert.equal(page().length, 4096);
+    assert.equal(page(0x2000000), null, 'full dump');
+    assert.equal(page(0x1000000), null, 'short full dump');
+    flash[0xdfff] = 0;
+    assert.equal(page(), null, 'nonempty last page');
+    flash[0xdfff] = 0xff;
+    profile.detect.version = '1.1';
+    assert.equal(page(), null);
+    profile.detect.version = '1.0';
+    profile.detect.project = 'other';
+    assert.equal(page(), null);
+});

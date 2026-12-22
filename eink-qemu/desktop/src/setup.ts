@@ -130,6 +130,8 @@ export function paintSetup(next: Setup | null, nextIdle: boolean) {
   note.hidden = !note.textContent;
 
   const panel = $<HTMLDetailsElement>('setup-panel');
+  $('setup-sticky').hidden = device !== 'sticky';
+  $<HTMLInputElement>('sticky-guide').disabled = !idle;
   panel.hidden = device !== 'x4pro' && device !== 'sticky';
   if (next) {
     const selected = panelFor(device, next.settings.panel);

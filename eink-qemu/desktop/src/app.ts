@@ -145,9 +145,10 @@ async function start() {
     status('Loading firmware…');
     const input = await api.readFirmware();
     const device = selectedDevice(settings.device, setup?.firmware ?? null) ?? 'auto';
-    const { flash, machine, composed, composition: composedFrom } = await prepareFlash(input, device, status);
+    const seed = !$<HTMLInputElement>('sticky-guide').checked;
+    const { flash, machine, composed, composition: composedFrom, offline } = await prepareFlash(input, device, status, seed);
     const composition = composedFrom ? `${composedFrom} · ` : '';
-    if (composed) {
+    if (composed || offline) {
       appendLines([composition.replace(/ · $/, '')]);
       api.note(composition.replace(/ · $/, ''));
     }
@@ -162,7 +163,7 @@ async function start() {
     // Keep Start disabled while the backend waits for bridge inspection,
     // before a native session exists to report its starting state.
     onSession(await api.start(flash, {
-      machine, panel: panelFor(machine, settings.panel), wifi: settings.wifi, wifiMode: settings.wifiMode, turbo: settings.turbo,
+      machine, panel: panelFor(machine, settings.panel), wifi: settings.wifi && !offline, wifiMode: settings.wifiMode, turbo: settings.turbo,
       ghosting: hasGhosting(machine) && settings.ghosting,
     }));
     pending = false;

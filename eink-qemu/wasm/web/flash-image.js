@@ -99,6 +99,25 @@ globalThis.FlashImage = (() => {
         flash.set(bytes);
         return flash;
     }
+    /** Match the OTA app descriptor before writing saved settings. A full
+        dump belongs to the user, even if its settings happen to be blank. */
+    function blankSettingsPage(flash, machine, inputSize, profile) {
+        const seed = profile.nvs_seed;
+        if (inputSize === 0x1000000 || inputSize === 0x2000000 ||
+            !seed.machines.includes(machine)) return null;
+        const parts = readPartitions(flash, flash.length, 0x8000);
+        const app = parts.find(p => p.type === 0 && p.subtype === 0x10);
+        const nvs = parts.find(p => p.type === 1 && p.subtype === 2);
+        if (!app || app.size < 112 || flash[app.offset] !== 0xe9 ||
+            flash[app.offset + 12] !== 9 || flash[app.offset + 13] !== 0 ||
+            !nvs || nvs.size < 4096 || nvs.size % 4096) return null;
+        const desc = flash.subarray(app.offset + 32, app.offset + 112);
+        const field = offset => new TextDecoder().decode(desc.subarray(offset, offset + 32)).split('\0')[0];
+        if (new DataView(desc.buffer, desc.byteOffset).getUint32(0, true) !== 0xabcd5432 ||
+            field(16) !== profile.detect.version || field(48) !== profile.detect.project) return null;
+        if (!flash.subarray(nvs.offset, nvs.offset + nvs.size).every(b => b === 0xff)) return null;
+        return flash.subarray(nvs.offset, nvs.offset + 4096);
+    }
     /** Whether every string occurs in `bytes` followed by a NUL, as C strings
         are stored in an app image (how a firmware profile recognises its app). */
     function hasCStrings(bytes, strings) {
@@ -112,5 +131,5 @@ globalThis.FlashImage = (() => {
             return false;
         });
     }
-    return Object.freeze({flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
+    return Object.freeze({blankSettingsPage, flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
 })();
