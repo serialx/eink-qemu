@@ -51,6 +51,20 @@ class PanelLaunchers(unittest.TestCase):
                                 self.assertIn('uc8179.pon-ms=1', args)
                                 self.assertIn('uc8179.pof-ms=1', args)
 
+    def test_generic_output_keeps_c3_crosspoint_board_consistent(self):
+        from importlib import import_module
+        app_image = import_module('eink-qemu.tests.test_cli').app_image
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app, flash = root / 'fork x4.bin', root / 'flash.bin'
+            app.write_bytes(app_image(5, b'cphw\0dev_det\0'.ljust(16, b'\0')))
+            result = subprocess.run(['python3', ROOT / 'eink-qemu/mkflash.py', app, flash],
+                                    check=True, capture_output=True, text=True, timeout=5)
+            # The output name drops the hint. An X3 launch needs the cached type.
+            data = flash.read_bytes()
+            if b'dev_det' not in data[0x9000:0xe000]:
+                self.assertIn('X4MACHINE=x4', result.stdout + result.stderr)
+
     def test_large_c3_image_is_not_a_sticky(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
