@@ -974,9 +974,9 @@ static uint32_t uc8179_transfer(SSIPeripheral *dev, uint32_t data)
     return 0xff;
 }
 
-static void uc8179_present_bit(Uc8179State *s)
+static void uc8179_present_bit(Uc8179State *s, bool cs_high)
 {
-    if (uc8179_reading(s)) {
+    if (!cs_high && !s->power_cut && uc8179_reading(s)) {
         qemu_set_irq(s->sda_out, (uc8179_read_byte(s) >> (7 - s->bits)) & 1);
     } else {
         qemu_set_irq(s->sda_out, 1);
@@ -1012,7 +1012,7 @@ static void uc8179_set_sclk(void *opaque, int n, int level)
             uc8179_byte(s, s->shift);
         }
     }
-    uc8179_present_bit(s);
+    uc8179_present_bit(s, s->parent_obj.cs);
 }
 
 static void uc8179_set_sda(void *opaque, int n, int level)
@@ -1025,16 +1025,15 @@ static void uc8179_set_dc(void *opaque, int n, int level)
     Uc8179State *s = UC8179(opaque);
     s->dc = level != 0;
     s->bits = 0;
-    uc8179_present_bit(s);
+    uc8179_present_bit(s, s->parent_obj.cs);
 }
 
 static int uc8179_set_cs(SSIPeripheral *dev, bool level)
 {
     Uc8179State *s = UC8179(dev);
     s->bits = 0;
-    if (level) {
-        qemu_set_irq(s->sda_out, 1);
-    }
+    /* SSI stores parent_obj.cs after this callback. */
+    uc8179_present_bit(s, level);
     return 0;
 }
 

@@ -73,6 +73,47 @@ static void identity(void)
     assert(uc8179_transfer(&s->parent_obj, 0xff) == 0);
     drop(s);
 }
+static void chip_select(Uc8179State *s, bool level)
+{
+    uc8179_set_cs(&s->parent_obj, level);
+    s->parent_obj.cs = level; /* SSI stores CS after the callback. */
+}
+static void split_read(void)
+{
+    Uc8179State *s = make(true);
+    int line = 1;
+    s->sda_out = &line;
+    for (int falling = 0; falling < 2; falling++) {
+        s->shift_on_falling = falling;
+        for (int dc_first = 0; dc_first < 2; dc_first++) {
+            chip_select(s, false);
+            uc8179_set_dc(s, 0, 0);
+            uc8179_transfer(&s->parent_obj, 0x70);
+            if (dc_first) {
+                uc8179_set_dc(s, 0, 1);
+                assert(line == 0);
+            }
+            chip_select(s, true);
+            assert(line == 1);
+            if (!dc_first) {
+                uc8179_set_dc(s, 0, 1);
+                assert(line == 1);
+            }
+            chip_select(s, false);
+            unsigned id = 0;
+            for (int bit = 0; bit < 24; bit++) {
+                id = (id << 1) | line;
+                uc8179_set_sclk(s, 0, 1);
+                if (falling) assert(line == (id & 1));
+                uc8179_set_sclk(s, 0, 0);
+            }
+            assert(id == 0x000f68);
+            chip_select(s, true);
+            assert(line == 1);
+        }
+    }
+    drop(s);
+}
 static void timing(void)
 {
     Uc8179State *s = make(true);
@@ -272,6 +313,7 @@ int main(int argc, char **argv)
 {
     assert(argc == 2);
     if (!strcmp(argv[1], "identity")) identity();
+    else if (!strcmp(argv[1], "split_read")) split_read();
     else if (!strcmp(argv[1], "timing")) timing();
     else if (!strcmp(argv[1], "lut")) lut();
     else if (!strcmp(argv[1], "addressing")) addressing();
@@ -328,6 +370,9 @@ static void drop(Uc8179State *s) { free(s->ink); free(s->frames); free(s); }
 
     def test_measured_identity(self):
         self.check_case('identity')
+
+    def test_split_read_releases_and_reselects_sda(self):
+        self.check_case('split_read')
 
     def test_long_lut_keeps_virtual_deadlines_representable(self):
         self.check_case('long_lut')
