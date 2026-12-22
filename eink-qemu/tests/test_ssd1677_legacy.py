@@ -1,4 +1,4 @@
-"""SSD1677 pictures on X4 and Picco, compared to main at db5ac71c59."""
+"""X4 legacy pictures and Picco SSD1677 waveform updates."""
 from importlib import import_module
 from pathlib import Path
 import tempfile
@@ -69,6 +69,82 @@ class LegacyPictures(unittest.TestCase):
     def test_x4(self):
         self.check_pictures(panels.RISCV, 'x4')
 
-    @unittest.skipUnless(panels.XTENSA.exists(), 'build qemu-system-xtensa first')
+
+@unittest.skipUnless(panels.XTENSA.exists(), 'build qemu-system-xtensa first')
+class PiccoPictures(unittest.TestCase):
+    def setUp(self):
+        self.q = panels.Qtest(self, panels.XTENSA, 'picco')
+        self.q.pin('rst', 0)
+        self.q.pin('rst', 1)
+        self.q.pin('ssi-gpio-cs', 0)
+
+    def send(self, cmd, *args):
+        self.q.uc_command(cmd)
+        for value in args:
+            self.q.uc_command(value, data=True)
+
+    def plane(self, cmd, value):
+        # Picco starts at RAM row 479. Only the first eight pixels matter.
+        self.send(0x11, 1)
+        self.send(0x44, 0, 0, 0x1f, 3)
+        self.send(0x45, 0xdf, 1, 0, 0)
+        self.send(0x4e, 0, 0)
+        self.send(0x4f, 0xdf, 1)
+        self.send(cmd, value)
+
+    def pixels(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'page.ppm'
+            self.q.qmp('screendump', device='panel', filename=str(path))
+            data = path.read_bytes().split(b'\n', 3)[3]
+        return [data[(y * 480 + 479) * 3] for y in range(8)]
+
     def test_picco(self):
-        self.check_pictures(panels.XTENSA, 'picco')
+        self.plane(0x24, 0x55)
+        self.send(0x22, 0xc0)  # power only
+        self.send(0x20)
+        self.q.command('clock_step 300000000')
+        self.assertEqual(self.q.counters(), (0, 0))
+        self.assertEqual(self.pixels(), [WHITE] * 8)
+
+        self.send(0x1a, 0x67, 0)  # no inverted gray OTP on Picco
+        self.send(0x22, 0xd7)
+        self.send(0x20)
+        self.plane(0x24, 0xff)  # ignored during BUSY
+        self.q.command('clock_step 299999999')
+        self.assertTrue(self.q.prop('busy'))
+        self.assertEqual(self.pixels(), [WHITE] * 8)
+        self.q.command('clock_step 1')
+        self.assertFalse(self.q.prop('busy'))
+        self.assertEqual(self.pixels(), [BLACK, WHITE] * 4)
+
+    def test_crosspoint_page_turn(self):
+        # CrossPoint 2.1.0 on DEPG0397. The row for unchanged white
+        # drives two white frames instead of staying idle.
+        lut = bytearray(105)
+        lut[:2] = (0x15, 0x54)
+        lut[11] = 0x80
+        lut[20:22] = (0xa9, 0x40)
+        lut[30:32] = (0x0a, 0xaa)
+        lut[50:60] = (3, 1, 2, 2, 0, 2, 8, 2, 8, 0)
+        lut[100:] = (0x22,) * 5
+
+        def page(bw, red):
+            self.plane(0x24, bw)
+            self.plane(0x26, red)
+            self.send(0x32, *lut)
+            self.send(0x03, 0x17)
+            self.send(0x04, 0x41, 0xa8, 0x32)
+            self.send(0x2c, 0x30)
+            self.send(0x3c, 0xc0)
+            self.send(0x21, 0)
+            self.send(0x22, 0xcc)
+            self.send(0x20)
+            self.q.command('clock_step 300000000')
+            return self.pixels()
+
+        # RED:BW selects black (00), held white (01), AA (10), white (11).
+        first = page(0x33, 0x77)
+        second = page(0xcf, 0xdc)
+        self.assertEqual(second, [WHITE, WHITE, BLACK, DARK] + [WHITE] * 4)
+        self.assertEqual(first, [BLACK, DARK, WHITE, WHITE] * 2)

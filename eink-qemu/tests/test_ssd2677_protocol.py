@@ -15,10 +15,10 @@ BLACK, DARK, LIGHT, WHITE = 0x10, 0x60, 0xa8, 0xf0
 
 
 class Panel(Qtest):
-    """Use a spare CS on Picco. Keep its onboard display deselected."""
+    """Use a spare CS on X4 Pro, which sets no SSD1677 board defaults."""
     def __init__(self, case, model='ssd2677', irq='busy', props=''):
         self.line = 0
-        super().__init__(case, XTENSA, 'picco',
+        super().__init__(case, XTENSA, 'x4pro',
                          ['-device', f'{model},id=probe,cs=7,bus=spi{props}'])
         # Both controllers can export a bus called "spi".
         self.spi_base = {'/machine/soc/spi2/spi': 0x60024000,
