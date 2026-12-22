@@ -1,16 +1,19 @@
 /* The browser page's prepareFlash: release apps and X4 Pro .xota updates are
-   composed with the board's bundled boot assets; merged images and full dumps pass
-   through. Images are validated before QEMU sees them. CrossPoint's NVS entry
+   composed with the board's bundled boot assets; merged images can receive the Seeed first-run setting
+   on erased NVS. Full dumps pass through. Images are validated before QEMU sees them. CrossPoint's NVS entry
    (its profile, eink-qemu/profiles/crosspoint.json) goes only into apps that
    carry its strings, on the boards it names. */
 import '@web/xota.js';
 import '@web/flash-image.js';
+import seeed from '../../profiles/seeed.json' with { type: 'json' };
 import crosspoint from '../../profiles/crosspoint.json' with { type: 'json' };
 
 export interface Flash {
   flash: Uint8Array;
   machine: Machine;
   composed: boolean;
+  /** Pre-filled device settings must stay off the vendor network. */
+  offline?: boolean;
   /** How an app image was composed, for the status bar and the log; null when the image passed through. */
   composition: string | null;
 }
@@ -27,7 +30,7 @@ async function bootAsset(name: string): Promise<Uint8Array> {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-export async function prepareFlash(input: Uint8Array, device: string, progress: (text: string) => void): Promise<Flash> {
+export async function prepareFlash(input: Uint8Array, device: string, progress: (text: string) => void, seedSettings = true): Promise<Flash> {
   let bytes = input;
   const xota = XOTA.isXota(bytes);
   if (xota) {
@@ -38,7 +41,15 @@ export async function prepareFlash(input: Uint8Array, device: string, progress: 
   const merged = !xota && FlashImage.expandMerged(bytes, device);
   if (merged) {
     await validateFlash(merged);
-    return { flash: merged, machine: FlashImage.selectMachine(chipOf(merged), device), composed: false, composition: null };
+    const machine = FlashImage.selectMachine(chipOf(merged), device);
+    const page = seedSettings && FlashImage.blankSettingsPage(merged, machine, bytes.length, seeed);
+    if (page) {
+      const saved = await bootAsset('nvs-seeed.bin');
+      if (saved.length !== page.length) throw new Error('Invalid Seeed settings page.');
+      page.set(saved);
+      return { flash: merged, machine, composed: false, offline: true, composition: 'Loaded Seeed settings with Wi-Fi off' };
+    }
+    return { flash: merged, machine, composed: false, composition: null };
   }
   if (bytes.length === 0x1000000 || bytes.length === 0x2000000) {
     throw new Error('This file is not an ESP flash image: no bootloader or partition table.');

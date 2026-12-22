@@ -214,7 +214,7 @@ window.addEventListener('message', async ({source, origin, data}) => {
         sdOperation(data);
     } else if (data.type === 'boot') {
         newBoot();
-        const {machine, panel = machine === 'sticky' ? 'ssd1677' : 'uc8279-68', flash, sd, rom, wifi = true, turbo = false, ghosting = true} = data;
+        const {machine, fullRange = false, panel = machine === 'sticky' ? 'ssd1677' : 'uc8279-68', flash, sd, rom, wifi = true, turbo = false, ghosting = true} = data;
         machineType = machine;
         const ink = {x3: 'uc8279', x4pro: 'uc8179', eego_a4: 'uc8279c-a4'}[machine];
         // Touch firmware distinguishes taps from long presses in guest time. Keep its
@@ -239,6 +239,7 @@ window.addEventListener('message', async ({source, origin, data}) => {
                 '-accel', 'tcg,tb-size=64',
                 '-icount', `shift=${machine === 'picco' ? 2 : 0},sleep=${sleep}`,
                 ...(turbo ? turboProperties(machine, panel) : []),
+                ...(machine === 'eego_a4' && fullRange ? ['-global', 'gslx680.full-range=on'] : []),
                 ...(ink ? ['-global', `${ink}.ghosting=${ghosting ? 'on' : 'off'}`] : []),
                 '-drive', 'file=/flash.bin,if=mtd,format=raw,cache.direct=off',
                 '-drive', 'file=/sd.img,if=sd,format=raw,cache.direct=off',

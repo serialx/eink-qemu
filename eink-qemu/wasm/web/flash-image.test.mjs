@@ -1,6 +1,7 @@
 // node --test eink-qemu/wasm/web/flash-image.test.mjs
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {readFileSync} from 'node:fs';
 import './flash-image.js';
 
 function merged(chip = 9) {
@@ -188,4 +189,57 @@ test('Sticky preserves high partitions and data, pads short images and rejects o
     assert.throws(() => FlashImage.expandMerged(merged(5), 'sticky'), /conflicts/);
     view.setUint32(0x8028, 0x1000001, true);
     assert.throws(() => FlashImage.expandMerged(data, 'sticky'), /partition/);
+});
+
+test('saved settings require a matching OTA descriptor and a fully erased NVS partition', () => {
+    const input = merged(), profile = {
+        detect: {project: 'demo', version: '1.0'},
+        nvs_seed: {machines: ['sticky']},
+    };
+    input.set(table(), 0x8000);
+    new DataView(input.buffer).setUint32(0x10020, 0xabcd5432, true);
+    input.set(new TextEncoder().encode('1.0\0'), 0x10030);
+    input.set(new TextEncoder().encode('demo\0'), 0x10050);
+    const flash = FlashImage.expandMerged(input, 'sticky');
+    const page = (size = input.length) => FlashImage.blankSettingsPage(flash, 'sticky', size, profile);
+    assert.equal(page(), null, 'existing NVS byte');
+    flash[0x9000] = 0xff;
+    assert.equal(page().byteOffset, 0x9000);
+    assert.equal(page().length, 4096);
+    assert.equal(page(0x2000000), null, 'full dump');
+    assert.equal(page(0x1000000), null, 'short full dump');
+    flash[0xdfff] = 0;
+    assert.equal(page(), null, 'nonempty last page');
+    flash[0xdfff] = 0xff;
+    profile.detect.version = '1.1';
+    assert.equal(page(), null);
+    profile.detect.version = '1.0';
+    profile.detect.project = 'other';
+    assert.equal(page(), null);
+});
+
+test('A4 touch calibration follows the active OTA slot, excluding global firmware', () => {
+    const {detect} = JSON.parse(readFileSync(new URL('../../profiles/eego-china.json', import.meta.url)));
+    const flash = new Uint8Array(0x1000000).fill(0xff), view = new DataView(flash.buffer);
+    flash.set(table(), 0x8000);
+    flash.set(flash.subarray(0x8040, 0x8060), 0x8060);
+    flash[0x8063] = 0x11;
+    view.setUint32(0x8064, 0x650000, true);
+    const match = () => FlashImage.linearTouch(flash, detect);
+    const markers = new TextEncoder().encode(detect.image_strings.join('\0') + '\0');
+    flash.set(markers.subarray(0, -1), 0x10200);
+    assert.equal(match(), false);
+    flash.set(markers, 0x10200);
+    assert.equal(match(), true);
+    view.setUint32(0xf000, 2, true);
+    assert.equal(match(), true, 'bad CRC');
+    view.setUint32(0xf01c, 0x55f63774, true);
+    assert.equal(match(), false, 'updated to the second slot');
+    view.setUint32(0xf018, 3, true);
+    assert.equal(match(), true, 'rollback');
+    view.setUint32(0xf018, 2, true);
+    flash.set(markers, 0x650200);
+    assert.equal(match(), true);
+    flash.set(new TextEncoder().encode('eegoread_firmware\0'), 0x650050);
+    assert.equal(match(), false);
 });

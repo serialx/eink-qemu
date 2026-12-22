@@ -7,6 +7,7 @@
    The page owns the card image while the emulator is not running; the
    runtime iframe owns it (MEMFS /sd.img) from boot until the stop snapshot
    returns it. Explorer operations go to whichever owns it. */
+import china from '../../profiles/eego-china.json' with { type: 'json' };
 import type { AttachHandlers, Backend, DropHandlers, FileRef, Screen } from './backend';
 import { firmwareStore, type KeptFirmware } from './firmware-store';
 import { deviceOf, machines as MACHINES, screenSize, shortNames } from './devices';
@@ -687,6 +688,7 @@ export const browser: Backend = {
     const bytes = flash.byteOffset === 0 && flash.byteLength === flash.buffer.byteLength ? flash : flash.slice();
     const sd = image.byteOffset === 0 && image.byteLength === image.buffer.byteLength ? image : image.slice();
     bootData = {
+      fullRange: machine === 'eego_a4' && FlashImage.linearTouch(bytes, china.detect),
       type: 'boot', machine, panel: options.panel, flash: bytes.buffer, sd: sd.buffer, rom: rom.buffer,
       wifi: options.wifi, turbo: options.turbo, ghosting: options.ghosting,
     };

@@ -49,6 +49,9 @@ The browser composes app images with bundled bootloaders and the Arduino-ESP32
 16 MB partition table. A4 and Picco apps get their own board layouts.
 Sticky always has 32 MiB flash, the others 16 MiB. CrossPoint's NVS entry, its cached X3/X4 detection, is
 added only to X3 apps that carry its strings (eink-qemu/profiles/crosspoint.json).
+Seeed 1.2.0 with erased NVS gets a local first-run setting and Wi-Fi off.
+Choose Show Seeed’s first-run guide or add &seed=0 to ?device=sticky to
+leave it erased. Full dumps retain their own settings.
 App bytes stay unchanged. No esptool or PlatformIO is needed. Boot asset
 provenance and licenses are in eink-qemu/boot/README.md (boot-provenance.md in
 the package). Unsupported chips, invalid headers and apps exceeding the selected board partition
