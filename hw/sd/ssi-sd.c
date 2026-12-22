@@ -137,6 +137,19 @@ static int64_t ssi_sd_deadline(ssi_sd_state *s, const char *kind, uint32_t us)
     return deadline;
 }
 
+static int ssi_sd_set_cs(SSIPeripheral *dev, bool high)
+{
+    ssi_sd_state *s = SSI_SD(dev);
+
+    /* The command token must arrive under one assertion of CS. */
+    if (high && s->mode == SSI_SD_CMDARG) {
+        s->mode = SSI_SD_CMD;
+        s->arglen = 0;
+        s->stopping = 0;
+    }
+    return 0;
+}
+
 static uint32_t ssi_sd_transfer(SSIPeripheral *dev, uint32_t val)
 {
     ssi_sd_state *s = SSI_SD(dev);
@@ -578,6 +591,7 @@ static void ssi_sd_class_init(ObjectClass *klass, const void *data)
 
     k->realize = ssi_sd_realize;
     k->transfer = ssi_sd_transfer;
+    k->set_cs = ssi_sd_set_cs;
     k->cs_polarity = SSI_CS_LOW;
     dc->vmsd = &vmstate_ssi_sd;
     device_class_set_props(dc, ssi_sd_properties);
