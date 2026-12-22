@@ -280,12 +280,10 @@ static uint64_t ble_read(void *opaque, hwaddr addr, unsigned size)
     return s->regs[addr / 4];
 }
 
-/* The controller's software reset preserves the EM window mappings. */
+/* The controller's software reset preserves the register configuration. */
 static void ble_cancel(Esp32s3BleState *s)
 {
-    s->regs[R_MASK / 4] = 0;
     s->regs[R_RAW / 4] = 0;
-    s->regs[R_IRQ_FIFO / 4] = 0;
     s->queued = 0;
     memset(s->events, 0, sizeof(s->events));
     memset(s->lp, 0, sizeof(s->lp));

@@ -89,3 +89,17 @@ class StickyBleEvents(boot.StockBootHarness):
                                   property='powered'))
         self.assertEqual(self.read(TABLE) & 0x38, 0)
         self.assertEqual(self.read(BLE + 0x14), 0)
+
+    def test_soft_reset_preserves_interrupt_configuration(self):
+        # ROM r_rwip_sleep saves the mask immediately after a radio reset.
+        self.write(BLE + 0x0c, 0x640166)
+        self.write(BLE + 0x2d8, 0x1e)
+        self.write(BLE, 0x8010070f)
+        self.assertEqual(self.read(BLE + 0x0c), 0x640166)
+        self.assertEqual(self.read(BLE + 0x2d8), 0x1e)
+        self.program(0, 4, 1000)
+        self.command('clock_step 3000000')
+        self.assertEqual(self.read(BLE + 0x10), END)
+        self.qmp('system_reset')
+        self.assertEqual(self.read(BLE + 0x0c), 0)
+        self.assertEqual(self.read(BLE + 0x2d8), 0)
