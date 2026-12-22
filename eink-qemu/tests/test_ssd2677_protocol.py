@@ -1,0 +1,286 @@
+"""Sticky panels on an isolated SPI chip select, with no guest firmware."""
+from pathlib import Path
+import select
+import tempfile
+import unittest
+
+if __package__:
+    from .test_panel_counters import Qtest, XTENSA, PANEL
+else:
+    from test_panel_counters import Qtest, XTENSA, PANEL
+
+
+PROBE = '/machine/peripheral/probe'
+SPI = 0x60024000
+BLACK, DARK, LIGHT, WHITE = 0x10, 0x60, 0xa8, 0xf0
+
+
+class Panel(Qtest):
+    """Use Picco's SPI2 as a fixture. Keep its onboard display deselected."""
+    def __init__(self, case, model='ssd2677', irq='busy', props=''):
+        self.line = 0
+        super().__init__(case, XTENSA, 'picco',
+                         ['-device', f'{model},id=probe,cs=7,bus=spi{props}'])
+        self.command(f'set_irq_in {PANEL} ssi-gpio-cs 0 1')
+        self.command(f'irq_intercept_out {PROBE} {irq}')
+        self.pin('ssi-gpio-cs', 0)
+        self.reset()
+
+    def command(self, text):
+        self.proc.stdin.write(text + '\n')
+        self.proc.stdin.flush()
+        self.case.assertTrue(select.select([self.proc.stdout], [], [], 5)[0], text)
+        reply = self.proc.stdout.readline().split()
+        while reply[:1] == ['IRQ']:
+            self.line = int(reply[1] == 'raise')
+            reply = self.proc.stdout.readline().split()
+        self.case.assertEqual(reply[:1], ['OK'], (text, reply))
+        return reply[1:]
+
+    def prop(self, name):
+        return self.qmp('qom-get', path=PROBE, property=name)
+
+    def pin(self, name, value):
+        self.command(f'set_irq_in {PROBE} {name} 0 {value}')
+
+    def advance(self, ns):
+        self.command(f'clock_step {ns}')
+
+    def reset(self):
+        self.pin('rst', 0)
+        self.pin('rst', 1)
+        self.advance(10000000)
+
+    def send(self, cmd, *data):
+        self.uc_command(cmd)
+        for value in data:
+            self.uc_command(value, data=True)
+
+    def read_gpio(self):
+        self.pin('dc', 1)
+        value = 0
+        for _ in range(8):
+            value = 2 * value + self.line
+            self.pin('sclk', 1)
+            self.case.assertEqual(self.line, value & 1)
+            self.pin('sclk', 0)
+        return value
+
+    def spi(self, data, dc=1, read=False):
+        self.pin('dc', dc)
+        self.write(SPI + 0x10, 1 << (28 if read else 27))
+        for i in range(0, len(data), 64):
+            part = data[i:i+64]
+            for j in range(0, len(part), 4):
+                self.write(SPI + 0x98 + j, int.from_bytes(part[j:j+4], 'little'))
+            self.write(SPI + 0x1c, 8 * len(part) - 1)
+            self.write(SPI, 1 << 24)
+            self.advance(100000)
+        if read:
+            return int(self.command(f'readl {SPI + 0x98:#x}')[0], 0) & 255
+
+    def latch(self, bank):
+        self.send(0xe0, 0x12)
+        self.send(0xe6, bank)
+        self.send(0xa5)
+        self.case.assertTrue(self.prop('busy'))
+        self.advance(2000000)
+        self.case.assertFalse(self.prop('busy'))
+
+    def power_on(self):
+        self.send(4)
+        self.advance(10000000)
+
+    def refresh(self, duration):
+        before, total = self.counters()
+        self.send(0x12, 0)
+        self.case.assertTrue(self.prop('busy'))
+        self.case.assertEqual(self.line, 0)
+        self.advance(duration - 1)
+        self.case.assertTrue(self.prop('busy'))
+        self.advance(1)
+        self.case.assertEqual(self.line, 1)
+        self.case.assertEqual(self.counters(), (before + 1, total + duration))
+
+    def pixels(self, *points, size=(480, 800)):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'screen.ppm'
+            self.qmp('screendump', device='probe', filename=str(path))
+            with path.open('rb') as f:
+                self.case.assertEqual(f.readline().strip(), b'P6')
+                self.case.assertEqual(tuple(map(int, f.readline().split())), size)
+                self.case.assertEqual(f.readline().strip(), b'255')
+                data = f.read()
+        return [data[3 * (y * size[0] + x)] for x, y in points]
+
+
+@unittest.skipUnless(XTENSA.exists(), 'build qemu-system-xtensa first')
+class StickyPanels(unittest.TestCase):
+    def test_identity_gpio_and_spi(self):
+        for model, revision in [('ssd1677', [255]), ('ssd2677', [7, 1, 1])]:
+            with self.subTest(model=model):
+                q = Panel(self, model, 'sda-out')
+                q.send(0x70)
+                self.assertEqual([q.read_gpio() for _ in revision], revision)
+                self.assertEqual(q.read_gpio(), 255)
+                q.spi(b'\x70', dc=0)
+                q.pin('ssi-gpio-cs', 1)
+                self.assertEqual(q.line, 1)
+                q.pin('ssi-gpio-cs', 0)
+                self.assertEqual(q.spi(b'\0', read=True), revision[0])
+
+    def test_portrait_matches_ssd1677(self):
+        q = Panel(self, 'ssd1677')
+        self.assertEqual(q.line, 0)
+        q.send(0x11, 3)
+        q.send(0x24, 0x7f)
+        q.send(0x20)
+        self.assertEqual(q.line, 1)
+        q.advance(300000000)
+        self.assertEqual(q.line, 0)
+        points = [(0, 0), (0, 1), (479, 0), (0, 799)]
+        expected = [BLACK, WHITE, WHITE, WHITE]
+        self.assertEqual(q.pixels(*points), expected)
+        q = Panel(self)
+        q.send(0, 0x2f, 0x0e)
+        q.advance(1000000)
+        q.send(0x61, 3, 32, 2, 168)
+        q.latch(0xee)
+        q.send(0x10, 0x3f)
+        q.power_on()
+        q.refresh(90 * 16667000)
+        self.assertEqual(q.pixels(*points), expected)
+
+    def test_complete_stream_and_scan_direction(self):
+        q = Panel(self, props=',busy-ms=1')
+        q.send(0x61, 3, 32, 2, 168)
+        q.latch(0xee)
+        frame = bytearray([255] * (800 * 480 // 4))
+        frame[0], frame[199], frame[200], frame[-1] = 0x3f, 0xfc, 0xcf, 0xf3
+        q.send(0x10)
+        q.spi(frame)
+        q.power_on()
+        q.refresh(1000000)
+        points = [(0, 0), (0, 799), (1, 1), (479, 798), (479, 799)]
+        self.assertEqual(q.pixels(*points), [BLACK] * 4 + [WHITE])
+        q.reset()
+        q.send(0, 0x27, 9)
+        q.advance(1000000)
+        # In forward scan the visible gates begin at address 200.
+        q.send(0x83, 0, 0, 0, 7, 0, 200, 0, 200, 1)
+        q.send(0x10, 0x3f, 0xff)
+        q.power_on()
+        q.refresh(1000000)
+        self.assertEqual(q.pixels((479, 0), (479, 1), (0, 0)),
+                         [BLACK, WHITE, BLACK])
+
+    def test_latch_gray_and_full_frame_difference(self):
+        q = Panel(self, props=',frame-us=1000')
+        q.power_on()
+        q.send(0xe6, 0xfa)  # missing E0
+        q.send(0xa5)
+        self.assertFalse(q.prop('busy'))
+        q.send(0xe0, 0x12)
+        q.send(0xe6, 0xfa)  # staged, not latched
+        q.send(0x10, 0x1b)
+        points = [(0, i) for i in range(4)]
+        q.refresh(90000000)
+        self.assertEqual(q.pixels(*points), [BLACK, WHITE, BLACK, WHITE])
+        q.latch(0xfa)
+        q.refresh(96000000)
+        self.assertEqual(q.pixels(*points), [BLACK, DARK, LIGHT, WHITE])
+        q.latch(0x19)
+        q.send(0x10, 0x72)  # 01 drives white, 11/00 hold, 10 drives black
+        q.refresh(24000000)
+        self.assertEqual(q.pixels(*points), [WHITE, DARK, LIGHT, BLACK])
+
+    def test_window_stride_clipping_and_landscape(self):
+        q = Panel(self, props=',portrait=off,busy-ms=2')
+        q.latch(0xfa)
+        q.send(0x83, 1, 8, 1, 15, 1, 0, 1, 1, 1)
+        q.send(0x10, 0x1b, 0xfc, 0xff, 0xfe, 0)
+        q.power_on()
+        q.refresh(2000000)
+        points = [(263, 223), (264, 223), (271, 223), (271, 222),
+                  (272, 222), (264, 221)]
+        expected = [WHITE, BLACK, BLACK, LIGHT, WHITE, WHITE]
+        self.assertEqual(q.pixels(*points, size=(800, 480)), expected)
+        q.send(0x83, 255, 255, 0, 1, 0, 0, 0, 0, 1)
+        q.send(0x10, 0)
+        q.refresh(2000000)
+        self.assertEqual(q.pixels(*points, size=(800, 480)), expected)
+
+    def test_uploaded_waveforms(self):
+        q = Panel(self, props=',frame-us=1000')
+        q.latch(0xfa)
+        q.power_on()
+
+        def upload(rows):
+            # Synthetic 2 repetitions of 3 frames, with unused groups erased.
+            data = bytearray([255] * 535)
+            for row in rows:
+                offset = 7 + 88 * row
+                data[offset:offset+4] = bytes([0xdf, 0xfd, 0xff, 0xcf])
+            q.send(0x20)
+            q.spi(data)
+
+        points = [(0, i) for i in range(4)]
+        q.send(0x10, 0x1b)
+        upload([1, 2, 3, 4])
+        q.refresh(6000000)
+        self.assertEqual(q.pixels(*points), [BLACK, WHITE, BLACK, WHITE])
+        q.send(0x10, 0x0e)
+        upload([1, 2])
+        q.refresh(6000000)
+        self.assertEqual(q.pixels(*points), [BLACK, WHITE, DARK, LIGHT])
+        q.send(0x10, 0x63)
+        upload([2, 3])
+        q.refresh(6000000)
+        self.assertEqual(q.pixels(*points), [WHITE, BLACK, DARK, LIGHT])
+
+    def test_power_standby_sleep_and_reset(self):
+        q = Panel(self, props=',pon-ms=3,pof-ms=4,busy-ms=5')
+
+        def busy_for(ms):
+            self.assertEqual(q.line, 0)
+            q.advance(ms * 1000000 - 1)
+            self.assertTrue(q.prop('busy'))
+            q.advance(1)
+            self.assertFalse(q.prop('busy'))
+            self.assertEqual(q.line, 1)
+
+        q.send(0x40)
+        busy_for(2)
+        self.assertEqual(q.spi(b'\0', read=True), 25)
+        q.send(4)
+        busy_for(3)
+        q.send(0x10, 0)
+        q.refresh(5000000)
+        q.send(2, 0)
+        busy_for(4)
+        q.send(0x12)
+        self.assertFalse(q.prop('busy'))
+        q.send(4)
+        busy_for(3)
+        q.send(2, 0)
+        busy_for(4)
+        q.send(7, 0xa5)
+        busy_for(1)
+        q.send(4)
+        self.assertFalse(q.prop('busy'))
+        q.pin('rst', 0)
+        self.assertEqual(q.line, 0)
+        q.pin('rst', 1)
+        busy_for(2)
+        q.send(4)
+        busy_for(3)
+        q.send(0x10, 255)
+        q.send(0x12)
+        q.advance(4000000)
+        q.reset()
+        self.assertEqual(q.counters(), (1, 5000000))
+        self.assertEqual(q.pixels((0, 0)), [BLACK])
+
+
+if __name__ == '__main__':
+    unittest.main()
