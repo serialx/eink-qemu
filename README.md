@@ -177,8 +177,8 @@ they update only an existing panel entry in the working copy. Firmware
 app bytes stay intact.
 
 On the first Licorice boot, press Back to close the Chinese factory menu.
-Choose a language, then press Back to skip Bluetooth and open Home.
-Reuse the saved flash to keep the setup.
+For English, press Confirm, Right, Confirm. Press Back at the Bluetooth
+QR code to open Home. Reuse the saved flash to keep the setup.
 
 For a C3 X4, use `eink-qemu run firmware.bin --machine x4 --panel uc8179`
 or set `X4MACHINE=x4 X4PANEL=uc8179` with the native or Node launcher.

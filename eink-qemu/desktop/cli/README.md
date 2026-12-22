@@ -196,9 +196,9 @@ Use the X4CLA full image for Licorice. X4 Classic defaults to UC8279.
 `flash --panel` writes the factory panel choice, and `run --panel` can
 change it on a saved image. Other settings and the original file stay intact.
 
-At the Chinese factory menu, press Back. Choose a language and press Back
-to skip Bluetooth and reach Home. The setup stays in the saved flash.
-A new run from the original download starts fresh.
+Press Back at the Chinese factory menu. For English, press Confirm, Right,
+Confirm. Press Back at the Bluetooth QR code to reach Home. A saved flash
+keeps this setup. A run from the original download starts fresh.
 
 ### The X4 Pro
 
