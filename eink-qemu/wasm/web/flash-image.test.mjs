@@ -218,28 +218,29 @@ test('saved settings require a matching OTA descriptor and a fully erased NVS pa
     assert.equal(page(), null);
 });
 
-test('A4 touch calibration follows the active OTA slot, excluding global firmware', () => {
-    const {detect} = JSON.parse(readFileSync(new URL('../../profiles/eego-china.json', import.meta.url)));
+test('A4 touch calibration follows the active OTA slot, including global firmware', () => {
+    const china = JSON.parse(readFileSync(new URL('../../profiles/eego-china.json', import.meta.url)));
+    const globalA4 = JSON.parse(readFileSync(new URL('../../profiles/eego-global.json', import.meta.url)));
     const flash = new Uint8Array(0x1000000).fill(0xff), view = new DataView(flash.buffer);
     flash.set(table(), 0x8000);
     flash.set(flash.subarray(0x8040, 0x8060), 0x8060);
     flash[0x8063] = 0x11;
     view.setUint32(0x8064, 0x650000, true);
-    const match = () => FlashImage.linearTouch(flash, detect);
-    const markers = new TextEncoder().encode(detect.image_strings.join('\0') + '\0');
+    const match = () => FlashImage.touchMap(flash, globalA4, china);
+    const markers = new TextEncoder().encode(china.detect.image_strings.join('\0') + '\0');
     flash.set(markers.subarray(0, -1), 0x10200);
-    assert.equal(match(), false);
+    assert.equal(match(), 'fitted');
     flash.set(markers, 0x10200);
-    assert.equal(match(), true);
+    assert.equal(match(), 'linear');
     view.setUint32(0xf000, 2, true);
-    assert.equal(match(), true, 'bad CRC');
+    assert.equal(match(), 'linear', 'bad CRC');
     view.setUint32(0xf01c, 0x55f63774, true);
-    assert.equal(match(), false, 'updated to the second slot');
+    assert.equal(match(), 'fitted', 'updated to the second slot');
     view.setUint32(0xf018, 3, true);
-    assert.equal(match(), true, 'rollback');
+    assert.equal(match(), 'linear', 'rollback');
     view.setUint32(0xf018, 2, true);
     flash.set(markers, 0x650200);
-    assert.equal(match(), true);
+    assert.equal(match(), 'linear');
     flash.set(new TextEncoder().encode('eegoread_firmware\0'), 0x650050);
-    assert.equal(match(), false);
+    assert.equal(match(), 'five-point');
 });
