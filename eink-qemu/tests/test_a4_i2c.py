@@ -191,3 +191,65 @@ class GSLFullRange(I2CDevice):
             self.set_prop('touch', f'{x},{y}')
             rx, ry = GSLX680.point(self)
             self.assertEqual((ry * 551 // 680, (920 - rx) * 767 // 920), (x, y))
+
+
+class CW2015(I2CDevice):
+    device = 'cw2015'
+    address = 0x62
+
+    def test_profile_mismatch_upload_and_por(self):
+        def profile():
+            return b''.join(self.get(reg, 8) for reg in range(0x10, 0x50, 8))
+
+        self.assertEqual(self.get(0), b'\x73')
+        resident = profile()
+        self.assertGreater(len(set(resident)), 16)
+        target = bytes(range(64))
+        self.assertNotEqual(resident, target)
+        # CrossPoint compares in eight-byte reads and rewrites byte by byte.
+        config = self.get(8)[0]
+        mode = self.get(10)[0]
+        for i, value in enumerate(target):
+            self.put(0x10 + i, value)
+        self.put(8, config | 2)
+        self.put(10, mode | 15)
+        self.advance(20)
+        self.assertEqual(self.get(2, 6), bytes(6))
+        self.put(10, mode & 0xf0)
+        self.assertEqual(profile(), target)
+        self.assertTrue(self.get(8)[0] & 2)
+        self.assertEqual(self.get(4)[0], self.get_prop('soc'))
+        self.qmp('system_reset')
+        self.assertEqual(profile(), target)
+
+    def test_measurements_sleep_and_quick_start(self):
+        self.set_prop('voltage-mv', 3876)
+        self.set_prop('soc', 72)
+        sample = self.get(2, 6)
+        vcell, soc, minutes = struct.unpack('>HHH', sample)
+        self.assertEqual((vcell * 305 + 500) // 1000, 3876)
+        self.assertEqual(soc, 72 * 256)
+        self.assertGreater(minutes, 0)
+        self.assertLess(minutes, 8192)
+        self.put(10, 0xc0)
+        self.set_prop('soc', 56)
+        self.set_prop('voltage-mv', 3740)
+        self.assertEqual(self.get(10), b'\xc0')
+        self.assertEqual(self.get(2, 6), sample)
+        self.put(10, 0x30)
+        self.assertEqual(self.get(10), b'\0')
+        self.assertEqual(self.get(4, 2), bytes([56, 0]))
+        self.assertLess(int.from_bytes(self.get(2, 2), 'big'), vcell)
+        self.put(4, 100)
+        self.assertEqual(self.get(4)[0], 56)
+
+    def test_low_charge_alert(self):
+        self.put(8, 10 << 3 | 2)
+        self.set_prop('soc', 10)
+        self.assertTrue(self.get(6)[0] & 128)
+        self.put(6, 0)
+        self.assertFalse(self.get(6)[0] & 128)
+        self.set_prop('soc', 12)
+        self.assertFalse(self.get(6)[0] & 128)
+        self.set_prop('soc', 9)
+        self.assertTrue(self.get(6)[0] & 128)
