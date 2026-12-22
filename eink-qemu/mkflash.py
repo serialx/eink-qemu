@@ -32,6 +32,32 @@ ENTRY = struct.Struct("<2sBBII16sI")
 FLAGS = {"encrypted": 1, "readonly": 2}
 
 
+RECORD = TABLE_OFFSET + TABLE_SIZE
+RECORD_END = RECORD + 64
+BOARDS = ("x3", "x4", "x4pro", "picco", "eego_a4", "sticky")
+
+
+def image_record(image):
+    line, newline, _ = image[RECORD:RECORD_END].partition(b"\n")
+    machine, offline = None, False
+    if newline and line.startswith(b"eink-qemu "):
+        for word in line.split(b" ")[1:]:
+            if word == b"offline=1":
+                offline = True
+            elif word.startswith(b"machine=") and word[8:].isascii():
+                board = word[8:].decode("ascii")
+                if board in BOARDS:
+                    machine = board
+    return machine, offline
+
+
+def write_record(image, board, chip, offline=False):
+    default = "sticky" if len(image) > FLASH_SIZE else CHIPS[chip][0]
+    if (offline or board != default) and image[RECORD:RECORD_END] == b"\xff" * 64:
+        line = f"eink-qemu machine={board}" + (" offline=1" if offline else "") + "\n"
+        image[RECORD:RECORD + len(line)] = line.encode("ascii")
+
+
 def flash_size(machine):
     return 2 * FLASH_SIZE if machine == "sticky" else FLASH_SIZE
 
@@ -292,6 +318,7 @@ def compose(app, boot, table, machine=None):
     nvs = next((p for p in entries if p[0] == 1 and p[1] == 2), None)
     if board in seed["machines"] and is_crosspoint(app) and nvs:
         flash[nvs[2]:nvs[2] + nvs[3]] = mknvs.from_seed(nvs[3], seed)
+    write_record(flash, board, chip)
     return bytes(flash)
 
 
@@ -313,26 +340,48 @@ def build_files(directory):
     return app, boot.read_bytes(), table.read_bytes()
 
 
+def boot_app(image):
+    """Follow ESP-IDF OTA selection so inactive images cannot affect launch settings."""
+    try:
+        parts = read_partitions(image[TABLE_OFFSET:TABLE_OFFSET + TABLE_SIZE], max(FLASH_SIZE, len(image)))
+    except ValueError:
+        return image
+    target = app_partition(parts)
+    slots = sorted(p for p in parts if p[0] == 0 and 0x10 <= p[1] < 0x20)
+    ota = next((p for p in parts if p[:2] == (1, 0)), None)
+    if slots and ota:
+        newest = 0
+        for offset in (ota[2], ota[2] + 0x1000):
+            data = image[offset:offset + 32]
+            if len(data) < 32:
+                continue
+            seq, state, crc = struct.unpack("<I20xII", data)
+            if (newest < seq < 0xffffffff and state not in (3, 4)
+                    and zlib.crc32(data[:4], 0xffffffff) == crc):
+                newest = seq
+                target = slots[(seq - 1) % len(slots)]
+    return image[target[2]:target[2] + target[3]] if target else b""
+
+
 def seed_seeed(image, board, entries):
     seed = SEEED["nvs_seed"]
-    if board not in seed["machines"]:
-        return image
+    if board not in seed["machines"] or image[RECORD:RECORD_END] != b"\xff" * 64:
+        return False
     detect = SEEED["detect"]
     # Check the ESP app descriptor, not the name of the downloaded file.
-    app = next((offset for kind, subtype, offset, _ in entries if (kind, subtype) == (0, 0x10)), None)
+    app = boot_app(image)
     nvs = next(((offset, size) for kind, subtype, offset, size in entries if (kind, subtype) == (1, 2)), None)
-    if not app or not nvs or image[app] != 0xe9 or image[app + 12:app + 14] != b"\x09\x00":
-        return image
-    desc = image[app + 32:app + 112]
+    if not nvs or app[:1] != b"\xe9" or app[12:14] != b"\x09\x00":
+        return False
+    desc = app[32:112]
     if (desc[:4] != b"\x32\x54\xcd\xab" or desc[16:48].split(b"\0")[0] != detect["version"].encode()
             or desc[48:80].split(b"\0")[0] != detect["project"].encode()):
-        return image
+        return False
     offset, size = nvs
     if image[offset:offset + size] != b"\xff" * size:
-        return image
-    result = bytearray(image)
-    result[offset:offset + size] = mknvs.from_seed(size, seed)
-    return bytes(result)
+        return False
+    image[offset:offset + size] = mknvs.from_seed(size, seed)
+    return True
 
 
 def make_flash(source, machine=None, partitions=None, seed=True):
@@ -350,13 +399,14 @@ def make_flash(source, machine=None, partitions=None, seed=True):
         chip = 5 if data[0] == 0xE9 and data[12:14] == b"\x05\x00" else 9
     else:
         chip = detect_chip(data, machine)
-    board = machine or device(source, chip, len(data))
+    merged = data[TABLE_OFFSET:TABLE_OFFSET + 2] == b'\xaa\x50'
+    recorded = image_record(data)[0] if dump or merged else None
+    board = machine or recorded or device(source, chip, len(data))
     capacity = flash_size(board)
     if len(data) > capacity:
         raise ValueError(f"firmware exceeds {capacity >> 20} MiB flash on {board}")
     table = read_partition_file(partitions, capacity) if partitions else None
-    whole = dump or data[TABLE_OFFSET:TABLE_OFFSET + 2] == b'\xaa\x50'
-    if whole and table:
+    if (dump or merged) and table:
         raise ValueError("--partitions is for an app .bin or a build directory; "
                          "a merged image or flash dump has its own table")
     if dump:
@@ -365,7 +415,7 @@ def make_flash(source, machine=None, partitions=None, seed=True):
             raise ValueError("firmware exceeds 16 MiB flash on ESP32-C3")
         return data.ljust(capacity, b"\xff")
     detect_chip(data, board)
-    if data[TABLE_OFFSET:TABLE_OFFSET + 2] == b'\xaa\x50':
+    if merged:
         if len(data) < TABLE_OFFSET + TABLE_SIZE:
             raise ValueError('truncated merged firmware partition table')
         entries = read_partitions(data[TABLE_OFFSET:TABLE_OFFSET + TABLE_SIZE], capacity)
@@ -378,9 +428,11 @@ def make_flash(source, machine=None, partitions=None, seed=True):
             has_app |= struct.unpack_from("<H", app, 12)[0] == chip
         if not has_app:
             raise ValueError('merged firmware has no matching application image')
-        # Preserve the merged layout. Only erased Seeed settings may be initialized.
-        image = data.ljust(capacity, b'\xff')
-        return seed_seeed(image, board, entries) if seed else image
+        image = bytearray(data)
+        image.extend(b'\xff' * (capacity - len(data)))
+        offline = seed and seed_seeed(image, board, entries)
+        write_record(image, board, chip, offline)
+        return bytes(image)
     boot = (BOOT_DIR / f"bootloader-{CHIPS[chip][1]}.bin").read_bytes()
     if table is None:
         layout = {"picco": "partitions-picco.csv", "eego_a4": "partitions-eego-a4.csv"}
@@ -392,7 +444,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="app or merged .bin, build directory, or 16/32 MiB image")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--machine", choices=("x3", "x4", "x4pro", "picco", "eego_a4", "sticky"),
+    parser.add_argument("--machine", choices=BOARDS,
                         help="select the board's app layout and check the detected chip")
     parser.add_argument("--partitions", type=Path, metavar="CSV|BIN",
                         help="partition table for an app or build directory (default: "
@@ -404,6 +456,9 @@ def main():
         if args.machine:
             path = build_files(args.source)[0] if args.source.is_dir() else args.source
             hint = filename_device(path, 5 if args.machine in ("x3", "x4") else 9)
+            recorded, _ = image_record(image)
+            if recorded and recorded != args.machine:
+                hint = recorded
             if hint and hint != args.machine:
                 print(f"warning: {path.name} suggests {hint}, using --machine {args.machine}", file=sys.stderr)
         args.output.write_bytes(image)

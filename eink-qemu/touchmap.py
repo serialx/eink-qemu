@@ -1,38 +1,39 @@
 #!/usr/bin/env python3
-"""Choose EEGO A4 machine options and touch calibration from the flash at launch time."""
+"""Inspect launch settings and EEGO A4 calibration in the current flash."""
 import json
+import os
 from pathlib import Path
-import struct
 import sys
-import zlib
 
 if __package__:
-    from .mkflash import HERE, TABLE_OFFSET, TABLE_SIZE, app_partition, read_partitions
+    from .mkflash import HERE, boot_app, device, flash_size, image_record, RECORD_END
 else:
-    from mkflash import HERE, TABLE_OFFSET, TABLE_SIZE, app_partition, read_partitions
+    from mkflash import HERE, boot_app, device, flash_size, image_record, RECORD_END
 
 
-def boot_app(image):
-    """Follow ESP-IDF OTA selection so inactive images cannot affect touch."""
-    try:
-        parts = read_partitions(image[TABLE_OFFSET:TABLE_OFFSET + TABLE_SIZE])
-    except ValueError:
-        return image
-    target = app_partition(parts)
-    slots = sorted(p for p in parts if p[0] == 0 and 0x10 <= p[1] < 0x20)
-    ota = next((p for p in parts if p[:2] == (1, 0)), None)
-    if slots and ota:
-        newest = 0
-        for offset in (ota[2], ota[2] + 0x1000):
-            data = image[offset:offset + 32]
-            if len(data) < 32:
-                continue
-            seq, state, crc = struct.unpack("<I20xII", data)
-            if (newest < seq < 0xffffffff and state not in (3, 4)
-                    and zlib.crc32(data[:4], 0xffffffff) == crc):
-                newest = seq
-                target = slots[(seq - 1) % len(slots)]
-    return image[target[2]:target[2] + target[3]] if target else b""
+OFFLINE = "This image has made-up Seeed account settings, so Wi-Fi stays off. Compose it with --no-seed to use Wi-Fi."
+
+
+def inspect_flash(path):
+    with open(path, "rb") as f:
+        header = f.read(RECORD_END)
+        size = os.fstat(f.fileno()).st_size
+    chip = 5 if header[12:13] == b"\x05" else 9
+    if size > 16 << 20 and chip == 5 and header[:1] == b"\xe9":
+        sys.exit("ESP32-C3 flash cannot exceed 16 MiB.")
+    recorded, offline = image_record(header)
+    explicit = os.environ.get("X4MACHINE")
+    machine = explicit or recorded or device(path, chip, size)
+    if explicit and recorded and recorded != explicit:
+        print(f"warning: image suggests {recorded}, using X4MACHINE={explicit}", file=sys.stderr)
+    sizes = (flash_size(machine),) if machine in ("eego_a4", "sticky") else (2 << 20, 4 << 20, 8 << 20, 16 << 20)
+    if size not in sizes:
+        sys.exit(f'Expected a complete flash image for {machine}. Run python3 eink-qemu/mkflash.py "{path}" "{path}.flash.bin" first.')
+    if offline:
+        if os.environ.get("X4WIFI_MODE") or os.environ.get("X4BR"):
+            sys.exit(OFFLINE)
+        print(OFFLINE, file=sys.stderr)
+    return machine, offline
 
 
 def profile(path):
@@ -57,5 +58,9 @@ def launch_options(path, extra):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--inspect":
+        machine, offline = inspect_flash(sys.argv[2])
+        print(machine, int(offline), sep=":")
+        sys.exit(0)
     machine, mapping = launch_options(sys.argv[1], sys.argv[2:])
     print(machine, mapping or "", sep=":")
