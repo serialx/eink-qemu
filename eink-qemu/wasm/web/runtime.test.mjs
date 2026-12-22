@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import vm from 'node:vm';
 import {test} from 'node:test';
 
@@ -14,7 +18,7 @@ async function boot(machine, panel, turbo = false, wifi = false) {
     vm.runInContext(readFileSync(new URL('./runtime.js', import.meta.url), 'utf8'), context);
     await listeners.message({source: parent, origin: 'http://localhost',
         data: {type: 'boot', machine, panel, turbo, wifi}});
-    return {args: Array.from(window.Module.arguments), scripts};
+    return {args: Array.from(window.Module.arguments), scripts, context};
 }
 
 test('panel selection reaches QEMU without changing CPU or input machine', async () => {
@@ -85,4 +89,54 @@ test('Wi-Fi off keeps the radio with no access points', async () => {
     const {args} = await boot('x3', undefined, false, false);
     assert.equal(args[args.indexOf('-nic') + 1], 'hubport,hubid=0,model=esp32_wifi');
     assert.ok(args.includes('esp32_wifi.access-points=off'));
+});
+
+test('A4 and Sticky use SPI storage and preserve guest press durations in turbo', async () => {
+    for (const [machine, panel] of [['eego_a4'], ['sticky'], ['sticky', 'ssd2677']]) {
+        const {args, scripts} = await boot(machine, panel, true);
+        assert.equal(scripts[0], 'qemu-system-xtensa.js');
+        assert.ok(args.includes('shift=0,sleep=on'));
+        assert.ok(args.includes('ssi-sd.read-access-us=0'));
+        assert.ok(!args.includes('dwc_sdmmc.timing=off'));
+        const sticky = machine === 'sticky';
+        assert.equal(args[args.indexOf('-serial') + 1], sticky ? 'chardev:cdc' : 'null');
+        assert.equal(args.some(arg => arg.includes('usb_serial_jtag')), !sticky);
+        assert.equal(args[args.indexOf('-machine') + 1], sticky ? `sticky,panel=${panel ?? 'ssd1677'}` : machine);
+        assert.ok(args.includes(`${sticky ? panel ?? 'ssd1677' : 'uc8279c-a4'}.busy-ms=1`));
+        assert.deepEqual(args.filter(arg => arg.includes('.ghosting=')), sticky ? [] : ['uc8279c-a4.ghosting=on']);
+    }
+});
+
+test('A4 Home press and release reach the GSLX680 once per edge', async () => {
+    const {context} = await boot('eego_a4');
+    context.Module = context.window.Module;
+    context.Module.FS = {lookupPath: () => ({node: {}})};
+    context.TextEncoder = TextEncoder;
+    context.homeKey(true);
+    context.homeKey(true);
+    context.homeKey(false);
+    const commands = vm.runInContext('new TextDecoder().decode(Uint8Array.from(monitorInput))', context);
+    assert.equal(commands, 'qom-set /machine/gslx680 home true\nqom-set /machine/gslx680 home false\n');
+});
+
+test('Node auto-detects S3 filenames, routes UART0 and sends the selected turbo panel', t => {
+    const dir = mkdtempSync(join(tmpdir(), 'node-board-'));
+    t.after(() => rmSync(dir, {recursive: true, force: true}));
+    const launcher = fileURLToPath(new URL('../run-node.sh', import.meta.url));
+    const sd = join(dir, 'sd.img');
+    writeFileSync(sd, '');
+    for (const [name, board, panel] of [['EEGOREAD_A4_136.bin', 'eego_a4', 'uc8279c-a4'],
+        ['crosspoint-2.1.0-sticky.bin', 'sticky,panel=ssd2677', 'ssd2677']]) {
+        const file = join(dir, name);
+        const header = Buffer.alloc(24);
+        header[12] = 9;
+        writeFileSync(file, header);
+        const env = {...process.env, NODE: '/bin/echo', TURBO: '1', X4MACHINE: '',
+            X4PANEL: panel === 'ssd2677' ? panel : ''};
+        const args = execFileSync('bash', [launcher, file, sd], {env, encoding: 'utf8', timeout: 5000}).trim().split(' ');
+        assert.equal(args[args.indexOf('-machine') + 1], board);
+        assert.equal(args[args.indexOf('-serial') + 1], board === 'eego_a4' ? 'null' : 'chardev:cdc');
+        assert.ok(args.includes(`${panel}.busy-ms=1`));
+        assert.ok(args.includes('ssi-sd.read-access-us=0'));
+    }
 });

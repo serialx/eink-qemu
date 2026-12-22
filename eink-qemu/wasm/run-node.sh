@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Headless Node launcher. Ctrl-a c switches between USB-CDC and the HMP monitor.
+# Headless Node launcher. Ctrl-a c switches between the guest console and the HMP monitor.
 # Accurate timing is the default; TURBO=1 opts into fast, non-accurate timing.
 # HMP screendump paths use /host followed by the absolute host path.
-# X4PANEL selects the display on X4 (default ssd1677) and X4 Pro (default uc8279-68).
+# X4PANEL selects the display on X4 (default ssd1677), X4 Pro (default uc8279-68) and Sticky (default ssd1677).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 case "${WASM64_MODE:-32}" in
@@ -22,10 +22,25 @@ flash=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 sd=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 shift 2
 chip=$(od -An -tu1 -j12 -N1 "$flash" | tr -d ' ')
-machine=${X4MACHINE:-$([ "$chip" = 5 ] && echo x3 || echo x4pro)}
+machine=${X4MACHINE:-}
+if [ -z "$machine" ]; then
+    tokens=$(printf '%s' "${flash##*/}" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C tr -cs 'a-z0-9' '-')
+    if [ "$(wc -c < "$flash")" -gt 16777216 ]; then
+        machine=sticky
+    elif [ "$chip" = 5 ]; then
+        case "-$tokens-" in *-x3-*) machine=x3 ;; *-x4-*) machine=x4 ;; *) machine=x3 ;; esac
+    else
+        case "-$tokens-" in
+            *-picco-*) machine=picco ;;
+            *-sticky-*) machine=sticky ;;
+            *-eego-*|*-eegoread-*) machine=eego_a4 ;;
+            *) machine=x4pro ;;
+        esac
+    fi
+fi
 case "$machine" in
     x3|x4) arch=riscv32; shift_bits=0; accel=tcg,tb-size=64 ;;
-    x4pro) arch=xtensa; shift_bits=0; accel=tcg,tb-size=64 ;;
+    x4pro|sticky|eego_a4) arch=xtensa; shift_bits=0; accel=tcg,tb-size=64 ;;
     picco) arch=xtensa; shift_bits=2; accel=tcg,tb-size=64 ;;
     *) echo "unsupported machine: $machine" >&2; exit 2 ;;
 esac
@@ -48,9 +63,11 @@ if [ "${TURBO:-0}" = 1 ]; then
     done < <(sh "$ROOT/eink-qemu/turbo-args.sh" "$machine" "${X4PANEL:-}")
 fi
 machine_args=$machine
-if { [ "$machine" = x4pro ] || [ "$machine" = x4 ]; } && [ -n "${X4PANEL:-}" ]; then
+if { [ "$machine" = sticky ] || [ "$machine" = x4pro ] || [ "$machine" = x4 ]; } && [ -n "${X4PANEL:-}" ]; then
     machine_args="$machine,panel=$X4PANEL"
 fi
+console=(-serial null -global driver=misc.esp32s3.usb_serial_jtag,property=chardev,value=cdc)
+if [ "$machine" = sticky ]; then console=(-serial chardev:cdc); fi
 exec "${NODE:-node}" "${WASM_BUILD_DIR:-$build}/qemu-system-$arch.js" \
     -L "/host$ROOT/pc-bios" \
     -accel "${WASM_ACCEL:-$accel}" \
@@ -58,6 +75,5 @@ exec "${NODE:-node}" "${WASM_BUILD_DIR:-$build}/qemu-system-$arch.js" \
     "${timing[@]}" \
     -drive "file=/host${flash//,/,,}.run,if=mtd,format=raw,cache.direct=off" \
     -drive "file=/host${sd//,/,,},if=sd,format=raw,cache.direct=off" \
-    -chardev stdio,id=cdc,mux=on -serial null \
-    -global driver=misc.esp32s3.usb_serial_jtag,property=chardev,value=cdc \
+    -chardev stdio,id=cdc,mux=on "${console[@]}" \
     -mon chardev=cdc,mode=readline -display none "${network[@]}" "$@"

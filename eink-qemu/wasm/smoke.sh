@@ -59,7 +59,9 @@ if not rom_only:
                  if image[offset:offset + 1] == b'\xe9'), None)
     if chip not in (5, 9):
         sys.exit('Expected a composed ESP32-C3 or ESP32-S3 firmware image')
-    firmware_machine = 'x3' if chip == 5 else 'x4pro'
+    sys.path.insert(0, str(root / 'eink-qemu'))
+    import mkflash
+    firmware_machine = os.environ.get('X4MACHINE') or mkflash.device(Path(args[0]), chip, len(image))
 measurements = {}
 reference = os.environ.get('REFERENCE_PPM')
 # Turbo compares image content and boot milestones, never guest timestamps.
@@ -75,6 +77,7 @@ if turbo and not rom_only and not os.environ.get('NATIVE_QEMU') and not referenc
 def run(machine, flash, firmware=False):
     milestone = re.compile(os.environ.get('HOME_MILESTONE',
         r'Wait complete:\s+(?:8279|X3)_DRF' if machine == 'x3' else
+        r'Wait complete:\s+(?:A4 )?refresh' if machine in ('sticky', 'eego_a4', 'x4', 'picco') else
         r'Wait complete:\s+(?:8179|8279x4)_DRF'))
     milestone_count = int(os.environ.get('HOME_MILESTONE_COUNT', '3'))
     log_path = evidence / (machine + '.log')
@@ -83,23 +86,23 @@ def run(machine, flash, firmware=False):
     native = os.environ.get('NATIVE_QEMU')
     require_jit = not native and os.environ.get('REQUIRE_JIT', '1') != '0'
     if native:
-        arch = 'riscv32' if machine == 'x3' else 'xtensa'
-        timing = ['-icount', 'shift=' + ('0' if machine in ('x3', 'x4pro') else '2') +
+        arch = 'riscv32' if machine in ('x3', 'x4') else 'xtensa'
+        timing = ['-icount', 'shift=' + ('2' if machine == 'picco' else '0') +
                   ',sleep=' + sleep]
         if turbo:
             timing += subprocess.check_output(
                 ['sh', str(root / 'eink-qemu/turbo-args.sh'), machine, os.environ.get('X4PANEL', '')],
                 text=True).splitlines()
         machine_args = machine
-        if machine in ('x4', 'x4pro') and os.environ.get('X4PANEL'):
+        if machine in ('x4', 'x4pro', 'sticky') and os.environ.get('X4PANEL'):
             machine_args += ',panel=' + os.environ['X4PANEL']
         command = [str(Path(native) / ('qemu-system-' + arch)),
             '-L', str(root / 'pc-bios'), '-machine', machine_args,
             *timing,
             '-drive', f'file={str(flash).replace(",", ",,")},if=mtd,format=raw',
             '-drive', f'file={str(evidence / "sd.img").replace(",", ",,")},if=sd,format=raw',
-            '-chardev', 'stdio,id=cdc,mux=on', '-serial', 'null',
-            '-global', 'driver=misc.esp32s3.usb_serial_jtag,property=chardev,value=cdc',
+            '-chardev', 'stdio,id=cdc,mux=on', '-serial', 'chardev:cdc' if machine == 'sticky' else 'null',
+            *([] if machine == 'sticky' else ['-global', 'driver=misc.esp32s3.usb_serial_jtag,property=chardev,value=cdc']),
             '-mon', 'chardev=cdc,mode=readline', '-display', 'none', '-nic', 'none']
     else:
         command = [os.environ.get('RUN_NODE', str(root / 'eink-qemu/wasm/run-node.sh')),
@@ -166,7 +169,7 @@ def run(machine, flash, firmware=False):
                     width, height = map(int, header[1].split())
                     if len(header[3]) != width * height * 3:
                         continue
-                    expected = (528, 792) if machine == 'x3' else (480, 800)
+                    expected = (528, 792) if machine == 'x3' else (552, 768) if machine == 'eego_a4' else (480, 800)
                     if (width, height) != expected:
                         raise RuntimeError(f'Unexpected panel size: {width}x{height}')
                     if firmware and len(set(header[3])) < 2:

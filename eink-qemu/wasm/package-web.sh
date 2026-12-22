@@ -35,6 +35,9 @@ cp "$ROOT/eink-qemu/wasm/web/browser-network.mjs" "$BUILD/"
 # index.html, and the boot assets under boot/ (scripts/prepare-resources.sh).
 (cd "$ROOT/eink-qemu/desktop" && pnpm install --frozen-lockfile && pnpm build:browser)
 cp -R "$ROOT/eink-qemu/desktop/dist-web/." "$DEST/"
+for table in partitions partitions-picco partitions-eego-a4; do
+    test -s "$DEST/boot/$table.bin" || { echo "Missing boot/$table.bin" >&2; exit 1; }
+done
 # The runtime iframe and what it loads, the isolation service worker, the
 # network adapter's page half, and the notices.
 for f in runtime.html runtime.js fat.js sd-ops.js sd-store.js browser-network.mjs \
