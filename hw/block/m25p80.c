@@ -50,6 +50,10 @@ enum spi_flash_option_flags {
     EEPROM                 = BIT(2),
     HAS_SR_TB              = BIT(3),
     HAS_SR_BP3_BIT6        = BIT(4),
+    HAS_SR3_ADS            = BIT(5),
+    AUTO_CLEAR_WEL         = BIT(6),
+    PAGE_PROGRAM_WRAP      = BIT(7),
+    ERASE_ALIGN            = BIT(8),
 };
 
 typedef struct FlashPartInfo {
@@ -360,7 +364,9 @@ static const FlashPartInfo known_devices[] = {
     { INFO("w25q80",      0xef5014,      0,  64 << 10,  16, ER_4K) },
     { INFO("w25q80bl",    0xef4014,      0,  64 << 10,  16, ER_4K),
       .sfdp_read = m25p80_sfdp_w25q80bl },
-    { INFO("w25q256",     0xef4019,      0,  64 << 10, 512, ER_4K),
+    { INFO("w25q256",     0xef4019,      0,  64 << 10, 512,
+           ER_4K | ER_32K | HAS_SR3_ADS | AUTO_CLEAR_WEL |
+           PAGE_PROGRAM_WRAP | ERASE_ALIGN),
       .sfdp_read = m25p80_sfdp_w25q256 },
     { INFO("w25q512jv",   0xef4020,      0,  64 << 10, 1024, ER_4K),
       .sfdp_read = m25p80_sfdp_w25q512jv },
@@ -641,6 +647,10 @@ static void flash_erase(Flash *s, int offset, FlashCMD cmd)
         abort();
     }
 
+    /* The low address bits select a byte within the same erase unit. */
+    if (s->pi->flags & ERASE_ALIGN) {
+        offset &= ~(len - 1);
+    }
     trace_m25p80_flash_erase(s, offset, len);
 
     if ((s->pi->flags & capa_to_assert) != capa_to_assert) {
@@ -654,6 +664,9 @@ static void flash_erase(Flash *s, int offset, FlashCMD cmd)
     }
     memset(s->storage + offset, 0xff, len);
     flash_sync_area(s, offset, len);
+    if (s->pi->flags & AUTO_CLEAR_WEL) {
+        s->write_enable = false;
+    }
 }
 
 static inline void flash_sync_dirty(Flash *s, int64_t newpage)
@@ -1447,8 +1460,13 @@ static void decode_new_cmd(Flash *s, uint32_t value)
         break;
 
     case RDCR:
-        s->data[0] = s->volatile_cfg & 0xFF;
-        s->data[0] |= (!!s->four_bytes_address_mode) << 5;
+        if (s->pi->flags & HAS_SR3_ADS) {
+            /* Winbond 15h reads status register 3, ADS is bit zero. */
+            s->data[0] = s->four_bytes_address_mode;
+        } else {
+            s->data[0] = s->volatile_cfg & 0xFF;
+            s->data[0] |= (!!s->four_bytes_address_mode) << 5;
+        }
         s->pos = 0;
         s->len = 1;
         s->state = STATE_READING_DATA;
@@ -1610,6 +1628,10 @@ static int m25p80_cs(SSIPeripheral *ss, bool select)
         if (s->state == STATE_COLLECTING_VAR_LEN_DATA) {
             complete_collecting_data(s);
         }
+        if (s->state == STATE_PAGE_PROGRAM && s->dirty_page >= 0 &&
+            (s->pi->flags & AUTO_CLEAR_WEL)) {
+            s->write_enable = false;
+        }
         s->len = 0;
         s->pos = 0;
         s->state = STATE_IDLE;
@@ -1635,7 +1657,13 @@ static uint32_t m25p80_transfer8(SSIPeripheral *ss, uint32_t tx)
     case STATE_PAGE_PROGRAM:
         trace_m25p80_page_program(s, s->cur_addr, (uint8_t)tx);
         flash_write8(s, s->cur_addr, (uint8_t)tx);
-        s->cur_addr = (s->cur_addr + 1) & (s->size - 1);
+        if (s->pi->flags & PAGE_PROGRAM_WRAP) {
+            uint32_t mask = s->pi->page_size - 1;
+
+            s->cur_addr = (s->cur_addr & ~mask) | ((s->cur_addr + 1) & mask);
+        } else {
+            s->cur_addr = (s->cur_addr + 1) & (s->size - 1);
+        }
 
         if (get_man(s) == MAN_SST && s->aai_enable && s->cur_addr == 0) {
             /*
