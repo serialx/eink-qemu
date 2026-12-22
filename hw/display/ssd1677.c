@@ -6,15 +6,13 @@
  * Models the BW (0x24) and RED (0x26) RAM planes with the data-entry mode,
  * RAM window and address counters, auto-write fills (0x46/0x47), display
  * update control 1 (0x21) RAM options, and master activation (0x20), which
- * holds BUSY for "busy-ms" and then shows the panel on a graphic console.
- * With waveform-drive, integrate uploaded waveforms using approximate
- * frame rates and saturation. Both monochrome OTP modes show BW. A short
- * LUT write can silence individual ten-byte rows to hold the existing ink.
- * Without waveform-drive, OTP and monochrome transition LUTs show BW.
- * Grayscale LUTs then interpret both RAM planes as four gray levels,
- * or as steps from the shown image when they leave a pixel code undriven.
- * The Sticky's forced temperature 0x67 selects an inverted four-gray OTP
- * waveform. Voltages, booster, real temperature and border are ignored.
+ * holds BUSY for "busy-ms". Picco, Sticky and X4 Classic integrate the
+ * pulses in each uploaded waveform and show the result when BUSY falls.
+ * A short LUT write can silence individual ten-byte rows to hold the ink.
+ * Both monochrome OTP modes show BW. The inverted four-gray OTP waveform
+ * at forced temperature 0x67 is absent from the Picco model.
+ * X4 draws immediately and estimates the effect of a LUT from its shape.
+ * Voltages, booster, real temperature and border are ignored.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 or
@@ -77,6 +75,7 @@ struct Ssd1677State {
     bool otp_gray;
     bool gray_lut;
     bool waveform_drive; /* waveform and BUSY semantics */
+    bool mono_otp;       /* only monochrome waveforms in panel OTP */
     uint8_t levels[4][4]; /* selector, previous shade */
     bool gray_diff;     /* gray LUT steps the shown image by gray_step[code] */
     int8_t gray_step[4];
@@ -262,11 +261,11 @@ static void ssd1677_activate(Ssd1677State *s)
         s->temperature = 25;
     }
     if (s->ctrl2 & 0x10) {
-        s->otp_gray = s->waveform_drive && s->temperature == 0x67 &&
-                      !(s->ctrl2 & 8);
+        s->otp_gray = s->waveform_drive && !s->mono_otp &&
+                      s->temperature == 0x67 && !(s->ctrl2 & 8);
         s->gray_lut = false;
     }
-    /* X4 and Picco historically draw even on power-only activations. */
+    /* X4 historically draws even on power-only activations. */
     if (s->waveform_drive && !s->refreshing) {
         return;
     }
@@ -440,13 +439,13 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
         /*
          * Count it as a refresh only when update control 2 includes the
          * display stage (bit 2): 0xc0, 0x03 or 0x91 only switch the clock
-         * and analog supply or load a LUT. Legacy boards use zero for
+         * and analog supply or load a LUT. X4 uses zero for
          * the initial value instead of the power-on setting 0xff.
          */
         s->refreshing = (s->ctrl2 & 4) || (!s->waveform_drive && !s->ctrl2);
         /*
-         * Legacy boards draw immediately. On Sticky the frame is only
-         * committed if the supply lasts until BUSY deasserts.
+         * X4 draws immediately. Other panels commit the frame only
+         * if the supply lasts until BUSY deasserts.
          */
         if (!s->waveform_drive || !s->refreshing) {
             ssd1677_activate(s);
@@ -696,6 +695,7 @@ static void ssd1677_realize(SSIPeripheral *d, Error **errp)
 static const Property ssd1677_properties[] = {
     DEFINE_PROP_UINT32("busy-ms", Ssd1677State, busy_ms, 300),
     DEFINE_PROP_BOOL("waveform-drive", Ssd1677State, waveform_drive, false),
+    DEFINE_PROP_BOOL("mono-otp", Ssd1677State, mono_otp, false),
     DEFINE_PROP_BOOL("portrait", Ssd1677State, portrait, true),
 };
 
