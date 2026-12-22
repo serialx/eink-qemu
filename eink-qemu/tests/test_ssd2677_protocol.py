@@ -304,6 +304,16 @@ class StickyPanels(unittest.TestCase):
         self.assertEqual(q.pixels(*[(0, i) for i in range(4)]),
                          [BLACK, DARK, LIGHT, WHITE])
 
+    def test_ssd1677_legacy_preserves_power_activation_picture(self):
+        q = Panel(self, 'ssd1677', props=',busy-ms=3')
+        q.send(0x46, 0)
+        q.advance(6000000)
+        q.send(0x22, 0xc0)
+        q.send(0x20)
+        q.advance(3000000)
+        self.assertEqual(q.counters(), (0, 0))
+        self.assertEqual(q.pixels((0, 0)), [BLACK])
+
     def test_uploaded_waveforms(self):
         for model in ('ssd1677', 'ssd2677'):
             with self.subTest(model=model):
