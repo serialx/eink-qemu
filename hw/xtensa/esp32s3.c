@@ -1383,6 +1383,31 @@ static void eego_board_init(Esp32s3SocState *ss, DeviceState *spi2,
     DeviceState *card = qdev_new(TYPE_SD_CARD_SPI);
     DriveInfo *dinfo = drive_get(IF_SD, 0, 0);
 
+    DeviceState *panel = qdev_new("uc8279c-a4");
+    DeviceState *touch = x4pro_add_i2c(i2c, "gslx680", 0x40);
+
+    qdev_set_id(panel, g_strdup("panel"), &error_fatal);
+    ssi_realize_and_unref(panel, display, &error_fatal);
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 21,
+                                qdev_get_gpio_in_named(panel, SSI_GPIO_CS, 0));
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 14,
+                                qdev_get_gpio_in_named(panel, "dc", 0));
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 13,
+                                qdev_get_gpio_in_named(panel, "rst", 0));
+    qdev_connect_gpio_out_named(panel, "busy", 0,
+                                qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 41));
+    qemu_set_irq(qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 41), 1);
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 42,
+                                qdev_get_gpio_in_named(panel, "sclk", 0));
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 45,
+                                qdev_get_gpio_in_named(panel, "sda", 0));
+    qdev_connect_gpio_out_named(panel, "sda-out", 0,
+                                qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 45));
+    qdev_connect_gpio_out_named(touch, "int", 0,
+                                qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 9));
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 3,
+                                qdev_get_gpio_in_named(touch, "rst", 0));
+
     esp32s3_gpio_add_spi_bus(&ss->gpio, display, 42, 45, -1);
     esp32s3_gpio_add_spi_bus(&ss->gpio, slot, 39, 38, 40);
     ssi_realize_and_unref(sd, slot, &error_fatal);
