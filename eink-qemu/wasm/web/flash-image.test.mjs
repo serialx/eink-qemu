@@ -281,3 +281,23 @@ test('check all populated app slots before padding, bounded by the file and each
     view.setUint32(0x1001c, 0x61, true);
     assert.throws(() => expand(input), incomplete);
 });
+
+test('an inactive Seeed image cannot initialize another app’s settings', () => {
+    const profile = JSON.parse(readFileSync(new URL('../../profiles/seeed.json', import.meta.url)));
+    const input = new Uint8Array(0x650100).fill(0xff), view = new DataView(input.buffer);
+    input.set(merged());
+    input.set(table(), 0x8000);
+    input[0x9000] = 0xff;
+    input.set(input.subarray(0x8040, 0x8060), 0x8060);
+    input[0x8063] = 0x11;
+    view.setUint32(0x8064, 0x650000, true);
+    input.set(app(), 0x650000);
+    view.setUint32(0x10020, 0xabcd5432, true);
+    input.set(new TextEncoder().encode(profile.detect.version + '\0'), 0x10030);
+    input.set(new TextEncoder().encode(profile.detect.project + '\0'), 0x10050);
+    view.setUint32(0xf000, 2, true);
+    view.setUint32(0xf018, 2, true);
+    view.setUint32(0xf01c, 0x55f63774, true);
+    const flash = FlashImage.expandMerged(input, 'sticky');
+    assert.ok(!FlashImage.blankSettingsPage(flash, 'sticky', input.length, profile));
+});

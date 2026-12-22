@@ -245,6 +245,37 @@ class Cli(unittest.TestCase):
                 self.assertEqual(actual[0x9000:0x86000] != data[0x9000:0x86000], case == 'seed')
                 self.assertEqual('NVS: Seeed' in result.stdout, case == 'seed')
 
+    def test_inactive_seeed_image_leaves_nvs_erased(self):
+        from importlib import import_module
+        import struct
+        import zlib
+        mkflash = import_module('eink-qemu.mkflash')
+        image = bytearray(b'\xff' * 0x30100)
+        image[:64] = app_image(9)
+        image[0x8000:0x8c00] = mkflash.partition_table(text=(
+            'nvs,data,nvs,0x9000,0x5000\notadata,data,ota,0xe000,0x2000\n'
+            'app0,app,ota_0,0x10000,0x20000\napp1,app,ota_1,0x30000,0x20000\n'))
+        desc = bytearray(80)
+        struct.pack_into('<I', desc, 0, 0xabcd5432)
+        desc[16:21] = b'1.2.0'
+        desc[48:67] = b'reterminal_template'
+        header = bytearray(app_image(9)[:32])
+        struct.pack_into('<I', header, 28, len(desc))
+        checksum = 0xef
+        for byte in desc:
+            checksum ^= byte
+        image[0x10000:0x10080] = header + desc + bytes(15) + bytes([checksum])
+        image[0x30000:0x30040] = app_image(9)
+        struct.pack_into('<I', image, 0xf000, 2)
+        struct.pack_into('<II', image, 0xf018, 2, zlib.crc32(image[0xf000:0xf004], 0xffffffff))
+        source, out = self.tmp / 'sticky.bin', self.tmp / 'flash.bin'
+        source.write_bytes(image)
+        result = cli('flash', str(source), str(out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for tool, data in [('cli', out.read_bytes()), ('python', mkflash.make_flash(source))]:
+            with self.subTest(tool=tool):
+                self.assertEqual(data[0x9000:0xe000], image[0x9000:0xe000])
+
     def test_vendor_images(self):
         from importlib import import_module
         mkflash = import_module('eink-qemu.mkflash')
