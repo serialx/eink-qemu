@@ -85,12 +85,51 @@ class A4Panel(unittest.TestCase):
         self.assertTrue(idle())
         self.command(0x04)
         self.assertFalse(idle())
-        self.step(40_000_000)
+        self.wait_busy(40_000_000)
         self.assertTrue(idle())
+        self.command(0, b'\x3f\x4a')
+        self.wave(49, b'', b'', b'', group(-36), b'')
         self.command(0x12)
         self.assertFalse(idle())
-        self.reset()
+        self.wait_busy(510_400_000)
         self.assertTrue(idle())
+        self.command(0x02)
+        self.assertFalse(idle())
+        self.wait_busy(50_000_000)
+        self.assertTrue(idle())
+
+    def test_vcom_measured_on_mosi(self):
+        self.q = Qtest(self, XTENSA, 'eego_a4')
+
+        def read_vcom():
+            self.command(0x81)
+            self.q.pin('dc', 1)
+            value = 0
+            for _ in range(8):
+                self.q.pin('sclk', 1)
+                pins = int(self.q.command('readl 0x60004040')[0], 0)
+                value = value * 2 + ((pins >> 13) & 1)  # GPIO45
+                self.q.pin('sclk', 0)
+            return value
+
+        for _ in range(3):
+            self.reset()
+            self.command(0x04)
+            self.wait_busy(40_000_000)
+            self.command(0x80, b'\x10')
+            self.assertFalse(self.q.prop('busy'))
+            self.command(0x80, b'\x11')
+            self.wait_busy(9_400_000_000)
+            self.assertEqual(read_vcom(), 0x3a)
+        self.command(0x80, b'\x01')
+        self.wait_busy(4_700_000_000)
+        self.command(0x80, b'\x11')
+        self.step(1_000_000_000)
+        self.reset()
+        self.step(10_000_000_000)
+        self.assertFalse(self.q.prop('busy'))
+        self.assertEqual(read_vcom(), 0)
+        self.assertEqual(self.q.counters(), (0, 0))
 
     def test_portrait_window_and_padding(self):
         self.start(',busy-ms=2')
