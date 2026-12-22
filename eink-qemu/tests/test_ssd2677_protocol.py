@@ -11,16 +11,18 @@ else:
 
 
 PROBE = '/machine/peripheral/probe'
-SPI = 0x60024000
 BLACK, DARK, LIGHT, WHITE = 0x10, 0x60, 0xa8, 0xf0
 
 
 class Panel(Qtest):
-    """Use Picco's SPI2 as a fixture. Keep its onboard display deselected."""
+    """Use Picco's SPI bus as a fixture. Keep its onboard display deselected."""
     def __init__(self, case, model='ssd2677', irq='busy', props=''):
         self.line = 0
         super().__init__(case, XTENSA, 'picco',
                          ['-device', f'{model},id=probe,cs=7,bus=spi{props}'])
+        # Both SPI masters export a bus called spi. Drive the probe's parent.
+        self.base = {'/machine/soc/spi2/spi': 0x60024000,
+                     '/machine/soc/spi3/spi': 0x60025000}[self.prop('parent_bus')]
         self.command(f'set_irq_in {PANEL} ssi-gpio-cs 0 1')
         self.command(f'irq_intercept_out {PROBE} {irq}')
         self.pin('ssi-gpio-cs', 0)
@@ -68,16 +70,16 @@ class Panel(Qtest):
 
     def spi(self, data, dc=1, read=False):
         self.pin('dc', dc)
-        self.write(SPI + 0x10, 1 << (28 if read else 27))
+        self.write(self.base + 0x10, 1 << (28 if read else 27))
         for i in range(0, len(data), 64):
             part = data[i:i+64]
             for j in range(0, len(part), 4):
-                self.write(SPI + 0x98 + j, int.from_bytes(part[j:j+4], 'little'))
-            self.write(SPI + 0x1c, 8 * len(part) - 1)
-            self.write(SPI, 1 << 24)
+                self.write(self.base + 0x98 + j, int.from_bytes(part[j:j+4], 'little'))
+            self.write(self.base + 0x1c, 8 * len(part) - 1)
+            self.write(self.base, 1 << 24)
             self.advance(100000)
         if read:
-            return int(self.command(f'readl {SPI + 0x98:#x}')[0], 0) & 255
+            return int(self.command(f'readl {self.base + 0x98:#x}')[0], 0) & 255
 
     def latch(self, bank):
         self.send(0xe0, 0x12)
