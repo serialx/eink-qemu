@@ -354,7 +354,7 @@ pub fn prepare(args: &RunArgs, firmware: &Path, dir: PathBuf) -> Result<Prepared
     if !firmware.exists() {
         return Err(format!("{} does not exist", firmware.display()));
     }
-    let flash = flash::make_flash_with(firmware, args.machine.as_deref(), args.partitions.as_deref())
+    let flash = flash::make_flash_seeded(firmware, args.machine.as_deref(), args.partitions.as_deref(), !args.no_seed)
         .map_err(|e| format!("{}: {e}", firmware.display()))?;
     let panel = match (flash.machine.as_str(), args.panel.as_deref()) {
         ("sticky", None) => "ssd1677",
