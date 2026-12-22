@@ -153,6 +153,26 @@ class A4Panel(unittest.TestCase):
         self.assertTrue(dark < pixel(0, 4) < light)
         self.assertEqual(pixel(0, 4), pixel(0, 7))
 
+    def test_gray_transition_with_second_lightening_pass(self):
+        self.start(',busy-ms=1')
+        self.command(0x50, b'\x00')
+        self.command(0x10, b'\x9f')
+        self.command(0x13, b'\x7f')
+        # Reset both middle tones to black, then lighten both part-way.
+        self.wave(49, b'', b'', group(-13), group(-13, 5), group(12))
+        self.refresh(1_000_000)
+        first = self.screen()
+        self.assertEqual(first(0, 1), first(0, 2))
+        # A second short pulse separates light from dark without clipping.
+        self.command(0x10, b'\x00')
+        self.command(0x13, b'\x20')
+        self.wave(49, b'', b'', b'', group(2), b'')
+        self.refresh(1_000_000)
+        pixel = self.screen()
+        black, dark, light, white = (pixel(0, y) for y in range(4))
+        self.assertTrue(black < dark < light < white)
+        self.assertEqual(first(0, 1), dark)
+
     def test_new_only_and_inverse_old_with_turbo(self):
         self.start(',busy-ms=1,pon-ms=1,pof-ms=1,frame-us=1,ghosting=on')
         self.wave(49, b'', b'', group(16), group(-16), b'')

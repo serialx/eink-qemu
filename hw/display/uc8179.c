@@ -318,27 +318,6 @@ static int uc8279_lut_level(Uc8179State *s, int row, unsigned frame)
     return 0;
 }
 
-/* Gray3 uses a hold, a short black dose, a stronger black and a clear. */
-static bool uc8279c_gray3(Uc8179State *s)
-{
-    float gray = 0, black = 0, white = 0;
-
-    if (s->cdi & 3) {
-        return false;
-    }
-    for (int f = 0; f < s->anim_n; f++) {
-        const float *e = s->frames[f];
-
-        if (e[0] || e[1] > 0) {
-            return false;
-        }
-        gray -= e[1];
-        black -= e[2];
-        white += e[3];
-    }
-    return gray > 0 && black > gray && white > 0;
-}
-
 static unsigned uc8279_lut_frames(Uc8179State *s)
 {
     static const int level[] = { 0, 1, -1, 0 };
@@ -504,7 +483,7 @@ static void uc8179_run_frame(Uc8179State *s, int f)
     const float *e = s->frames[f];
     bool edges = bloom && (e[0] != e[1] || e[0] != e[2] || e[0] != e[3]);
 
-    /* Five black frames from white give the middle tone in Gray3. */
+    /* Gray3 uses five frames for mid-gray, then two more for light. */
     if (s->gray3) {
         step *= 0.6f;
     }
@@ -519,8 +498,8 @@ static void uc8179_run_frame(Uc8179State *s, int f)
             bool driven = fabsf(d) >= 0.5f;
 
             if (!s->ghosting) {
-                /* Gray3 uses the same middle dose after black or white. */
-                if (s->gray3 && f == 0 && c[x] == 1) {
+                /* Start the black dose at white, retain ink on top-ups. */
+                if (s->gray3 && f == 0 && c[x] == 1 && d < 0) {
                     k->p = 1;
                 }
                 k->p = ink_move(k->p, d * step, 0);
@@ -674,7 +653,8 @@ static uint64_t uc8179_refresh(Uc8179State *s)
     s->gray3 = false;
     if ((s->psr & PSR_REG) && (s->uc8279_68 || s->a4)) {
         frames = uc8279_lut_frames(s);
-        s->gray3 = s->a4 && uc8279c_gray3(s);
+        /* DDX=00 also covers the separate light-gray top-up pass. */
+        s->gray3 = s->a4 && !(s->cdi & 3);
     } else {
         frames = s->anim_n = s->psr & PSR_REG ?
                  uc8179_lut_frames(s) : uc8179_otp_frames(s);
