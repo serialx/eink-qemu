@@ -35,6 +35,18 @@ OBJECT_DECLARE_SIMPLE_TYPE(GSLX680State, GSLX680)
 #define GSL_WIDTH    552
 #define GSL_HEIGHT   768
 
+typedef enum GSLTouchMap {
+    GSL_FITTED,
+    GSL_FIVE_POINT,
+    GSL_LINEAR,
+} GSLTouchMap;
+
+static const char *const gsl_maps[] = {
+    [GSL_FITTED] = "fitted",
+    [GSL_FIVE_POINT] = "five-point",
+    [GSL_LINEAR] = "linear",
+};
+
 typedef struct GSLButton {
     bool down;
     QEMUTimer *hold;
@@ -55,7 +67,7 @@ struct GSLX680State {
     QEMUTimer *scan_timer;
     QEMUTimer *pulse_timer;
 
-    bool full_range;
+    GSLTouchMap map;
     bool touch;
     bool home;
     unsigned x, y;
@@ -70,7 +82,7 @@ struct GSLX680State {
     uint32_t host_touch_ms;
 };
 
-/* Invert the A4 factory calibration fan around screen point (276,306). */
+/* Convert portrait pixels to coordinates on the A4 digitizer. */
 static void gsl_raw(GSLX680State *s, int *rx, int *ry)
 {
     static const int corner[][2] = {
@@ -81,9 +93,21 @@ static void gsl_raw(GSLX680State *s, int *rx, int *ry)
     int scale = 2 * 138 * 196;
     int i, j, a, b;
 
-    if (s->full_range) {
-        *rx = 920 - MAX(1, DIV_ROUND_UP(s->y * 920, 767));
-        *ry = DIV_ROUND_UP(s->x * 680, 551);
+    if (s->map != GSL_FIVE_POINT) {
+        int x = s->x;
+        int y = s->y;
+
+        if (s->map == GSL_FITTED) {
+            /* Native crop [12,779] x [28,553], rotated into portrait. */
+            x = MAX(0, (x * 525 + 275) / 551 - 2);
+            y = MIN(y + 12, 767);
+        }
+        *rx = 920 - MAX(1, DIV_ROUND_UP(y * 920, 767));
+        *ry = DIV_ROUND_UP(x * 680, 551);
+        /* A zero record is padding. Raw Y = 1 still maps to pixel zero. */
+        if (s->map == GSL_FITTED && !*rx && !*ry) {
+            *ry = 1;
+        }
         return;
     }
 
@@ -141,7 +165,7 @@ static void gsl_report(void *opaque)
 
             gsl_raw(s, &rx, &ry);
             stw_le_p(frame + 4, ry);
-            stw_le_p(frame + 6, rx | 0x1000);
+            stw_le_p(frame + 6, rx);
         }
         timer_mod(s->scan_timer, now + GSL_SCAN_MS);
     } else {
@@ -434,8 +458,23 @@ static void gsl_init(Object *obj)
 
 static const Property gsl_properties[] = {
     DEFINE_PROP_UINT32("host-touch-ms", GSLX680State, host_touch_ms, 100),
-    DEFINE_PROP_BOOL("full-range", GSLX680State, full_range, false),
 };
+
+static char *gsl_get_map(Object *obj, Error **errp)
+{
+    return g_strdup(gsl_maps[GSLX680(obj)->map]);
+}
+
+static void gsl_set_map(Object *obj, const char *value, Error **errp)
+{
+    for (size_t i = 0; i < ARRAY_SIZE(gsl_maps); i++) {
+        if (!strcmp(gsl_maps[i], value)) {
+            GSLX680(obj)->map = i;
+            return;
+        }
+    }
+    error_setg(errp, "touch-map must be fitted, five-point or linear");
+}
 
 static void gsl_class_init(ObjectClass *klass, const void *data)
 {
@@ -450,6 +489,7 @@ static void gsl_class_init(ObjectClass *klass, const void *data)
     sc->send = gsl_send;
     rc->phases.hold = gsl_reset_hold;
     device_class_set_props(dc, gsl_properties);
+    object_class_property_add_str(klass, "touch-map", gsl_get_map, gsl_set_map);
     object_class_property_add_str(klass, "touch", NULL, gsl_set_touch);
     object_class_property_add_str(klass, "tap", NULL, gsl_set_tap);
     object_class_property_add_bool(klass, "home", gsl_get_home, gsl_set_home);

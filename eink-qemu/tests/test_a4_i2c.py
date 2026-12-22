@@ -56,7 +56,7 @@ class I2CDevice(boot.StockBootHarness):
 
 
 class GSLX680(I2CDevice):
-    device = 'gslx680'
+    device = 'gslx680,touch-map=five-point'
     address = 0x40
 
     def start(self):
@@ -113,9 +113,9 @@ class GSLX680(I2CDevice):
         count, ry, rx = struct.unpack('<IHH', self.get(0x80, 8))
         self.assertEqual(count, 1)
         self.assertLess(ry, 681)
-        self.assertEqual(rx >> 12, 1)
-        self.assertLess(rx & 4095, 920)
-        return rx & 4095, ry
+        self.assertEqual(rx >> 12, 0)
+        self.assertLess(rx, 920)
+        return rx, ry
 
     def test_factory_calibration(self):
         self.start()
@@ -204,8 +204,27 @@ class GSLX680(I2CDevice):
         self.advance(20)
 
 
-class GSLFullRange(I2CDevice):
-    device = 'gslx680,full-range=on'
+class GSLFitted(I2CDevice):
+    device = 'gslx680'
+    address = 0x40
+
+    def test_hardware_fit(self):
+        GSLX680.start(self)
+        self.assertEqual(self.get_prop('touch-map'), 'fitted')
+        for x, y in [(23, 29), (528, 26), (25, 739), (526, 737), (276, 384),
+                     (0, 767), (551, 767), (0, 0), (551, 0)]:
+            self.set_prop('touch', f'{x},{y}')
+            rx, ry = GSLX680.point(self)
+            self.assertNotEqual((rx, ry), (0, 0))
+            # The measured digitizer crop misses two left and twelve bottom pixels.
+            px = 551 - max(0, 551 - ry * 551 // 680 - 28) * 551 / 525
+            py = max(0, (920 - rx) * 767 // 920 - 12)
+            self.assertAlmostEqual(px, max(2, x), delta=1)
+            self.assertEqual(py, min(755, y))
+
+
+class GSLLinear(I2CDevice):
+    device = 'gslx680,touch-map=linear'
     address = 0x40
 
     def test_linear_calibration(self):
