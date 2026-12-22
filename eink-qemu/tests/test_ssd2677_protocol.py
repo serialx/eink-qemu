@@ -15,14 +15,14 @@ BLACK, DARK, LIGHT, WHITE = 0x10, 0x60, 0xa8, 0xf0
 
 
 class Panel(Qtest):
-    """Use Picco's SPI bus as a fixture. Keep its onboard display deselected."""
+    """Use a spare CS on Picco. Keep its onboard display deselected."""
     def __init__(self, case, model='ssd2677', irq='busy', props=''):
         self.line = 0
         super().__init__(case, XTENSA, 'picco',
                          ['-device', f'{model},id=probe,cs=7,bus=spi{props}'])
-        # Both SPI masters export a bus called spi. Drive the probe's parent.
-        self.base = {'/machine/soc/spi2/spi': 0x60024000,
-                     '/machine/soc/spi3/spi': 0x60025000}[self.prop('parent_bus')]
+        # Both controllers can export a bus called "spi".
+        self.spi_base = {'/machine/soc/spi2/spi': 0x60024000,
+                         '/machine/soc/spi3/spi': 0x60025000}[self.prop('parent_bus')]
         self.command(f'set_irq_in {PANEL} ssi-gpio-cs 0 1')
         self.command(f'irq_intercept_out {PROBE} {irq}')
         self.pin('ssi-gpio-cs', 0)
@@ -70,16 +70,16 @@ class Panel(Qtest):
 
     def spi(self, data, dc=1, read=False):
         self.pin('dc', dc)
-        self.write(self.base + 0x10, 1 << (28 if read else 27))
+        self.write(self.spi_base + 0x10, 1 << (28 if read else 27))
         for i in range(0, len(data), 64):
             part = data[i:i+64]
             for j in range(0, len(part), 4):
-                self.write(self.base + 0x98 + j, int.from_bytes(part[j:j+4], 'little'))
-            self.write(self.base + 0x1c, 8 * len(part) - 1)
-            self.write(self.base, 1 << 24)
+                self.write(self.spi_base + 0x98 + j, int.from_bytes(part[j:j+4], 'little'))
+            self.write(self.spi_base + 0x1c, 8 * len(part) - 1)
+            self.write(self.spi_base, 1 << 24)
             self.advance(100000)
         if read:
-            return int(self.command(f'readl {self.base + 0x98:#x}')[0], 0) & 255
+            return int(self.command(f'readl {self.spi_base + 0x98:#x}')[0], 0) & 255
 
     def latch(self, bank):
         self.send(0xe0, 0x12)
@@ -211,6 +211,61 @@ class StickyPanels(unittest.TestCase):
         q.send(0x10, 0)
         q.refresh(2000000)
         self.assertEqual(q.pixels(*points, size=(800, 480)), expected)
+
+    def test_ssd1677_overlay_preserves_base_during_power_changes(self):
+        q = Panel(self, 'ssd1677', props=',busy-ms=1')
+        points = [(0, i) for i in range(4)]
+
+        def activate(control):
+            q.send(0x22, control)
+            q.send(0x20)
+            q.advance(1000000)
+
+        def plane(cmd, value):
+            q.send(0x4e, 0, 0)
+            q.send(0x4f, 0, 0)
+            q.send(cmd, value)
+
+        q.send(0x11, 3)
+        plane(0x24, 0x1f)
+        activate(0xf7)
+        base = [BLACK, BLACK, BLACK, WHITE]
+        self.assertEqual(q.pixels(*points), base)
+        # RED:BW masks 00, 11, 10, 00. Lighten 11 by one step, 10 by two.
+        plane(0x24, 0x40)
+        plane(0x26, 0x60)
+        lut = bytearray(105)
+        lut[20], lut[30] = 0xa0, 0x80
+        q.send(0x32)
+        q.spi(lut)
+        activate(0xc0)
+        self.assertEqual(q.pixels(*points), base)
+        activate(0x0c)
+        expected = [BLACK, DARK, LIGHT, WHITE]
+        self.assertEqual(q.pixels(*points), expected)
+        activate(0x03)
+        self.assertEqual(q.pixels(*points), expected)
+
+    def test_ssd2677_overlay_after_base_and_reset(self):
+        q = Panel(self, props=',frame-us=1000')
+        q.latch(0xee)
+        q.send(0x10, 0x03)
+        q.power_on()
+        q.refresh(90000000)
+        q.reset()
+        q.send(0x10, 0x18)  # packed masks 00, 01, 10, 00
+        # One short and one long drive on the middle rows. The two
+        # outside rows hold, leaving the base black and white intact.
+        lut = bytearray([255] * 535)
+        for row, drive in [(2, 0xfd), (3, 0xf5)]:
+            offset = 7 + 88 * row
+            lut[offset:offset+5] = bytes([0xef, drive, 0xff, 0xdf, 0xdf])
+        q.send(0x20)
+        q.spi(lut)
+        q.power_on()
+        q.refresh(4000000)
+        self.assertEqual(q.pixels(*[(0, i) for i in range(4)]),
+                         [BLACK, DARK, LIGHT, WHITE])
 
     def test_uploaded_waveforms(self):
         q = Panel(self, props=',frame-us=1000')
