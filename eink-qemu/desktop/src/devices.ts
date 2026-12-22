@@ -11,14 +11,20 @@ export const devicesOf = (chip: FirmwareInfo['chip']): Machine[] =>
 const markers = [crosspoint, stock].flatMap(profile => Object.entries(profile.detect.board_markers));
 
 function markedBoard(app: Uint8Array): Machine | null {
+  if (app[0] !== 0xe9) return null;
+  let segments;
+  try { segments = FlashImage.appSegments(app); } catch { return null; }
   // Single-byte decoding preserves ASCII and NUL, even in arbitrary binary data.
-  const text = new TextDecoder('latin1').decode(app);
+  const decoder = new TextDecoder('latin1');
   let found: Machine | null = null;
-  for (const [board, marker] of markers) {
-    const at = text.indexOf(marker);
-    if (at < 0) continue;
-    if (found || text.indexOf(marker, at + marker.length) >= 0) return null;
-    found = board as Machine;
+  for (const { offset, length } of segments) {
+    const text = decoder.decode(app.subarray(offset, offset + length));
+    for (const [board, marker] of markers) {
+      const at = text.indexOf(marker);
+      if (at < 0) continue;
+      if (found || text.indexOf(marker, at + marker.length) >= 0) return null;
+      found = board as Machine;
+    }
   }
   return found;
 }

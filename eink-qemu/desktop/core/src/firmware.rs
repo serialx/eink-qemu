@@ -247,10 +247,17 @@ mod tests {
         }
         let cases: Cases = serde_json::from_str(include_str!("../../../tests/device-cases.json")).unwrap();
         for [marker, expected] in cases.markers {
-            let app = marker.as_bytes();
+            let mut image = vec![0; 32];
+            image[..2].copy_from_slice(&[0xe9, 1]);
+            image[28..32].copy_from_slice(&(marker.len() as u32).to_le_bytes());
+            image.extend_from_slice(marker.as_bytes());
+            image.extend_from_slice(b"CROSSPOINT-BOARD-V1:x4c;");
+            let app = &image;
             assert_eq!(Chip::S3.image_device(Path::new("app.bin"), None, app), expected);
             assert_eq!(Chip::S3.image_device(Path::new("picco.bin"), None, app), "picco");
             assert_eq!(Chip::C3.image_device(Path::new("app.bin"), None, app), "x3");
+            image[1] = 2; // The second segment is truncated.
+            assert_eq!(Chip::S3.image_device(Path::new("app.bin"), None, &image), "x4pro");
         }
         for (index, chip) in [Chip::C3, Chip::S3].into_iter().enumerate() {
             for row in &cases.names {

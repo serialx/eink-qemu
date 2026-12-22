@@ -8,10 +8,16 @@ import { deviceOf, devicesOf, selectedDevice, screenSize, panelFor } from '../de
 test('shared Rust/TypeScript matrix: filename, folder and remembered-choice cases', () => {
   const cases = JSON.parse(readFileSync(new URL('./device-cases.json', import.meta.url)));
   for (const [marker, expected] of cases.markers) {
-    const bytes = new TextEncoder().encode(marker);
+    const payload = new TextEncoder().encode(marker + 'CROSSPOINT-BOARD-V1:x4c;');
+    const bytes = new Uint8Array(32 + payload.length);
+    bytes.set([0xe9, 1]);
+    new DataView(bytes.buffer).setUint32(28, marker.length, true);
+    bytes.set(payload, 32);
     assert.equal(deviceOf('ESP32-S3', 'app.bin', null, bytes.length, bytes), expected);
     assert.equal(deviceOf('ESP32-S3', 'picco.bin', null, bytes.length, bytes), 'picco');
     assert.equal(deviceOf('ESP32-C3', 'app.bin', null, bytes.length, bytes), 'x3');
+    bytes[1] = 2;
+    assert.equal(deviceOf('ESP32-S3', 'app.bin', null, bytes.length, bytes), 'x4pro');
   }
   for (const [index, chip] of ['ESP32-C3', 'ESP32-S3'].entries()) {
     for (const [name, ...defaults] of cases.names) {

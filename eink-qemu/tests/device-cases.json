@@ -2,6 +2,7 @@
   "prefixes": ["", "/build/x4/", "/build/x4c/", "/build/x3/", "/build/picco/", "/build/eego_a4/", "/build/sticky/"],
   "remembered": [null, "auto", "x3", "x4", "x4pro", "x4c", "picco", "eego_a4", "sticky"],
   "markers": [
+    ["unmarked", "x4pro"],
     ["CROSSPOINT-BOARD-V1:x4c;", "x4c"],
     ["CROSSPOINT-BOARD-V1:x4pro;", "x4pro"],
     ["CROSSPOINT-BOARD-V1:sticky;", "sticky"],

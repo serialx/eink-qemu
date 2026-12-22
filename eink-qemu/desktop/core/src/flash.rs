@@ -766,12 +766,12 @@ fn compose_source(source: &Path, machine: Option<&str>, partitions: Option<&Path
 /// segment inside the file, the checksum, and the appended SHA-256 when the
 /// header says there is one (the desktop page's validateApp).
 pub fn validate_app(bytes: &[u8]) -> Result<(), String> {
-    check_app(bytes, true)
+    check_app(bytes, true).map(|_| ())
 }
 
 // Merged images and build directories need segment bounds before padding.
 // Standalone releases additionally get the checksum and digest checks.
-fn check_app(bytes: &[u8], verify_integrity: bool) -> Result<(), String> {
+pub(crate) fn check_app(bytes: &[u8], verify_integrity: bool) -> Result<Vec<&[u8]>, String> {
     let invalid = |reason: &str| Err(format!("not a complete ESP application image: {reason}"));
     let incomplete = || invalid("truncated image. The firmware file is incomplete. Download it again.");
     if bytes.len() < 24 {
@@ -781,6 +781,7 @@ fn check_app(bytes: &[u8], verify_integrity: bool) -> Result<(), String> {
         return invalid("bad header or segment count");
     }
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let mut segments = Vec::new();
     let (mut offset, mut checksum) = (24usize, 0xEFu8);
     for _ in 0..bytes[1] {
         if offset + 8 > bytes.len() {
@@ -797,10 +798,11 @@ fn check_app(bytes: &[u8], verify_integrity: bool) -> Result<(), String> {
             }
             checksum = bytes[offset..offset + length].iter().fold(checksum, |c, b| c ^ b);
         }
+        segments.push(&bytes[offset..offset + length]);
         offset += length;
     }
     if !verify_integrity {
-        return Ok(());
+        return Ok(segments);
     }
     let checksum_at = offset / 16 * 16 + 15;
     if checksum_at >= bytes.len() {
@@ -810,7 +812,7 @@ fn check_app(bytes: &[u8], verify_integrity: bool) -> Result<(), String> {
         return invalid("checksum mismatch");
     }
     match bytes[23] {
-        0 => Ok(()),
+        0 => Ok(segments),
         1 => {
             let end = checksum_at + 1;
             if end + 32 > bytes.len() {
@@ -819,7 +821,7 @@ fn check_app(bytes: &[u8], verify_integrity: bool) -> Result<(), String> {
             if sha2::Sha256::digest(&bytes[..end])[..] != bytes[end..end + 32] {
                 return invalid("SHA-256 mismatch");
             }
-            Ok(())
+            Ok(segments)
         }
         _ => invalid("invalid appended-hash flag"),
     }

@@ -86,9 +86,14 @@ def device(path, chip, length=0, image=None):
     if chip == 9 and not hint and image is not None:
         app = boot_app(image)
         stock = json.loads((HERE / "profiles/xteink-stock.json").read_text())
+        try:
+            segments = check_segments(app) if app[:1] == b"\xe9" else []
+        except ValueError:
+            segments = []
         matches = [board for profile in (CROSSPOINT, stock)
                    for board, marker in profile["detect"]["board_markers"].items()
-                   for _ in range(min(2, app.count(marker.encode())))]
+                   for start, end in segments
+                   for _ in range(min(2, app.count(marker.encode(), start, end)))]
         if len(matches) == 1:
             return matches[0]
         if app[80:112].split(b"\0")[0] == SEEED["detect"]["project"].encode():
@@ -308,15 +313,19 @@ def is_crosspoint(app):
 def check_segments(app):
     """Check the unpadded input so erased flash cannot hide a short download."""
     incomplete = "The firmware file is incomplete. Download it again."
+    segments = []
     pos = 24
     if len(app) < pos:
         raise ValueError(incomplete)
     for _ in range(app[1]):
         if pos + 8 > len(app):
             raise ValueError(incomplete)
+        start = pos + 8
         pos += 8 + struct.unpack_from("<I", app, pos + 4)[0]
         if pos > len(app):
             raise ValueError(incomplete)
+        segments.append((start, pos))
+    return segments
 
 
 def set_x4c_panel(image, panel):

@@ -208,7 +208,8 @@ pub fn s3_board(app: &[u8]) -> Option<&'static str> {
         let pattern = markers.keys().map(|s| regex::escape(s)).collect::<Vec<_>>().join("|");
         (regex::bytes::Regex::new(&pattern).unwrap(), markers)
     });
-    let mut found = MARKERS.0.find_iter(app);
+    let segments = crate::flash::check_app(app, false).ok()?;
+    let mut found = segments.into_iter().flat_map(|data| MARKERS.0.find_iter(data));
     let marker = std::str::from_utf8(found.next()?.as_bytes()).ok()?;
     if found.next().is_some() {
         return None;
