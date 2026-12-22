@@ -1149,6 +1149,14 @@ In the desktop app and browser, Esc, H and Home do the same. CrossPoint
 2.1.0 defaults to Home on tap and the reader menu on a 700 ms hold.
 Power + Down takes a screenshot.
 
+EEGOREAD China 1.3.6 ignores short Power presses for about two seconds
+after it starts checking the keys, even if the first page is already
+visible. Once the lock screen appears, the firmware stops checking Power
+for about 1.5 seconds until the reader falls asleep. In scripts, wait
+3 guest seconds after the first page appears before locking and 2 after
+the lock screen appears before waking, holding Power for 150–200 ms
+each time.
+
 Only Power wakes the reader from automatic sleep. By default, EEGOREAD
 global sleeps after 5 minutes without input. EEGOREAD China and CrossPoint
 sleep after 10 minutes.
@@ -1258,6 +1266,11 @@ In the SDL window use P, Up and Down. The bottom Reset pinhole resets the chip.
   SSD1677.
 - The order of Up and Down follows Seeed’s guide and firmware. We have
   not checked it on a physical unit.
+- After a swipe back to the launcher, Seeed 1.2.0 ignored the next tap
+  in 33 of 420 app launches across Turbo and Accurate modes. If a display
+  refresh starts within about 30 ms of lifting your finger, the firmware
+  can miss the release and treat the next tap as the end of the swipe.
+  Tap again, and have scripts retry the tap if the screen stays the same.
 - Touch reports one contact. Simulated sensors omit thermal drift,
   battery ageing and continuous motion.
 - Flash programming finishes instantly, so firmware never sees a write
