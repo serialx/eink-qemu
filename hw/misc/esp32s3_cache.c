@@ -115,6 +115,25 @@ uint64_t esp32s3_cache_access_ns(void *opaque, uint32_t addr,
     return ns;
 }
 
+static void esp32s3_cache_fill_flash(ESP32S3CacheState *s, uint32_t page)
+{
+    ESP32S3XtsAesClass *xts;
+    uint32_t addr = page * ESP32S3_PAGE_SIZE;
+    uint8_t *data;
+
+    if (!s->flash_blk || addr >= memory_region_size(&s->flash_mr)) {
+        return;
+    }
+    data = memory_region_get_ram_ptr(&s->flash_mr) + addr;
+    if (blk_pread(s->flash_blk, addr, ESP32S3_PAGE_SIZE, data, 0) < 0) {
+        return;
+    }
+    xts = ESP32S3_XTS_AES_GET_CLASS(s->xts_aes);
+    if (xts->is_flash_enc_enabled(s->xts_aes)) {
+        xts->decrypt(s->xts_aes, addr, data, ESP32S3_PAGE_SIZE);
+    }
+}
+
 static void esp32s3_cache_sync(ESP32S3CacheState *s, uint32_t value)
 {
     uint32_t addr = s->regs[ESP32S3_CACHE_REG_IDX(A_EXTMEM_DCACHE_SYNC_ADDR)];
@@ -124,6 +143,15 @@ static void esp32s3_cache_sync(ESP32S3CacheState *s, uint32_t value)
     /* ROM Cache_{Invalidate_DCache,Clean,WriteBack}_All use (0, 0).
      * Visit physical tags directly, including pages no longer mapped. */
     if (addr == 0 && size == 0) {
+        if (value & 1) {
+            for (unsigned i = 0; i < ARRAY_SIZE(s->mmu); i++) {
+                ESP32S3MMUEntry e = s->mmu[i];
+
+                if (!e.invalid && e.type == ESP32S3_MMU_TYPE_FLASH) {
+                    esp32s3_cache_fill_flash(s, e.page_number);
+                }
+            }
+        }
         for (unsigned set = 0; set < ARRAY_SIZE(s->timing_lines); set++) {
             for (unsigned way = 0; way < 4; way++) {
                 ESP32S3CacheLine *line = &s->timing_lines[set][way];
@@ -144,7 +172,13 @@ static void esp32s3_cache_sync(ESP32S3CacheState *s, uint32_t value)
     for (uint64_t a = MAX(begin, ESP32S3_DCACHE_BASE); a < end; a += line_size) {
         uint32_t off = a - ESP32S3_DCACHE_BASE;
         ESP32S3MMUEntry e = s->mmu[off / ESP32S3_PAGE_SIZE];
-        if (e.invalid || e.type != ESP32S3_MMU_TYPE_PSRAM) {
+        if (e.invalid || e.type == ESP32S3_MMU_TYPE_FLASH) {
+            if (!e.invalid && (value & 1)) {
+                esp32s3_cache_fill_flash(s, e.page_number);
+            }
+            /* A flash refill covers the whole mapped page. */
+            a = QEMU_ALIGN_DOWN(a, ESP32S3_PAGE_SIZE) +
+                ESP32S3_PAGE_SIZE - line_size;
             continue;
         }
         uint32_t tag = (e.page_number * ESP32S3_PAGE_SIZE +
@@ -183,7 +217,6 @@ static void esp32s3_mmu_invalidate_page(ESP32S3CacheState *s, hwaddr virt_addr,
 
 static inline void esp32s3_write_mmu_value(ESP32S3CacheState *s, hwaddr reg_addr, uint32_t value)
 {
-    ESP32S3XtsAesClass *xts_aes_class = ESP32S3_XTS_AES_GET_CLASS(s->xts_aes);
     /* Make the assumption that the address is aligned on sizeof(uint32_t) */
     const uint32_t index = reg_addr / sizeof(uint32_t);
     /* Reserved bits shall always be 0 */
@@ -196,23 +229,14 @@ static inline void esp32s3_write_mmu_value(ESP32S3CacheState *s, hwaddr reg_addr
 #endif
     if (former.val != e.val) {
         /* The entry contains the index of the 64KB block from the flash memory */
-        const uint32_t physical_address = e.page_number * ESP32S3_PAGE_SIZE;
         const uint32_t former_physaddr = former.page_number * ESP32S3_PAGE_SIZE;
         const uint32_t virtaddr = index * ESP32S3_PAGE_SIZE;
         /* Other virtual pages can still use the same flash backing. */
         esp32s3_mmu_invalidate_page(s, virtaddr, former_physaddr,
                                     former.type == ESP32S3_MMU_TYPE_PSRAM);
 
-        if (!e.invalid) {
-            if (e.type == ESP32S3_MMU_TYPE_FLASH && s->flash_blk &&
-                physical_address < memory_region_size(&s->flash_mr)) {
-                uint8_t* cache_data = ((uint8_t*) memory_region_get_ram_ptr(&s->flash_mr)) + physical_address;
-                blk_pread(s->flash_blk, physical_address, ESP32S3_PAGE_SIZE, cache_data, 0);
-
-                if (xts_aes_class->is_flash_enc_enabled(s->xts_aes)) {
-                    xts_aes_class->decrypt(s->xts_aes, physical_address, cache_data, ESP32S3_PAGE_SIZE);
-                }
-            }
+        if (!e.invalid && e.type == ESP32S3_MMU_TYPE_FLASH) {
+            esp32s3_cache_fill_flash(s, e.page_number);
         }
         s->mmu[index].val = e.val;
     }
