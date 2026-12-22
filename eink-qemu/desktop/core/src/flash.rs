@@ -434,6 +434,29 @@ fn app_partition(entries: &[Entry], picco: bool) -> Option<Entry> {
     find(0x00).or_else(|| (0x10..0x20).find_map(find))
 }
 
+/// Follow OTA selection so inactive images cannot affect the A4 calibration.
+pub(crate) fn boot_app(image: &[u8]) -> &[u8] {
+    let Some(table) = image.get(TABLE_OFFSET..TABLE_OFFSET + TABLE_SIZE) else { return image };
+    let Ok(parts) = read_partitions_for(table, FLASH_SIZE) else { return image };
+    let mut target = app_partition(&parts, false);
+    let mut slots: Vec<_> = parts.iter().copied().filter(|p| p.0 == 0 && (0x10..0x20).contains(&p.1)).collect();
+    slots.sort_unstable();
+    if let Some(&(_, _, ota, _)) = parts.iter().find(|p| p.0 == 1 && p.1 == 0 && !slots.is_empty()) {
+        let mut newest = 0;
+        for offset in [ota as usize, ota as usize + 0x1000] {
+            let Some(data) = image.get(offset..offset + 32) else { continue };
+            let word = |i| u32::from_le_bytes(data[i..i + 4].try_into().unwrap());
+            let seq = word(0);
+            if seq > newest && seq != u32::MAX && !matches!(word(24), 3 | 4) && word(28) == crc32(u32::MAX, &data[..4]) {
+                newest = seq;
+                target = Some(slots[(seq as usize - 1) % slots.len()]);
+            }
+        }
+    }
+    let Some((_, _, offset, size)) = target else { return &[] };
+    image.get(offset as usize..image.len().min((offset + size) as usize)).unwrap_or_default()
+}
+
 /// Merge a bootloader, a partition table and an app into flash, with the
 /// NVS entries a CrossPoint X3 build expects when the app is one.
 fn compose(app: &[u8], boot: &[u8], table: &[u8], machine: Option<&str>) -> Result<(Vec<u8>, u16, Option<String>), String> {
@@ -686,6 +709,22 @@ pub(crate) fn test_app(chip: u16) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn touch_selection_follows_ota_updates() {
+        let mut image = vec![0xff; FLASH_SIZE];
+        let table = partition_table(PARTITIONS_A4).unwrap();
+        image[TABLE_OFFSET..TABLE_OFFSET + TABLE_SIZE].copy_from_slice(&table);
+        let markers = b"EEGOREADER-A4\0airpage.eegoread.cn\0";
+        image[0x10000..0x10000 + markers.len()].copy_from_slice(markers);
+        assert!(crate::profiles::eego_china(&image));
+        image[0xf000..0xf004].copy_from_slice(&2u32.to_le_bytes());
+        assert!(crate::profiles::eego_china(&image)); // Invalid sequence CRC.
+        image[0xf01c..0xf020].copy_from_slice(&crc32(u32::MAX, &2u32.to_le_bytes()).to_le_bytes());
+        assert!(!crate::profiles::eego_china(&image));
+        image[0xf018..0xf01c].copy_from_slice(&3u32.to_le_bytes()); // Rolled back.
+        assert!(crate::profiles::eego_china(&image));
+    }
 
     #[test]
     fn rejects_truncated_apps_and_mismatched_dumps() {

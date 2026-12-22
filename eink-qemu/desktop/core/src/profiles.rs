@@ -182,16 +182,36 @@ pub static XTEINK_STOCK: LazyLock<XteinkStock> = LazyLock::new(|| {
     XteinkStock { power_wait: regex(&file.ready.power_wait) }
 });
 
+fn has_strings(app: &[u8], strings: &[String]) -> bool {
+    strings.iter().all(|s| {
+        let mut needle = s.as_bytes().to_vec();
+        needle.push(0);
+        app.windows(needle.len()).any(|w| w == needle.as_slice())
+    })
+}
+
 impl CrossPoint {
-    /// Whether an app image is CrossPoint's: it holds every marker string,
-    /// NUL-terminated.
     pub fn is_image(&self, app: &[u8]) -> bool {
-        self.image_strings.iter().all(|s| {
-            let mut needle = s.as_bytes().to_vec();
-            needle.push(0);
-            app.windows(needle.len()).any(|w| w == needle.as_slice())
-        })
+        has_strings(app, &self.image_strings)
     }
+}
+
+pub(crate) fn eego_china(image: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Profile {
+        detect: China,
+    }
+    #[derive(Deserialize)]
+    struct China {
+        image_strings: Vec<String>,
+        exclude_project: String,
+    }
+    static PROFILE: LazyLock<Profile> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../profiles/eego-china.json")).expect("profiles/eego-china.json")
+    });
+    let app = crate::flash::boot_app(image);
+    let project = app.get(80..112).and_then(|s| s.split(|&b| b == 0).next());
+    project != Some(PROFILE.detect.exclude_project.as_bytes()) && has_strings(app, &PROFILE.detect.image_strings)
 }
 
 #[cfg(test)]
