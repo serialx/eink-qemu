@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Probe the S3 ROM backup engine independently of the Wi-Fi stack."""
+from importlib import import_module
+
+boot = import_module('eink-qemu.tests.test_x4pro_boot')
+BASE = 0x6001a000
+MAC = 0x60033000
+RAM = 0x3fc90000
+START = 1 << 29
+SAVE_ONE = (3 << 30) | (1 << 19)
+
+
+class StickyBackupRegisters(boot.StockBootHarness):
+    machine = 'sticky'
+    flash_size = 32 << 20
+
+    def setUp(self):
+        super().setUp()
+        self.write(BASE + 4, MAC)
+        self.write(BASE + 8, RAM)
+        self.write(MAC, 0x12345678)
+
+    def test_start_is_a_strobe(self):
+        self.write(BASE, SAVE_ONE | START)
+        self.assertEqual(self.read(RAM), 0x12345678)
+        self.write(BASE + 0x28, 1)
+        self.write(RAM, 0xabcdef01)
+        # Read-modify-write the burst limit after completion.
+        self.write(BASE, self.read(BASE) | (1 << 4))
+        self.assertEqual(self.read(RAM), 0xabcdef01)
+        self.assertEqual(self.read(BASE + 0x1c), 0)
