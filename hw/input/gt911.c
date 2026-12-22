@@ -16,8 +16,8 @@
  * gesture mode (double tap only). X4 Pro retains fixed addressing and
  * always-on scanning while powered.
  *
- * Input is in the controller's own coordinates, 480x800 portrait (X right, Y
- * down), which is how the x4pro panel console shows the screen. Sources: an
+ * Input is in 480x800 portrait pixels (X right, Y down). Set invert-y
+ * for a digitizer whose Y origin is at the bottom (Sticky). Sources: an
  * absolute pointer (left button = finger, right = Home), and write-only
  * properties for scripts:
  *   qom-set <path> touch X,Y | up     press/move, or lift
@@ -83,6 +83,7 @@ struct GT911State {
     bool changed;       /* live input differs from the latched frame */
     /* wire levels, not reset with the device */
     bool coords_at_byte0;
+    bool invert_y;
     bool int_in;
     int64_t last_tap_ms;
     bool power;
@@ -105,7 +106,8 @@ static void gt911_latch(GT911State *s)
     if (s->touch) {
         uint8_t *res = gt911_reg(s, GT911_RESOLUTION);
         uint16_t x = s->x * lduw_le_p(res) / GT911_RES_X;
-        uint16_t y = s->y * lduw_le_p(res + 2) / GT911_RES_Y;
+        uint16_t py = s->invert_y ? GT911_RES_Y - 1 - s->y : s->y;
+        uint16_t y = py * lduw_le_p(res + 2) / GT911_RES_Y;
 
         stw_le_p(pt, x);
         stw_le_p(pt + 2, y);
@@ -426,6 +428,7 @@ static void gt911_init(Object *obj)
 }
 
 static const Property gt911_properties[] = {
+    DEFINE_PROP_BOOL("invert-y", GT911State, invert_y, false),
     DEFINE_PROP_BOOL("coords-at-byte0", GT911State, coords_at_byte0, false),
 };
 
