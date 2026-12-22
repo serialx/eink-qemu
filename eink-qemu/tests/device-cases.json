@@ -1,8 +1,16 @@
 {
-  "prefixes": ["", "/build/x4/", "/build/x3/", "/build/picco/"],
-  "remembered": [null, "auto", "x3", "x4", "x4pro", "picco"],
+  "prefixes": ["", "/build/x4/", "/build/x3/", "/build/picco/", "/build/eego_a4/", "/build/sticky/"],
+  "remembered": [null, "auto", "x3", "x4", "x4pro", "picco", "eego_a4", "sticky"],
   "names": [
     ["firmware", "x3", "x4pro"],
+    ["crosspoint-2.1.0-eego_a4", "x3", "eego_a4"],
+    ["firmware-eego_a4", "x3", "eego_a4"],
+    ["EEGOREAD_A4_136", "x3", "eego_a4"],
+    ["crosspoint-2.1.0-sticky", "x3", "sticky"],
+    ["reterminal_sticky_1_2_0", "x3", "sticky"],
+    ["eego-STICKY", "x3", "sticky"],
+    ["sticky-eego-picco", "x3", "picco"],
+    ["stickynote-myEEGO", "x3", "x4pro"],
     ["x3", "x3", "x4pro"],
     ["x4", "x4", "x4pro"],
     ["x3-x4", "x3", "x4pro"],

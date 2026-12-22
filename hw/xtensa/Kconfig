@@ -49,6 +49,7 @@ config XTENSA_ESP32S3
     select TMP105
     select ESP_RGB
     select BM8563
+    select CW2015
     select CW2017
     select GSLX680
     select BQ27220
@@ -56,5 +57,6 @@ config XTENSA_ESP32S3
     select SHT4X
     select LSM6DS3
     select QMI8658
+    select LM3630A
     select SGM41562
     select TMA525C

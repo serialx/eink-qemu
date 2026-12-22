@@ -14,6 +14,8 @@
  * (TI SLUUBD4A). Profile bytes are RAM, including the
  * big-endian Learned FCC and Design Capacity. Version numbers are synthetic.
  * The X3 retains its original word-only protocol via legacy-word-access.
+ * The "charging" input selects a fixed positive current while the board
+ * charger is active. Otherwise current-ma describes the battery load.
  * Snooze is a flag only. No calibration, learning or battery simulation.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -63,6 +65,7 @@ struct BQ27220State {
 
     uint32_t voltage_mv;
     int32_t current_ma;
+    bool charging;
     uint32_t soc;
     uint32_t design_cap;
     uint8_t dm[0x400];
@@ -135,18 +138,19 @@ static void bq27220_refresh(BQ27220State *s)
     uint16_t fcc = lduw_be_p(s->dm + (DM_LEARNED_FCC - DM_BASE));
     uint16_t design = lduw_be_p(s->dm + (DM_DESIGN_CAP - DM_BASE));
     uint16_t status = s->sec << 1;
+    int16_t current = s->charging ? 420 : s->current_ma;
 
     bq27220_put16(s, R_TEMPERATURE, 2982);     /* 25 C in 0.1 K */
     bq27220_put16(s, R_VOLTAGE, s->voltage_mv);
-    bq27220_put16(s, R_CURRENT, s->current_ma);
+    bq27220_put16(s, R_CURRENT, current);
     bq27220_put16(s, R_FCC, fcc);
     bq27220_put16(s, R_REMAINING, fcc * MIN(s->soc, 100) / 100);
     bq27220_put16(s, R_SOC, s->soc);
     if (!s->legacy) {
         status |= OPSTATUS_INITCOMP;
-        bq27220_put16(s, R_AVG_CURRENT, s->current_ma);
+        bq27220_put16(s, R_AVG_CURRENT, current);
         bq27220_put16(s, R_BAT_STATUS,
-                      BIT(3) | (s->current_ma < 0 ? BIT(0) : 0));
+                      BIT(3) | (current < 0 ? BIT(0) : 0));
         bq27220_put16(s, R_SOH, design ? MIN(100, fcc * 100 / design) : 0);
     }
     if (s->cfgupdate) {
@@ -354,6 +358,18 @@ static void bq27220_reset_hold(Object *obj, ResetType type)
     bq27220_refresh(s);
 }
 
+static void bq27220_charging(void *opaque, int n, int level)
+{
+    BQ27220State *s = opaque;
+
+    s->charging = level;
+}
+
+static void bq27220_init(Object *obj)
+{
+    qdev_init_gpio_in_named(DEVICE(obj), bq27220_charging, "charging", 1);
+}
+
 static void bq27220_realize(DeviceState *dev, Error **errp)
 {
     BQ27220State *s = BQ27220(dev);
@@ -389,6 +405,7 @@ static const TypeInfo bq27220_info = {
     .name = TYPE_BQ27220,
     .parent = TYPE_I2C_SLAVE,
     .instance_size = sizeof(BQ27220State),
+    .instance_init = bq27220_init,
     .class_init = bq27220_class_init,
 };
 

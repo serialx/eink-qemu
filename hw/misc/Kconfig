@@ -1,6 +1,14 @@
+config LM3630A
+    bool
+    select I2C
+
 config SGM41562
     bool
     depends on I2C
+
+config CW2015
+    bool
+    select I2C
 
 config CW2017
     bool

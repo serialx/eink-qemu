@@ -288,3 +288,42 @@ class X3Gauge(import_module('eink-qemu.tests.test_x4_boot').C3PanelFixture):
         self.send(0, 0x30)
         self.assertEqual(self.word(0x3a), 6)
         self.assertEqual(self.word(0x3c), 700)
+
+
+class StickyGauge(SensorBus):
+    machine = 'sticky'
+    flash_size = 32 << 20
+
+    def test_charge_current(self):
+        def current():
+            data = self.transfer(0x55, [0x0c], 2)
+            return int.from_bytes(data, 'little', signed=True)
+
+        self.write(0x6000402c, 1 << 7)  # GPIO39, active-low charger enable
+        self.assertLess(current(), 0)
+        self.qmp('qom-set', path='/machine', property='external-power', value=True)
+        self.assertGreater(current(), 0)
+        self.write(0x60004014, 1 << 7)
+        self.assertLess(current(), 0)
+        self.write(0x60004018, 1 << 7)
+        self.assertGreater(current(), 0)
+        self.qmp('qom-set', path='/machine', property='external-power', value=False)
+        self.assertLess(current(), 0)
+
+
+class StickyDigitizer(SensorBus):
+    machine = 'sticky'
+    flash_size = 32 << 20
+    base = 0x60013000
+
+    def test_portrait_corners(self):
+        path = '/machine/gt911'
+        for line in ('power', 'rst'):
+            self.command(f'set_irq_in {path} {line} 0 1')
+        for x, y in [(0, 0), (479, 0), (0, 799), (479, 799), (240, 400)]:
+            self.qmp('qom-set', path=path, property='touch', value=f'{x},{y}')
+            self.assertEqual(self.transfer(0x5d, [0x81, 0x50], 4),
+                             x.to_bytes(2, 'little') + (799 - y).to_bytes(2, 'little'))
+            self.qmp('qom-set', path=path, property='touch', value='up')
+            for _ in range(2):  # acknowledge contact then release
+                self.transfer(0x5d, [0x81, 0x4e, 0])

@@ -72,8 +72,8 @@ pub struct SettingsPatch {
     pub turbo: Option<bool>,
 }
 
-pub const DEVICES: [&str; 5] = ["auto", "x3", "x4", "x4pro", "picco"];
-pub const PANELS: [&str; 2] = ["uc8279-68", "uc8179"];
+pub const DEVICES: [&str; 7] = ["auto", "x3", "x4", "x4pro", "picco", "eego_a4", "sticky"];
+pub const PANELS: [&str; 4] = ["uc8279-68", "uc8179", "ssd1677", "ssd2677"];
 
 impl Settings {
     fn decode(bytes: &[u8], problems: &mut Vec<String>) -> Result<Self, serde_json::Error> {
@@ -112,7 +112,7 @@ impl Settings {
             settings.device = "auto".into();
         }
         if !PANELS.contains(&settings.panel.as_str()) {
-            problems.push(format!("Unknown X4 Pro panel \"{}\" in the settings; using UC8279 (0x68).", settings.panel));
+            problems.push(format!("Unknown panel \"{}\" in the settings; using UC8279 (0x68).", settings.panel));
             settings.panel = "uc8279-68".into();
         }
         if settings.wifi_mode.parse::<WifiMode>().is_err() {
@@ -152,7 +152,7 @@ impl Settings {
         }
         if let Some(panel) = patch.panel {
             if !PANELS.contains(&panel.as_str()) {
-                return Err(format!("Unknown X4 Pro panel: {panel}."));
+                return Err(format!("Unknown panel: {panel}."));
             }
             next.panel = panel;
         }

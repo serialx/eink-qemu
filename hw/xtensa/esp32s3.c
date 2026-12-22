@@ -1377,6 +1377,7 @@ typedef struct StickyMachineState {
     Esp32s3MachineState parent;
     QEMUTimer rail_timer;
     qemu_irq panel_cs;
+    qemu_irq charging;
     bool panel_disabled;
     bool panel_power;
     bool external_power;
@@ -1404,6 +1405,12 @@ static void sticky_rail_timeout(void *opaque)
     }
 }
 
+/* Rail capacitance bridges output-enable glitches and LOCK pulses. */
+static void sticky_check_rail(StickyMachineState *s)
+{
+    timer_mod(&s->rail_timer, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + 1000);
+}
+
 static void sticky_power(void *opaque, int pin, int level)
 {
     StickyMachineState *s = opaque;
@@ -1420,7 +1427,7 @@ static void sticky_power(void *opaque, int pin, int level)
         }
         s->power_pressed = !level;
         if (level && s->wired && ss->gpio.enable) {
-            timer_mod(&s->rail_timer, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + 1000);
+            sticky_check_rail(s);
         }
         break;
     case 15:
@@ -1428,14 +1435,14 @@ static void sticky_power(void *opaque, int pin, int level)
         break;
     case 39:
         s->charge_disabled = level;
+        qemu_set_irq(s->charging, s->external_power && !level);
         qemu_set_irq(qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 40),
                      level || !s->external_power);
         break;
     case 45:
     case 46:
-        /* Rail capacitance bridges output-enable glitches and LOCK pulses. */
         if (!level) {
-            timer_mod(&s->rail_timer, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + 1000);
+            sticky_check_rail(s);
         }
         break;
     case 47:
@@ -1444,7 +1451,6 @@ static void sticky_power(void *opaque, int pin, int level)
     }
     qemu_set_irq(s->panel_cs, s->panel_disabled || !s->panel_power ||
                  ss->power_off);
-
 }
 
 static bool sticky_get_external(Object *obj, Error **errp)
@@ -1458,6 +1464,9 @@ static void sticky_set_external(Object *obj, bool value, Error **errp)
     Esp32s3SocState *ss = &s->parent.esp32s3;
     DeviceState *gpio;
 
+    if (s->wired && s->external_power && !value) {
+        sticky_check_rail(s);
+    }
     s->external_power = value;
     if (!s->wired) {
         return;
@@ -1520,8 +1529,6 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
         qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, controls[i],
             qemu_allocate_irq(sticky_power, s, controls[i]));
     }
-    s->wired = true;
-    sticky_set_external(OBJECT(s), s->external_power, &error_fatal);
 
     object_property_add_child(OBJECT(s), "sticky-keys", OBJECT(keys));
     qdev_connect_gpio_out(keys, 0, qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 5));
@@ -1541,9 +1548,12 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
     qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 21,
         qdev_get_gpio_in_named(touch, "int-in", 0));
     x4pro_add_i2c(misc, "bm8563", 0x51);
-    x4pro_add_i2c(misc, "bq27220", 0x55);
+    s->charging = qdev_get_gpio_in_named(x4pro_add_i2c(misc, "bq27220", 0x55),
+                                         "charging", 0);
     x4pro_add_i2c(misc, "sht4x", 0x44);
     x4pro_add_i2c(misc, "lsm6ds3", 0x6a);
+    s->wired = true;
+    sticky_set_external(OBJECT(s), s->external_power, &error_fatal);
 }
 
 static char *sticky_get_panel(Object *obj, Error **errp)
@@ -1569,7 +1579,9 @@ static void sticky_machine_class_init(ObjectClass *oc, const void *data)
 {
     static GlobalProperty globals[] = {
         { "bq27220", "design-cap-mah", "750" },
+        { "x4pro-keys", "power-boot-ms", "3000" },
         { "gt911", "coords-at-byte0", "true" },
+        { "gt911", "invert-y", "true" },
         { "xtensa-cpu", "cost-stall-budget", "true" },
     };
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -1631,6 +1643,46 @@ static void eego_board_init(Esp32s3SocState *ss, DeviceState *spi2,
     DeviceState *card = qdev_new(TYPE_SD_CARD_SPI);
     DriveInfo *dinfo = drive_get(IF_SD, 0, 0);
 
+    DeviceState *panel = qdev_new("uc8279c-a4");
+    DeviceState *touch = x4pro_add_i2c(i2c, "gslx680", 0x40);
+
+    qdev_set_id(panel, g_strdup("panel"), &error_fatal);
+    ssi_realize_and_unref(panel, display, &error_fatal);
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 21,
+                                qdev_get_gpio_in_named(panel, SSI_GPIO_CS, 0));
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 14,
+                                qdev_get_gpio_in_named(panel, "dc", 0));
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 13,
+                                qdev_get_gpio_in_named(panel, "rst", 0));
+    qdev_connect_gpio_out_named(panel, "busy", 0,
+                                qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 41));
+    qemu_set_irq(qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 41), 1);
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 42,
+                                qdev_get_gpio_in_named(panel, "sclk", 0));
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 45,
+                                qdev_get_gpio_in_named(panel, "sda", 0));
+    qdev_connect_gpio_out_named(panel, "sda-out", 0,
+                                qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 45));
+    qdev_connect_gpio_out_named(touch, "int", 0,
+                                qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 9));
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 3,
+                                qdev_get_gpio_in_named(touch, "rst", 0));
+
+    if (ss->efuse.parent.mirror) {
+        ESPEfuseBlocks *ef = ss->efuse.parent.mirror;
+
+        /* BLOCK2 bit 128: ADC calibration v1, nominal 900 counts at 850 mV. */
+        ef->rd_sys_part1_data4 |= 1;
+    }
+    if (!ms->gauge_adc) {
+        x4pro_add_i2c(i2c, "cw2015", 0x62);
+    }
+    if (ms->frontlight) {
+        DeviceState *light = x4pro_add_i2c(i2c, "lm3630a", 0x36);
+
+        qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 12,
+                                    qdev_get_gpio_in_named(light, "enable", 0));
+    }
     esp32s3_gpio_add_spi_bus(&ss->gpio, display, 42, 45, -1);
     esp32s3_gpio_add_spi_bus(&ss->gpio, slot, 39, 38, 40);
     ssi_realize_and_unref(sd, slot, &error_fatal);
@@ -1694,7 +1746,7 @@ static void eego_machine_class_init(ObjectClass *oc, const void *data)
     MachineClass *mc = MACHINE_CLASS(oc);
     static GlobalProperty globals[] = {
         /* About 2.5 V at GPIO10 for a 3.9 V cell and a 1.559 divider. */
-        { "misc.esp32s3.sens", "adc_raw", "3300" },
+        { "misc.esp32s3.sens", "adc_raw", "2740" },
     };
 
     reader_machine_defaults(mc);

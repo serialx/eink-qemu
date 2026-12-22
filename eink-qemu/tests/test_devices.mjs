@@ -4,7 +4,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { deviceOf, devicesOf, selectedDevice } from '../desktop/src/devices.ts';
 
-test('shared Rust/TypeScript matrix: 1056 filename, folder and remembered-choice cases', () => {
+test('shared Rust/TypeScript matrix: filename, folder and remembered-choice cases', () => {
   const cases = JSON.parse(readFileSync(new URL('./device-cases.json', import.meta.url)));
   for (const [index, chip] of ['ESP32-C3', 'ESP32-S3'].entries()) {
     for (const [name, ...defaults] of cases.names) {
@@ -55,7 +55,13 @@ test('filename hints and saved choices match core/src/firmware.rs', () => {
 
 test('only boards for the chip are offered, default first', () => {
   assert.deepEqual(devicesOf('ESP32-C3'), ['x3', 'x4']);
-  assert.deepEqual(devicesOf('ESP32-S3'), ['x4pro', 'picco']);
+  assert.deepEqual(devicesOf('ESP32-S3'), ['x4pro', 'picco', 'eego_a4', 'sticky']);
   assert.deepEqual(devicesOf(null), []);
   assert.equal(deviceOf(null, 'x4.bin'), null);
+});
+
+test('large S3 images suggest Sticky and explicit choices survive detection', () => {
+  assert.equal(deviceOf('ESP32-S3', 'image.bin', undefined, 0x1000001), 'sticky');
+  assert.equal(deviceOf('ESP32-S3', 'sticky.bin', 'eego_a4', 0x2000000), 'eego_a4');
+  assert.equal(selectedDevice('auto', { chip: 'ESP32-S3', name: 'dump.bin', size: 0x2000000 }), 'sticky');
 });
