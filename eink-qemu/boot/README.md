@@ -1,8 +1,8 @@
 # Boot assets
 
 `mkflash.py` (and the CLI, the desktop app and the browser page) use these
-assets to compose release app `.bin`s into 16 MiB emulator flash images. They
-were taken from CrossPoint's build, which uses the stock Arduino-ESP32
+assets to compose release apps into 16 MiB flash images (32 MiB for Sticky).
+The bootloaders were taken from CrossPoint's build, which uses the stock Arduino-ESP32
 bootloaders and partition table, so they suit any app built for that layout.
 No firmware app is included. Composition needs
 only Python 3; PlatformIO and esptool are needed only to regenerate bootloaders.
@@ -56,29 +56,29 @@ compared byte for byte with CrossPoint's `.pio/build/default/bootloader.bin`.
 
 `partitions.csv` is copied from `crosspoint-reader/crosspoint-reader` release
 1.6.5, commit `93e98bb78702e29868a16a13b80c40e6b36ccdff`, with a provenance
-comment added. It is MIT-licensed ([license text](LICENSE.partitions)). All
-CrossPoint environments share this table. The generated 3072-byte binary has
+comment added. It is MIT-licensed ([license text](LICENSE.partitions)). The
+Sticky uses this table on its larger flash. The generated 3072-byte binary has
 SHA256 `bd0f7954aca2ef7d925ee21aaa1f3dc8822d1d6ce5cbbd26a135e5886bfff6ce`,
 matching `.pio/build/default/partitions.bin` byte for byte. It is, entry for
 entry, Arduino-ESP32's `tools/partitions/default_16MB.csv`; firmware with
 another layout passes its own table with `--partitions`.
 
 The composer adds the ESP-IDF MD5 record and erased padding itself. It preserves
-the app bytes and leaves OTA metadata erased so the bootloader selects app0.
+the app bytes. With this default layout, the bootloader selects app0 from erased
+OTA metadata.
 For a CrossPoint X3 app (one that carries its `cphw` and `dev_det` strings,
 per `eink-qemu/profiles/crosspoint.json`), `mknvs.py` seeds `cphw/dev_det=2`
 into the NVS partition: this represents an X3 whose hardware type is already
-cached and avoids CrossPoint 1.6.5's first-boot Wire lock deadlock. Every other
-app, and every S3 app, keeps NVS erased; the official S3 app reaches hardware
-and panel initialization without a seed.
+cached and avoids CrossPoint 1.6.5's first-boot Wire lock deadlock.
+Other standalone apps keep NVS erased.
 
-Build directories supply their own bootloader and table. The app goes to
+Build directories supply their own bootloader and table. The app normally goes to
 ESP-IDF's boot-default slot (the factory partition, else the lowest OTA slot);
 its table entry bounds the app size.
-`--machine x3|x4pro` checks the detected chip and rejects a mismatch. A file of
-exactly 16 MiB passes through unchanged; with `--machine`, its boot header is
-also checked. These helpers target emulator images, not encrypted/secure-boot
-provisioning.
+`--machine` checks the detected chip and rejects a mismatch. A full dump
+passes through unchanged. With an explicit board, its header is also checked.
+Short merged images keep their own partition table and are padded with
+`0xff` up to the board capacity. Inputs over 16 MiB require Sticky.
 
 Run `python3 -m unittest eink-qemu.tests.test_mkflash`. The optional full-image
 comparison uses `CROSSPOINT_RELEASE_APP` and `CROSSPOINT_REFERENCE_FLASH` paths
@@ -97,3 +97,37 @@ The firmware mounts LittleFS using the label `spiffs`. The composer provisions
 the remaining `0xB0000` bytes at `0xF50000` for it. This is a simulator choice;
 the original filesystem partition bounds are not present in the supplied app.
 Picco NVS is initially erased, and the bundled ESP32-S3 bootloader is reused.
+
+## EEGO A4
+
+`partitions-eego-a4.csv` reproduces the Chinese 1.3.2 factory partition
+table at `0x8000`. Its two `0x770000`-byte OTA slots fit both the 1.3.6
+release app and CrossPoint. The composer initializes both OTA sectors as in
+the factory image (Arduino `boot_app0.bin`). With both sectors erased, the
+1.3.6 app failed its flash initialization assertion in QEMU.
+
+At launch, the native tools check the active app for both strings in
+`profiles/eego-china.json`. Chinese builds use linear touch mapping.
+The global app and CrossPoint use five-point calibration. Pass
+`-global gslx680.full-range=off` or `on` to override the automatic selection.
+
+The [international installer](https://flash.eegoread.com/) serves
+[V1.2.0 as gzip](https://flash.eegoread.com/firmware-b63e78b9afd2ab99088e0614f4ae5ced848708332a6f3d929f580b7387d51e61.bin.gz).
+The decompressed file is 15,578,660 bytes and matches the installer SHA-256
+`b63e78b9afd2ab99088e0614f4ae5ced848708332a6f3d929f580b7387d51e61`.
+Pass that merged file as-is. Its OTA slots start at `0x10000` and `0x510000`,
+each `0x500000` bytes. Fonts occupy `0x4e0000` bytes at `0xa10000`.
+NVS, OTA metadata, SPIFFS and coredump have the same locations and sizes as
+in the Chinese layout. Extracting only the app would lose the fonts.
+
+## reTerminal Sticky
+
+CrossPoint uses the bundled S3 bootloader and default 16 MB table on a
+32 MiB device. The upper half is initially erased. Seeed's merged firmware
+includes its own 32 MB layout, with app0 at `0x90000` and user storage at
+`0x15c0000`. Use `--no-seed` with `mkflash.py`, `eink-qemu flash` or
+`eink-qemu run` to leave the first-run guide enabled. Only a matching
+Seeed release with a completely erased NVS partition receives the profile
+setting `UserCfg/bind_state=1` (u8). This simulates completed setup locally.
+Keep the emulator offline when using these settings. A full dump retains
+its saved state.
