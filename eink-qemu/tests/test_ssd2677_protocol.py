@@ -273,6 +273,16 @@ class StickyPanels(unittest.TestCase):
         activate(0x03)
         self.assertEqual(q.pixels(*points), expected)
 
+    def test_ssd1677_legacy_preserves_temperature_behavior(self):
+        q = Panel(self, 'ssd1677', props=',busy-ms=3')
+        q.send(0x46, 0)
+        q.advance(6000000)
+        q.send(0x1a, 0x67, 0)
+        q.send(0x22, 0xd7)
+        q.send(0x20)
+        q.advance(3000000)
+        self.assertEqual(q.pixels((0, 0)), [BLACK])
+
     def test_ssd2677_overlay_after_base_and_reset(self):
         q = Panel(self, props=',frame-us=1000')
         q.latch(0xee)
