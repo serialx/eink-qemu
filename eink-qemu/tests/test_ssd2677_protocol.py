@@ -204,6 +204,14 @@ class StickyPanels(unittest.TestCase):
         q.refresh(24000000)
         self.assertEqual(q.pixels(*points), [WHITE, DARK, LIGHT, BLACK])
 
+    def test_ssd1677_reset_restores_display_stage(self):
+        q = Panel(self, 'ssd1677', props=',waveform-drive=on,busy-ms=3')
+        q.send(0x22, 0xc0)  # Enable clock and analog without updating.
+        q.reset()
+        q.send(0x20)
+        q.advance(3000000)
+        self.assertEqual(q.counters(), (1, 3000000))
+
     def test_window_stride_clipping_and_landscape(self):
         q = Panel(self, props=',portrait=off,busy-ms=2')
         q.latch(0xfa)
