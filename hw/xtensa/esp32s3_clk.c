@@ -86,7 +86,11 @@ static void esp32s3_clock_update(ESP32S3ClockState *s)
         }
         cpu->cost_cpu_hz = hz;
         if (cpu->cost_clock_scaling) {
-            queue_tb_flush(s->cpus[i]);
+            /* Only retain variants for the three PLL rates and 40 MHz. */
+            if (source != ESP32S3_CLK_SEL_PLL && hz != 40000000) {
+                queue_tb_flush(s->cpus[i]);
+            }
+            /* Break chains so the next TB picks up the new clock rate. */
             cpu_interrupt(s->cpus[i], CPU_INTERRUPT_EXITTB);
         }
     }

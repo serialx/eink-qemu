@@ -27,10 +27,17 @@ class XtensaCosts(unittest.TestCase):
                     'movi a6, 0x3fc91000', 'movi a7, 0x60023044']
             code += list(setup)
             for i, op in enumerate(operations):
-                if clock:
+                if clock == 'dividers':
+                    code += ['movi a2, 0x600c0060', f'movi a3, {i + 1}',
+                             's32i a3, a2, 0', 'memw']
+                elif clock:
                     # Same function/TBs at 240, 160, 80 and XTAL 40 MHz.
-                    code += ['movi a2, 0x600c0010', f'movi a3, {max(0,2-i)}',
-                             's32i a3, a2, 0', 'movi a3, 0x28400' if i<3 else 'movi a3, 0x28000',
+                    phase = i % 4
+                    code += ['movi a2, 0x600c0010',
+                             f'movi a3, {max(0, 2 - phase)}',
+                             's32i a3, a2, 0',
+                             'movi a3, 0x28400' if phase < 3 else
+                             'movi a3, 0x28000',
                              's32i a3, a2, 0x50', 'memw']
                 code += ['movi a2, 0x40000000', 's32i a2, a9, 0', 'memw',
                          'l32i a4, a9, 0x40', f'movi a10, {iterations}', 'movi a11, 17', 'movi a12, 3']
@@ -73,7 +80,15 @@ class XtensaCosts(unittest.TestCase):
                     while time.monotonic()<end:
                         reply=qmp('human-monitor-command', **{'command-line':f'xp /{len(operations)+1}wx 0x3fc90000'})
                         values=[int(x,16) for x in re.findall(r'0x([0-9a-f]{8})',reply)]
-                        if values[-1]==1:return values[:-1]
+                        if values[-1] == 1:
+                            if clock:
+                                info = qmp('human-monitor-command',
+                                           **{'command-line': 'info jit'})
+                                count = re.search(r'TB flush count\s+(\d+)',
+                                                  info)
+                                self.assertIsNotNone(count, info)
+                                return values[:-1], int(count[1])
+                            return values[:-1]
                         time.sleep(0.01)
                     self.fail(reply)
                 finally:
@@ -96,8 +111,25 @@ class XtensaCosts(unittest.TestCase):
                     self.assertAlmostEqual(a-b,expected if affected else 0,delta=3)
 
     def test_cached_blocks_follow_clock_changes(self):
-        values=self.execute(['nop']*4,['cost-clock-scaling=on','cost-sram-ns=4'],clock=True)
+        values, _ = self.execute(['nop'] * 4, ['cost-clock-scaling=on',
+                                               'cost-sram-ns=4'], clock=True)
         for a,scale in zip(values,[1,1.5,3,6]):self.assertAlmostEqual(a/values[0],scale,delta=.005)
+
+    def test_clock_switches_reuse_translations(self):
+        props = ['cost-clock-scaling=on', 'cost-sram-ns=4']
+        _, initial = self.execute(['nop'] * 4, props, clock=True)
+        values, final = self.execute(['nop'] * 12, props, clock=True)
+        for ticks, scale in zip(values, [1, 1.5, 3, 6] * 3):
+            self.assertAlmostEqual(ticks / values[0], scale, delta=.005)
+        self.assertEqual(final, initial)
+
+    def test_clock_dividers_bound_cached_variants(self):
+        props = ['cost-clock-scaling=on', 'cost-sram-ns=4']
+        ticks, flushes = self.execute(['nop'] * 12, props, clock='dividers',
+                                      iterations=1000)
+        self.assertGreaterEqual(flushes, len(ticks) - 1)
+        for divider, value in enumerate(ticks, 2):
+            self.assertAlmostEqual(value / ticks[0], divider / 2, delta=.05)
 
     def test_single_instruction_blocks_and_cost_bounds(self):
         for single in [False,True]:
