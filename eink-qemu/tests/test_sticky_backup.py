@@ -44,3 +44,12 @@ class StickyBackup(boot.StockBootHarness):
         self.copy(False, ram=0xffffffff)
         self.assertEqual(self.read(RAM), 0x1234)
         self.assertEqual(self.read(MAC), 0x5678)
+
+
+class X4ProBackup(StickyBackup):
+    machine = 'x4pro'
+    flash_size = 16 << 20
+
+
+class PiccoBackup(X4ProBackup):
+    machine = 'picco'

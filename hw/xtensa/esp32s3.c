@@ -1035,9 +1035,10 @@ static void esp32s3_machine_init(MachineState *machine)
         }
     }
 
-    if (sticky) {
-        sysbus_create_simple("misc.esp32s3.apb-backup", 0x6001a000, NULL);
-    }
+    /* S3 ROM ets_backup_dma_copy accesses this bank via 0x6001a000. */
+    sysbus_create_simple("misc.esp32s3.apb-backup", 0x6001a000,
+                         qdev_get_gpio_in(intmatrix_dev,
+                                          ETS_PERI_BACKUP_INTR_SOURCE));
 
     {
         DeviceState *ble = qdev_new("misc.esp32s3.ble");

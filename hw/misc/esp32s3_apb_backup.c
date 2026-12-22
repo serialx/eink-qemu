@@ -6,6 +6,7 @@
 #include "qemu/osdep.h"
 #include "qemu/module.h"
 #include "hw/core/sysbus.h"
+#include "hw/core/irq.h"
 #include "system/address-spaces.h"
 
 #define TYPE_S3_BACKUP "misc.esp32s3.apb-backup"
@@ -15,16 +16,22 @@ OBJECT_DECLARE_SIMPLE_TYPE(S3BackupState, S3_BACKUP)
 #define ENABLE BIT(31)
 #define SAVE BIT(30)
 #define START BIT(29)
+#define MAP_MODE BIT(3)
+#define FLOW_ERR 7
 #define APB_ADDR 0x04
 #define MEM_ADDR 0x08
 #define RAW 0x1c
+#define STATUS 0x20
+#define INT_ENA 0x24
 #define CLEAR 0x28
+#define DATE 0xfc
 #define DONE BIT(0)
 
 struct S3BackupState {
     SysBusDevice parent_obj;
     MemoryRegion iomem;
-    uint32_t regs[0x30 / 4];
+    qemu_irq irq;
+    uint32_t regs[0x100 / 4];
 };
 
 /*
@@ -40,7 +47,9 @@ static void backup_copy(S3BackupState *s)
     uint32_t src = ctrl & SAVE ? apb : ram;
     uint32_t dst = ctrl & SAVE ? ram : apb;
 
-    if (((apb | ram) & 3) || apb < 0x60033000 || apb > 0x60034000 - len ||
+    /* Do not treat sparse register maps as contiguous copies. */
+    if ((ctrl & MAP_MODE) || ((apb | ram) & 3) ||
+        apb < 0x60033000 || apb > 0x60034000 - len ||
         ram < 0x3fc88000 || ram > 0x3fd00000 - len) {
         return;
     }
@@ -63,19 +72,42 @@ static uint64_t backup_read(void *opaque, hwaddr addr, unsigned size)
     return s->regs[addr / 4];
 }
 
+static void backup_update_irq(S3BackupState *s)
+{
+    s->regs[STATUS / 4] = s->regs[RAW / 4] & s->regs[INT_ENA / 4];
+    qemu_set_irq(s->irq, s->regs[STATUS / 4] != 0);
+}
+
 static void backup_write(void *opaque, hwaddr addr, uint64_t value,
                          unsigned size)
 {
     S3BackupState *s = opaque;
 
-    if (addr == CLEAR) {
-        s->regs[RAW / 4] &= ~value;
-    } else if (addr != RAW) {
-        s->regs[addr / 4] = value;
-        if (addr == CTRL && (value & ENABLE) && (value & START)) {
+    switch (addr) {
+    case CTRL:
+        /* START is a strobe. ROM re-reads CONFIG to disable the engine. */
+        s->regs[CTRL / 4] = value & ~(START | FLOW_ERR);
+        if ((value & ENABLE) && (value & START)) {
             backup_copy(s);
             s->regs[RAW / 4] |= DONE;
+            backup_update_irq(s);
         }
+        break;
+    case APB_ADDR ... RAW - 4:
+        s->regs[addr / 4] = value;
+        break;
+    case INT_ENA:
+        s->regs[INT_ENA / 4] = value & 3;
+        backup_update_irq(s);
+        break;
+    case RAW:
+    case CLEAR:
+        s->regs[RAW / 4] &= ~value;
+        backup_update_irq(s);
+        break;
+    case DATE:
+        s->regs[DATE / 4] = value & 0x8fffffff;
+        break;
     }
 }
 
@@ -92,6 +124,9 @@ static void backup_reset(DeviceState *dev)
     S3BackupState *s = S3_BACKUP(dev);
 
     memset(s->regs, 0, sizeof(s->regs));
+    s->regs[CTRL / 4] = (50 << 9) | (8 << 4);
+    s->regs[DATE / 4] = 0x2012300;
+    backup_update_irq(s);
 }
 
 static void backup_init(Object *obj)
@@ -101,6 +136,7 @@ static void backup_init(Object *obj)
     memory_region_init_io(&s->iomem, obj, &backup_ops, s, TYPE_S3_BACKUP,
                           sizeof(s->regs));
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
+    sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
 }
 
 static void backup_class_init(ObjectClass *klass, const void *data)
