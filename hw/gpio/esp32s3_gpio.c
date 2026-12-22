@@ -6,8 +6,8 @@
  * lines) nor enabled as outputs read as 1, as if pulled up. Outputs are
  * reported on "pin-out" lines (1 while not enabled), and the levels of the
  * RTC pads GPIO0..21 on "rtc-pad" lines for the RTC controller's deep-sleep
- * wake. The GPIO matrix and IO_MUX are not modeled: the board wiring
- * connects pins directly.
+ * wake. The matrix and IO_MUX route GPSPI clock, data and chip selects on
+ * boards that register SPI pad groups. Other functions use GPIO levels.
  *
  * Copyright (c) 2023 Espressif Systems (Shanghai) Co. Ltd.
  *
@@ -51,6 +51,8 @@
 #define R_PIN48         (R_PIN0 + 4 * 48)
 #define R_STATUS_NEXT   0x14C
 #define R_STATUS_NEXT1  0x150
+#define R_IN_SEL        0x154
+#define R_OUT_SEL       0x554
 #define R_DATE          0x6FC
 
 #define PIN_INT_TYPE(v) (((v) >> 7) & 0x7)
@@ -61,11 +63,64 @@
 #define HI32(v) ((uint32_t)((v) >> 32))
 #define PIN_MASK ((1ULL << ESP32S3_GPIO_COUNT) - 1)
 
+void esp32s3_gpio_add_spi_bus(ESP32S3GPIOState *s, struct SSIBus *bus,
+                              int clk, int mosi, int miso)
+{
+    assert(s->num_spi < ARRAY_SIZE(s->spi));
+    s->spi[s->num_spi++] = (Esp32s3SpiBus) { bus, clk, mosi, miso };
+}
+
+/* Return the matrix signal number also for direct FSPI functions. */
+static int gpio_signal(ESP32S3GPIOState *s, int pin)
+{
+    int func = extract32(s->mux[pin], 12, 3);
+    static const int fspi[] = { 110, 103, 101, 102 };
+
+    if (func == 1) {
+        return s->out_sel[pin] & 0x1ff;
+    }
+    if (func == 4 && pin >= 10 && pin <= 13) {
+        return fspi[pin - 10];
+    }
+    if (func == 2 && pin >= 34 && pin <= 37) {
+        return fspi[pin - 34];
+    }
+    return -1;
+}
+
+bool esp32s3_gpio_spi_output(ESP32S3GPIOState *s, int host, Esp32s3SpiBus *bus)
+{
+    int clk = host ? 66 : 101;
+
+    return gpio_signal(s, bus->clk) == clk &&
+           gpio_signal(s, bus->mosi) == clk + 2;
+}
+
+bool esp32s3_gpio_spi_input(ESP32S3GPIOState *s, int host, int miso)
+{
+    uint32_t sel = s->in_sel[host ? 67 : 102];
+
+    if (miso < 0) {
+        return false;
+    }
+    if (sel & BIT(7)) {
+        return (sel & 63) == miso && extract32(s->mux[miso], 12, 3) == 1;
+    }
+    return !host && (miso == 13 || miso == 37) &&
+           gpio_signal(s, miso) == 102 && extract32(s->mux[miso], 12, 3) != 1;
+}
+
+static uint64_t gpio_output(ESP32S3GPIOState *s)
+{
+    uint64_t out = (s->out_reg & s->enable) | ~s->enable;
+
+    return (out & ~s->cs_mask) | s->cs_out;
+}
+
 static uint64_t gpio_in(ESP32S3GPIOState *s)
 {
-    uint64_t own = s->out_reg & s->enable & ~s->ext_driven;
-    uint64_t floating = ~s->ext_driven & ~s->enable;
-    return ((s->ext_level & s->ext_driven) | own | floating) & PIN_MASK;
+    return ((s->ext_level & s->ext_driven) |
+            (gpio_output(s) & ~s->ext_driven)) & PIN_MASK;
 }
 
 static uint64_t gpio_int_pins(ESP32S3GPIOState *s)
@@ -98,7 +153,7 @@ static void gpio_update(ESP32S3GPIOState *s)
     s->last_in = in;
 
     /* A pin that isn't an output floats high (pull-up), so devices see it released. */
-    uint64_t out = (s->out_reg & s->enable) | ~s->enable;
+    uint64_t out = gpio_output(s);
     uint64_t changed = (out ^ s->last_out) & PIN_MASK;
     s->last_out = out;
     for (int i = 0; changed; i++, changed >>= 1) {
@@ -135,10 +190,73 @@ static void gpio_set_in(void *opaque, int n, int level)
     gpio_update(s);
 }
 
+static void gpio_route_cs(ESP32S3GPIOState *s)
+{
+    s->cs_mask = s->cs_out = 0;
+    for (int pin = 0; pin < ESP32S3_GPIO_COUNT; pin++) {
+        int sig = gpio_signal(s, pin);
+        bool high;
+
+        if (sig >= 110 && sig <= 115) {
+            high = s->cs_level[0] & BIT(sig - 110);
+        } else if (sig == 71 || sig == 72 || sig == 127) {
+            high = s->cs_level[1] & BIT(sig == 127 ? 2 : sig - 71);
+        } else {
+            continue;
+        }
+        if (extract32(s->mux[pin], 12, 3) == 1 &&
+            (s->out_sel[pin] & BIT(9))) {
+            high = !high;
+        }
+        s->cs_mask |= BIT_ULL(pin);
+        if (high) {
+            s->cs_out |= BIT_ULL(pin);
+        }
+    }
+    gpio_update(s);
+}
+
+void esp32s3_gpio_spi_cs(ESP32S3GPIOState *s, int host, uint8_t levels)
+{
+    if (s->cs_level[host] != levels) {
+        s->cs_level[host] = levels;
+        gpio_route_cs(s);
+    }
+}
+
+static uint64_t mux_read(void *opaque, hwaddr addr, unsigned int size)
+{
+    ESP32S3GPIOState *s = opaque;
+
+    return s->num_spi && addr >= 4 && addr < 4 + sizeof(s->mux) ? s->mux[addr / 4 - 1] : 0;
+}
+
+static void mux_write(void *opaque, hwaddr addr, uint64_t value, unsigned int size)
+{
+    ESP32S3GPIOState *s = opaque;
+
+    if (s->num_spi && addr >= 4 && addr < 4 + sizeof(s->mux)) {
+        s->mux[addr / 4 - 1] = value;
+        gpio_route_cs(s);
+    }
+}
+
+static const MemoryRegionOps mux_ops = {
+    .read = mux_read,
+    .write = mux_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+};
+
 static uint64_t gpio_read(void *opaque, hwaddr addr, unsigned int size)
 {
     ESP32S3GPIOState *s = opaque;
 
+    if (s->num_spi && addr >= R_OUT_SEL && addr < R_OUT_SEL + sizeof(s->out_sel)) {
+        return s->out_sel[(addr - R_OUT_SEL) / 4];
+    }
+    if (s->num_spi && addr >= R_IN_SEL && addr < R_IN_SEL + sizeof(s->in_sel)) {
+        return s->in_sel[(addr - R_IN_SEL) / 4];
+    }
     if (addr >= R_PIN0 && addr <= R_PIN48) {
         return s->pin[(addr - R_PIN0) / 4];
     }
@@ -169,6 +287,15 @@ static void gpio_write(void *opaque, hwaddr addr, uint64_t value, unsigned int s
     ESP32S3GPIOState *s = opaque;
     uint64_t v = (uint32_t)value;
 
+    if (s->num_spi && addr >= R_OUT_SEL && addr < R_OUT_SEL + sizeof(s->out_sel)) {
+        s->out_sel[(addr - R_OUT_SEL) / 4] = value;
+        gpio_route_cs(s);
+        return;
+    }
+    if (s->num_spi && addr >= R_IN_SEL && addr < R_IN_SEL + sizeof(s->in_sel)) {
+        s->in_sel[(addr - R_IN_SEL) / 4] = value;
+        return;
+    }
     if (addr >= R_PIN0 && addr <= R_PIN48) {
         s->pin[(addr - R_PIN0) / 4] = value;
         gpio_update(s);
@@ -209,6 +336,13 @@ static void esp32s3_gpio_reset_hold(Object *obj, ResetType type)
 {
     ESP32S3GPIOState *s = ESP32S3_GPIO(obj);
     s->out_reg = s->enable = s->status = 0;
+    s->cs_mask = s->cs_out = 0;
+    memset(s->cs_level, 0xff, sizeof(s->cs_level));
+    memset(s->in_sel, 0, sizeof(s->in_sel));
+    for (int i = 0; i < ESP32S3_GPIO_COUNT; i++) {
+        s->mux[i] = BIT(12);
+        s->out_sel[i] = 256;
+    }
     memset(s->pin, 0, sizeof(s->pin));
     s->last_in = gpio_in(s);
 }
@@ -233,6 +367,8 @@ static void esp32s3_gpio_init(Object *obj)
 
     memory_region_init_io(&s->iomem, obj, &gpio_ops, s, TYPE_ESP32S3_GPIO, 0x1000);
     sysbus_init_mmio(sbd, &s->iomem);
+    memory_region_init_io(&s->iomux, obj, &mux_ops, s, "esp32s3.iomux", 0x2000);
+    sysbus_init_mmio(sbd, &s->iomux);
     sysbus_init_irq(sbd, &s->irq);
     qdev_init_gpio_in_named(DEVICE(obj), gpio_set_in, ESP32S3_GPIO_IN, ESP32S3_GPIO_COUNT);
     qdev_init_gpio_out_named(DEVICE(obj), s->out, ESP32S3_GPIO_OUT, ESP32S3_GPIO_COUNT);

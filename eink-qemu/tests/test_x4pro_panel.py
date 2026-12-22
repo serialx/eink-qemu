@@ -32,6 +32,7 @@ typedef struct Uc8179State Uc8179State;
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define qemu_log_mask(...) ((void)0)
 #define trace_uc8179_refresh(...) ((void)0)
+#define trace_uc8279c_command(...) ((void)0)
 #define trace_uc8179_plane_write(...) ((void)0)
 static int64_t now_ns = 500123;
 static int64_t qemu_clock_get_ns(int clock) { return now_ns; }

@@ -1,5 +1,7 @@
+system_ss.add(when: 'CONFIG_LM3630A', if_true: files('lm3630a.c'))
 system_ss.add(when: 'CONFIG_SGM41562', if_true: files('sgm41562.c'))
 system_ss.add(when: 'CONFIG_APPLESMC', if_true: files('applesmc.c'))
+system_ss.add(when: 'CONFIG_CW2015', if_true: files('cw2015.c'))
 system_ss.add(when: 'CONFIG_CW2017', if_true: files('cw2017.c'))
 system_ss.add(when: 'CONFIG_BQ27220', if_true: files('bq27220.c'))
 system_ss.add(when: 'CONFIG_QMI8658', if_true: files('qmi8658.c'))
