@@ -18,7 +18,7 @@ class XtensaCosts(unittest.TestCase):
     cache_rates = ['driver=esp32s3.soc.clk,property=cache-clock-rates,value=on']
 
     def execute(self, operations, props=(), clock=False, single=False, setup=(), machine="esp32s3",
-                globals=(), iterations=10000):
+                globals=(), iterations=10000, app_cpu=False):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / 'probe.S'
             elf = Path(tmp) / 'probe.elf'
@@ -59,6 +59,11 @@ class XtensaCosts(unittest.TestCase):
             cmd=[str(QEMU), '-L', str(ROOT/'pc-bios'), '-M', machine, '-kernel', str(elf),
                  '-icount', 'shift=0,sleep=off', '-display', 'none', '-serial', 'none',
                  '-monitor', 'none', '-nic', 'none', '-qmp', 'stdio']
+            if app_cpu:
+                # -kernel only installs a jump in core 0's private ROM.
+                # Use ELF32 e_entry, past any assembler literal pool.
+                entry = int.from_bytes(elf.read_bytes()[24:28], 'little')
+                cmd += ['-device', f'loader,addr={entry},cpu-num=1']
             for prop in props: cmd += ['-global', 'xtensa-cpu.'+prop]
             for prop in globals: cmd += ['-global', prop]
             if single: cmd += ['-accel', 'tcg,one-insn-per-tb=on']
@@ -134,6 +139,72 @@ class XtensaCosts(unittest.TestCase):
         self.assertGreaterEqual(flushes, len(ticks) - 1)
         for divider, value in enumerate(ticks, 2):
             self.assertAlmostEqual(value / ticks[0], divider / 2, delta=.05)
+
+    def test_clock_change_in_loop(self):
+        # Write CPUPERIOD_SEL on the middle iteration. The loop has
+        # already been chained at 240 MHz when we switch to 80 MHz.
+        setup = ['movi a13, 0x600c0010', 'movi a14, 5000',
+                 'movi a15, 2', 's32i a15, a13, 0', 'memw']
+        props = ['cost-clock-scaling=on', 'cost-sram-ns=4']
+
+        def timed(period):
+            operation = (f'bne a10, a14, 1f\nmovi a15, {period}\n'
+                         's32i a15, a13, 0\nmemw\n1: nop')
+            return self.execute([operation], props, setup=setup,
+                                globals=self.cache_rates)[0]
+
+        self.assertAlmostEqual(timed(0) / timed(2), 2, delta=.005)
+
+    def measure_clock(self, offset):
+        # Same subroutine and instruction addresses on every call.
+        return ['movi a2, 0x40000000', 's32i a2, a9, 0', 'memw',
+                'l32i a4, a9, 0x40', 'movi a10, 10000', 'call0 common_loop',
+                'movi a2, 0x40000000', 's32i a2, a9, 0', 'memw',
+                'l32i a5, a9, 0x40', 'sub a5, a5, a4',
+                f's32i a5, a8, {offset}']
+
+    def test_clock_change_from_other_core(self):
+        # Core 0 warms its loop, then releases core 1. Core 1 changes
+        # the shared clock and stalls itself before the second reading.
+        setup = ['movi a13, 0x600c0000', 'rsr a2, PRID', 'bbsi a2, 13, app',
+                 'movi a3, 2', 's32i a3, a13, 16', 'memw']
+        setup += self.measure_clock(0)
+        setup += ['movi a3, 2', 's32i a3, a13, 0', 'memw',
+                  'poll: l32i a3, a13, 0', 'bnei a3, 3, poll']
+        setup += self.measure_clock(4)
+        setup += ['movi a2, 1', 's32i a2, a8, 8', 'j done',
+                  'app: movi a3, 0', 's32i a3, a13, 16', 'memw',
+                  'movi a3, 3', 's32i a3, a13, 0', 'memw', 'waiti 0']
+        props = ['cost-clock-scaling=on', 'cost-sram-ns=4']
+        fast, slow = self.execute(['nop'] * 2, props, setup=setup,
+                                  globals=self.cache_rates, app_cpu=True)
+        self.assertAlmostEqual(slow / fast, 3, delta=.005)
+
+    def test_clock_change_across_deep_sleep(self):
+        # Warm at 240 MHz and switch to 160 immediately before sleep.
+        # A timer wake resets to 80 MHz. Switch back to 160 after wake.
+        setup = ['movi a13, 0x600c0010', 'movi a14, 0x60008000',
+                 'movi a15, 0x50000000', 'l32i a2, a14, 0x38',
+                 'extui a2, a2, 0, 6', 'beqi a2, 5, wake',
+                 'movi a3, 2', 's32i a3, a13, 0', 'memw']
+        setup += self.measure_clock(0)
+        setup += ['s32i a5, a15, 0', 'movi a2, 0x80000000',
+                  's32i a2, a14, 0x90', 'movi a3, 13600',
+                  's32i a3, a14, 4', 'movi a3, 0x10000',
+                  's32i a3, a14, 8', 'movi a3, 0x40000',
+                  's32i a3, a14, 0x3c', 'movi a3, 1',
+                  's32i a3, a13, 0', 'memw', 's32i a2, a14, 0x18',
+                  'waiti 0', 'j done', 'wake: l32i a5, a15, 0',
+                  's32i a5, a8, 0']
+        setup += self.measure_clock(4)
+        setup += ['movi a3, 1', 's32i a3, a13, 0', 'memw']
+        setup += self.measure_clock(8)
+        setup += ['movi a2, 1', 's32i a2, a8, 12', 'j done']
+        props = ['cost-clock-scaling=on', 'cost-sram-ns=4']
+        fast, reset, mid = self.execute(['nop'] * 3, props, setup=setup,
+                                        globals=self.cache_rates)
+        self.assertAlmostEqual(reset / fast, 3, delta=.005)
+        self.assertAlmostEqual(mid / fast, 1.5, delta=.005)
 
     def test_single_instruction_blocks_and_cost_bounds(self):
         for single in [False,True]:
