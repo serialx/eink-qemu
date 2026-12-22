@@ -56,6 +56,7 @@
  * polarity follow UC8179c C0.6 pp31 and 28. The PLL table is inferred
  * from the seven-byte UC8279 family as on X3. Timing is uncalibrated.
  * No A4 identity or MTP dump is known. Those reads float high.
+ * A4 auto-measure (0x80/0x81) returns a fixed representative VCOM.
  * Power commands assert BUSY. Booster, VCOM and temperature settings are
  * accepted without electrical effects. Optical parameters remain approximate.
  *
@@ -141,6 +142,8 @@ struct Uc8179State {
     bool asleep;
     bool busy;
     bool refreshing;        /* BUSY belongs to a DRF */
+    bool measuring_vcom;
+    uint8_t measured_vcom;
     int64_t refresh_start_ns;
     uint64_t refreshes;     /* completed DRFs, and their BUSY time, since start */
     uint64_t refresh_ns;
@@ -213,6 +216,7 @@ static void uc8179_set_busy_us(Uc8179State *s, uint64_t us)
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     s->refreshing = false;
+    s->measuring_vcom = false;
     s->busy = true;
     qemu_set_irq(s->busy_n, 0);
     timer_mod(&s->busy_timer, now + MIN(us, (INT64_MAX - now) / 1000) * 1000);
@@ -226,6 +230,11 @@ static void uc8179_set_busy(Uc8179State *s, uint32_t ms)
 static void uc8179_busy_done(void *opaque)
 {
     Uc8179State *s = opaque;
+    if (s->measuring_vcom) {
+        /* The SDK reports 0x39..0x3c on a later batch of A4 panels. */
+        s->measured_vcom = 0x3a;
+        s->measuring_vcom = false;
+    }
     if (s->refreshing) {
         s->refreshing = false;
         s->refreshes++;
@@ -316,27 +325,6 @@ static int uc8279_lut_level(Uc8179State *s, int row, unsigned frame)
         return p[1 + pair + (frame >= f[pair])] >> 6;
     }
     return 0;
-}
-
-/* Gray3 uses a hold, a short black dose, a stronger black and a clear. */
-static bool uc8279c_gray3(Uc8179State *s)
-{
-    float gray = 0, black = 0, white = 0;
-
-    if (s->cdi & 3) {
-        return false;
-    }
-    for (int f = 0; f < s->anim_n; f++) {
-        const float *e = s->frames[f];
-
-        if (e[0] || e[1] > 0) {
-            return false;
-        }
-        gray -= e[1];
-        black -= e[2];
-        white += e[3];
-    }
-    return gray > 0 && black > gray && white > 0;
 }
 
 static unsigned uc8279_lut_frames(Uc8179State *s)
@@ -504,7 +492,7 @@ static void uc8179_run_frame(Uc8179State *s, int f)
     const float *e = s->frames[f];
     bool edges = bloom && (e[0] != e[1] || e[0] != e[2] || e[0] != e[3]);
 
-    /* Five black frames from white give the middle tone in Gray3. */
+    /* Gray3 uses five frames for mid-gray, then two more for light. */
     if (s->gray3) {
         step *= 0.6f;
     }
@@ -519,8 +507,8 @@ static void uc8179_run_frame(Uc8179State *s, int f)
             bool driven = fabsf(d) >= 0.5f;
 
             if (!s->ghosting) {
-                /* Gray3 uses the same middle dose after black or white. */
-                if (s->gray3 && f == 0 && c[x] == 1) {
+                /* Start the black dose at white, retain ink on top-ups. */
+                if (s->gray3 && f == 0 && c[x] == 1 && d < 0) {
                     k->p = 1;
                 }
                 k->p = ink_move(k->p, d * step, 0);
@@ -674,7 +662,8 @@ static uint64_t uc8179_refresh(Uc8179State *s)
     s->gray3 = false;
     if ((s->psr & PSR_REG) && (s->uc8279_68 || s->a4)) {
         frames = uc8279_lut_frames(s);
-        s->gray3 = s->a4 && uc8279c_gray3(s);
+        /* DDX=00 also covers the separate light-gray top-up pass. */
+        s->gray3 = s->a4 && !(s->cdi & 3);
     } else {
         frames = s->anim_n = s->psr & PSR_REG ?
                  uc8179_lut_frames(s) : uc8179_otp_frames(s);
@@ -760,6 +749,12 @@ static void uc8179_command(Uc8179State *s, uint8_t c)
         s->rd = s->uc8279_68 ? uc8279_68_rev : uc8179_rev;
         s->rd_len = sizeof(uc8179_rev);
         break;
+    case 0x81:  /* VCOM value */
+        if (s->a4) {
+            s->rd = &s->measured_vcom;
+            s->rd_len = 1;
+        }
+        break;
     case 0xA2:
         if (s->a4) {
             break;
@@ -819,6 +814,14 @@ static void uc8179_data(Uc8179State *s, uint8_t v)
                 s->window_valid = s->win[0] <= s->win[1] &&
                                   s->win[2] <= s->win[3];
             }
+        }
+        break;
+    case 0x80:  /* Automatic VCOM measurement, AMVE and AMVT */
+        if (s->a4 && s->pos++ == 0 && s->powered && !s->busy &&
+            (v & 1)) {
+            /* The two settings measured by FreeInk take 4.7 and 9.4 s. */
+            uc8179_set_busy(s, 4700 * (1 + ((v >> 4) & 3)));
+            s->measuring_vcom = true;
         }
         break;
     case 0x50:
@@ -919,18 +922,25 @@ static void uc8179_set_sclk(void *opaque, int n, int level)
 {
     Uc8179State *s = UC8179(opaque);
     bool rise = level && !s->sclk;
+    bool fall = !level && s->sclk;
 
     s->sclk = level;
-    if (!rise || s->parent_obj.cs) {     /* CS is active low */
+    if (s->parent_obj.cs) {     /* CS is active low */
         return;
     }
     if (uc8179_reading(s)) {
-        /* The host sampled the presented bit while SCL was low. */
+        /* A4 samples MOSI high, so keep the bit stable until SCLK falls. */
+        if (s->a4 ? !fall : !rise) {
+            return;
+        }
         if (++s->bits == 8) {
             s->bits = 0;
             s->pos++;
         }
     } else {
+        if (!rise) {
+            return;
+        }
         s->shift = (s->shift << 1) | s->sda_in;
         if (++s->bits == 8) {
             s->bits = 0;
@@ -988,6 +998,8 @@ static void uc8179_set_rst(void *opaque, int n, int level)
     if (!level) {
         s->in_reset = true;
         timer_del(&s->busy_timer);
+        s->measuring_vcom = false;
+        s->measured_vcom = 0;
         s->refreshing = false;  /* cut short: not a completed refresh */
         uc8179_busy_done(s);
         qemu_set_irq(s->sda_out, 1);
