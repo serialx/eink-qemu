@@ -281,7 +281,9 @@ class PanelInkTest(unittest.TestCase):
         source += '\ntypedef Uc8279State Uc8179State;\ntypedef Uc8279Ink Uc8179Ink;\n'
         source += function(X4, 'ink_move').replace('ink_move', 'ref_ink_move') + '\n'
         for name in ('otp_frames', 'relax', 'run_frame'):
-            source += function(X4, 'uc8179_' + name).replace('uc8179_', 'ref_').replace('ink_move', 'ref_ink_move') + '\n'
+            ref = function(X4, 'uc8179_' + name)
+            ref = ref.replace('s->visible_w', 'W').replace('s->visible_h', 'H')
+            source += ref.replace('uc8179_', 'ref_').replace('ink_move', 'ref_ink_move') + '\n'
         source += '\nstatic void init(Uc8279State *s) {\n'
         for field, value in defaults(X3).values():
             source += f'    s->{field} = {value};\n'
