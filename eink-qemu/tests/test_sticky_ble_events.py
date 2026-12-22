@@ -36,3 +36,16 @@ class StickyBleEvents(boot.StockBootHarness):
                 self.assertEqual(self.read(BLE + 0x14) & END, 0)
                 self.command('clock_step 1')
                 self.assertEqual(self.read(BLE + 0x14) & END, END)
+
+    def test_nonoverlapping_events_queued_before_first_completion(self):
+        self.write(BLE + 0x0c, END)
+        self.program(0, 4, 1000)
+        self.program(1, 20, 1000)
+        self.command('clock_step 3000000')
+        self.assertEqual(self.read(BLE + 0x10), END)
+        self.assertEqual(self.read(TABLE) & 0x38, 0x18)
+        self.assertEqual(self.read(TABLE + 16) & 0x38, 0)
+        self.write(BLE + 0x18, END)
+        self.command('clock_step 6000000')
+        self.assertEqual(self.read(TABLE + 16) & 0x38, 0x18)
+        self.assertEqual(self.read(BLE + 0x10), END)
