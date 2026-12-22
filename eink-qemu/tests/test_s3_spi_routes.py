@@ -99,3 +99,13 @@ class StickyRoutes(boot.StockBootHarness):
         self.output(13, 101)
         self.command('clock_step 100000')
         self.assertFalse(self.qmp('qom-get', path=PANEL, property='busy'))
+
+    def test_keep_cs_between_transactions(self):
+        self.write(SPI2 + 0x20, (1 << 30) | 0x3e)
+        self.exchange(MOSI, 0)
+        self.assertFalse(self.read(GPIO + 0x3c) & CS)
+        # spi_master programs cs_keep_active for the *next* transfer.
+        self.write(SPI2 + 0x20, 0x3e)
+        self.assertFalse(self.read(GPIO + 0x3c) & CS)
+        self.exchange(MOSI, 0)
+        self.assertTrue(self.read(GPIO + 0x3c) & CS)
