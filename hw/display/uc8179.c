@@ -56,6 +56,7 @@
  * polarity follow UC8179c C0.6 pp31 and 28. The PLL table is inferred
  * from the seven-byte UC8279 family as on X3. Timing is uncalibrated.
  * No A4 identity or MTP dump is known. Those reads float high.
+ * A4 auto-measure (0x80/0x81) returns a fixed representative VCOM.
  * Power commands assert BUSY. Booster, VCOM and temperature settings are
  * accepted without electrical effects. Optical parameters remain approximate.
  *
@@ -121,7 +122,8 @@ struct Uc8179State {
     uint32_t busy_ms;       /* fixed DRF BUSY time; 0 = the frames' duration */
     bool uc8279_68;
     bool a4;
-    bool powered;
+    bool powered;           /* high-voltage drive enabled by PON */
+    bool power_cut;         /* A4 controller supply disconnected */
     bool gray3;
     uint16_t source_start, gate_start;
     int visible_w, visible_h;
@@ -141,6 +143,8 @@ struct Uc8179State {
     bool asleep;
     bool busy;
     bool refreshing;        /* BUSY belongs to a DRF */
+    bool measuring_vcom;
+    uint8_t measured_vcom;
     int64_t refresh_start_ns;
     uint64_t refreshes;     /* completed DRFs, and their BUSY time, since start */
     uint64_t refresh_ns;
@@ -148,6 +152,7 @@ struct Uc8179State {
     uint32_t pos;           /* byte index into the plane or LUT being written, or read index */
     uint8_t psr;            /* PSR byte 0 */
     uint8_t cdi;            /* CDI byte 0 */
+    bool old_written;       /* explicit baseline since the previous DRF */
     bool partial;           /* between PTIN and PTOUT */
     uint8_t lut[LUT_ROWS][LUT_LEN];
     uint8_t lut_n[LUT_ROWS];
@@ -213,6 +218,7 @@ static void uc8179_set_busy_us(Uc8179State *s, uint64_t us)
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     s->refreshing = false;
+    s->measuring_vcom = false;
     s->busy = true;
     qemu_set_irq(s->busy_n, 0);
     timer_mod(&s->busy_timer, now + MIN(us, (INT64_MAX - now) / 1000) * 1000);
@@ -226,6 +232,11 @@ static void uc8179_set_busy(Uc8179State *s, uint32_t ms)
 static void uc8179_busy_done(void *opaque)
 {
     Uc8179State *s = opaque;
+    if (s->measuring_vcom) {
+        /* The SDK reports 0x39..0x3c on a later batch of A4 panels. */
+        s->measured_vcom = 0x3a;
+        s->measuring_vcom = false;
+    }
     if (s->refreshing) {
         s->refreshing = false;
         s->refreshes++;
@@ -318,25 +329,30 @@ static int uc8279_lut_level(Uc8179State *s, int row, unsigned frame)
     return 0;
 }
 
-/* Gray3 uses a hold, a short black dose, a stronger black and a clear. */
-static bool uc8279c_gray3(Uc8179State *s)
+/* FreeInk measured 1%, 34%, 66% lightness at 2, 4, 5 white frames. */
+static void uc8279c_gray_response(Uc8179State *s)
 {
-    float gray = 0, black = 0, white = 0;
+    /* Interpolate the missing points of the nominal six-frame swing. */
+    static const float lift[] = { 0, .005f, .01f, .175f, .34f, .66f, 1 };
 
-    if (s->cdi & 3) {
-        return false;
-    }
-    for (int f = 0; f < s->anim_n; f++) {
-        const float *e = s->frames[f];
+    for (int k = 0; k < 4; k++) {
+        unsigned black = 0, white = 0;
 
-        if (e[0] || e[1] > 0) {
-            return false;
+        for (int f = 0; f < s->anim_n; f++) {
+            float *drive = &s->frames[f][k];
+
+            if (*drive < 0) {
+                black = white ? 1 : black + 1;
+                white = 0;
+            } else if (*drive > 0) {
+                /* The twelve-frame black reset pins the particles. */
+                if (black >= 12 && white + 1 < ARRAY_SIZE(lift)) {
+                    *drive *= 6 * (lift[white + 1] - lift[white]);
+                }
+                white++;
+            }
         }
-        gray -= e[1];
-        black -= e[2];
-        white += e[3];
     }
-    return gray > 0 && black > gray && white > 0;
 }
 
 static unsigned uc8279_lut_frames(Uc8179State *s)
@@ -349,9 +365,13 @@ static unsigned uc8279_lut_frames(Uc8179State *s)
         { 2, 3, 2, 3 },
         { 3, 2, 3, 2 },
     };
-    const uint8_t *row_of = rows[s->a4 ? s->cdi & 3 : 1];
+    unsigned ddx = s->a4 ? s->cdi & 3 : 1;
     unsigned frames = 0;
 
+    /* DDX=11: CrossPoint supplies OLD for holds, EEGO sends NEW alone. */
+    if (ddx == 3 && s->old_written) {
+        ddx = 1;
+    }
     for (int r = 0; r < LUT_ROWS; r++) {
         frames = MAX(frames, uc8279_row_frames(s, r));
     }
@@ -360,10 +380,13 @@ static unsigned uc8279_lut_frames(Uc8179State *s)
         int vcom = uc8279_lut_level(s, 0, f);
 
         for (int k = 0; k < 4; k++) {
-            int source = uc8279_lut_level(s, row_of[k], f);
+            int source = uc8279_lut_level(s, rows[ddx][k], f);
 
             s->frames[f][k] = level[vcom] - level[source];
         }
+    }
+    if (s->a4 && (s->cdi & 3) == 1 && s->lut_n[0] == 42) {
+        uc8279c_gray_response(s);
     }
     return frames;
 }
@@ -504,7 +527,7 @@ static void uc8179_run_frame(Uc8179State *s, int f)
     const float *e = s->frames[f];
     bool edges = bloom && (e[0] != e[1] || e[0] != e[2] || e[0] != e[3]);
 
-    /* Five black frames from white give the middle tone in Gray3. */
+    /* Gray3 uses five frames for mid-gray, then two more for light. */
     if (s->gray3) {
         step *= 0.6f;
     }
@@ -519,8 +542,8 @@ static void uc8179_run_frame(Uc8179State *s, int f)
             bool driven = fabsf(d) >= 0.5f;
 
             if (!s->ghosting) {
-                /* Gray3 uses the same middle dose after black or white. */
-                if (s->gray3 && f == 0 && c[x] == 1) {
+                /* Start the black dose at white, retain ink on top-ups. */
+                if (s->gray3 && f == 0 && c[x] == 1 && d < 0) {
                     k->p = 1;
                 }
                 k->p = ink_move(k->p, d * step, 0);
@@ -674,7 +697,8 @@ static uint64_t uc8179_refresh(Uc8179State *s)
     s->gray3 = false;
     if ((s->psr & PSR_REG) && (s->uc8279_68 || s->a4)) {
         frames = uc8279_lut_frames(s);
-        s->gray3 = s->a4 && uc8279c_gray3(s);
+        /* DDX=00 also covers the separate light-gray top-up pass. */
+        s->gray3 = s->a4 && !(s->cdi & 3);
     } else {
         frames = s->anim_n = s->psr & PSR_REG ?
                  uc8179_lut_frames(s) : uc8179_otp_frames(s);
@@ -690,6 +714,7 @@ static uint64_t uc8179_refresh(Uc8179State *s)
     if (s->cdi & CDI_N2OCP) {
         memcpy(s->ram[PLANE_OLD], s->ram[PLANE_NEW], sizeof(s->ram[PLANE_NEW]));
     }
+    s->old_written = false;
     uc8179_run_frames(s, s->animate ? now : -1);
     trace_uc8179_refresh(s->uc8279_68, s->psr, s->pll, s->partial,
                         frames, us, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
@@ -760,6 +785,12 @@ static void uc8179_command(Uc8179State *s, uint8_t c)
         s->rd = s->uc8279_68 ? uc8279_68_rev : uc8179_rev;
         s->rd_len = sizeof(uc8179_rev);
         break;
+    case 0x81:  /* VCOM value */
+        if (s->a4) {
+            s->rd = &s->measured_vcom;
+            s->rd_len = 1;
+        }
+        break;
     case 0xA2:
         if (s->a4) {
             break;
@@ -821,6 +852,14 @@ static void uc8179_data(Uc8179State *s, uint8_t v)
             }
         }
         break;
+    case 0x80:  /* Automatic VCOM measurement, AMVE and AMVT */
+        if (s->a4 && s->pos++ == 0 && s->powered && !s->busy &&
+            (v & 1)) {
+            /* The two settings measured by FreeInk take 4.7 and 9.4 s. */
+            uc8179_set_busy(s, 4700 * (1 + ((v >> 4) & 3)));
+            s->measuring_vcom = true;
+        }
+        break;
     case 0x50:
         if (s->pos++ == 0) {
             s->cdi = v;
@@ -841,6 +880,9 @@ static void uc8179_data(Uc8179State *s, uint8_t v)
                 height = s->win[3] - s->win[2] + 1;
             }
             if (wb && s->pos < wb * height) {
+                if (s->cmd == 0x10) {
+                    s->old_written = true;
+                }
                 s->ram[s->cmd == 0x10 ? PLANE_OLD : PLANE_NEW]
                       [y + s->pos / wb][x + s->pos % wb] = v;
                 s->pos++;
@@ -857,7 +899,7 @@ static void uc8179_data(Uc8179State *s, uint8_t v)
 
 static void uc8179_byte(Uc8179State *s, uint8_t v)
 {
-    if (s->in_reset || s->asleep) {
+    if (s->power_cut || s->in_reset || s->asleep) {
         return;
     }
     if (!s->dc) {
@@ -919,18 +961,25 @@ static void uc8179_set_sclk(void *opaque, int n, int level)
 {
     Uc8179State *s = UC8179(opaque);
     bool rise = level && !s->sclk;
+    bool fall = !level && s->sclk;
 
     s->sclk = level;
-    if (!rise || s->parent_obj.cs) {     /* CS is active low */
+    if (s->power_cut || s->parent_obj.cs) {     /* CS is active low */
         return;
     }
     if (uc8179_reading(s)) {
-        /* The host sampled the presented bit while SCL was low. */
+        /* A4 samples MOSI high, so keep the bit stable until SCLK falls. */
+        if (s->a4 ? !fall : !rise) {
+            return;
+        }
         if (++s->bits == 8) {
             s->bits = 0;
             s->pos++;
         }
     } else {
+        if (!rise) {
+            return;
+        }
         s->shift = (s->shift << 1) | s->sda_in;
         if (++s->bits == 8) {
             s->bits = 0;
@@ -965,8 +1014,13 @@ static int uc8179_set_cs(SSIPeripheral *dev, bool level)
 
 static void uc8179_reset_regs(Uc8179State *s)
 {
+    s->asleep = false;
+    s->cmd = s->pos = s->bits = s->shift = 0;
+    s->rd = NULL;
+    s->rd_len = 0;
     s->psr = 0x0F;      /* REG=0: OTP waveforms */
     s->cdi = 0x31;      /* N2OCP off */
+    s->old_written = false;
     s->partial = false;
     s->window_valid = false;
     s->visible_w = s->a4 ? A4_W : W;
@@ -982,35 +1036,53 @@ static void uc8179_reset_regs(Uc8179State *s)
     memset(s->lut_n, 0, sizeof(s->lut_n));
 }
 
+static void uc8179_abort(Uc8179State *s)
+{
+    timer_del(&s->busy_timer);
+    timer_del(&s->anim_timer);
+    s->measuring_vcom = false;
+    s->measured_vcom = 0;
+    s->refreshing = false;  /* cut short: not a completed refresh */
+    uc8179_busy_done(s);
+    qemu_set_irq(s->sda_out, 1);
+    if (s->anim_f < s->anim_n) {
+        double dt = s->anim_frame_us / 1e6;
+
+        /* Charge is integrated through the last completed frame. */
+        s->t_refresh = s->t_drift = s->anim_t0 + s->anim_f * dt;
+        s->anim_n = s->anim_f;
+        if (!s->power_cut && s->ghosting && s->drift && s->drift_s) {
+            s->drift_deadline = ceil((s->t_drift + 1) * 1e9);
+            timer_mod(&s->drift_timer, s->drift_deadline);
+        }
+    }
+}
+
 static void uc8179_set_rst(void *opaque, int n, int level)
 {
     Uc8179State *s = UC8179(opaque);
+
     if (!level) {
         s->in_reset = true;
-        timer_del(&s->busy_timer);
-        s->refreshing = false;  /* cut short: not a completed refresh */
-        uc8179_busy_done(s);
-        qemu_set_irq(s->sda_out, 1);
-        /* The panel stops being driven mid-refresh; idle drift resumes. */
-        if (s->anim_f < s->anim_n) {
-            double dt = s->anim_frame_us / 1e6;
-
-            /* Charge is integrated through the last completed frame. */
-            s->t_refresh = s->t_drift = s->anim_t0 + s->anim_f * dt;
-            if (s->ghosting && s->drift && s->drift_s) {
-                s->drift_deadline = ceil((s->t_drift + 1) * 1e9);
-                timer_mod(&s->drift_timer, s->drift_deadline);
-            }
-        }
-        timer_del(&s->anim_timer);
-        s->anim_n = s->anim_f;
+        uc8179_abort(s);
     } else if (s->in_reset) {
         s->in_reset = false;
-        s->asleep = false;
         uc8179_reset_regs(s);
-        s->cmd = 0;
-        s->bits = 0;
-        s->rd = NULL;
+    }
+}
+
+/* The latch removes controller power. RTC deep sleep keeps it supplied. */
+static void uc8279c_set_power(void *opaque, int n, int level)
+{
+    Uc8179State *s = UC8179(opaque);
+
+    s->power_cut = !level;
+    if (s->power_cut) {
+        uc8179_abort(s);
+        timer_del(&s->drift_timer);
+        uc8179_reset_regs(s);
+        /* Controller RAM is volatile. The ink and lifetime counters stay. */
+        memset(s->ram, 0xff, sizeof(s->ram));
     }
 }
 
@@ -1101,6 +1173,9 @@ static void uc8179_realize(SSIPeripheral *d, Error **errp)
     }
     qdev_init_gpio_in_named(dev, uc8179_set_dc, "dc", 1);
     qdev_init_gpio_in_named(dev, uc8179_set_rst, "rst", 1);
+    if (s->a4) {
+        qdev_init_gpio_in_named(dev, uc8279c_set_power, "power", 1);
+    }
     qdev_init_gpio_in_named(dev, uc8179_set_sclk, "sclk", 1);
     qdev_init_gpio_in_named(dev, uc8179_set_sda, "sda", 1);
     qdev_init_gpio_out_named(dev, &s->busy_n, "busy", 1);
