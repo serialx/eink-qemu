@@ -1005,8 +1005,6 @@ static void esp32s3_machine_init(MachineState *machine)
         } stubs[] = {
             /* Wi-Fi MAC: hal_init waits for bit 0 after a reset write */
             { 0x60033000, 0x1000, { 0xD14 }, { 1u << 0 }, 1, false },
-            /* BLE controller clock ready. No RF activity. */
-            { 0x60042000, 0x1000, { 0 }, { BIT(15) }, 1, true },
             /* LEDC clock and duty readback, with no audible buzzer. */
             { DR_REG_LEDC_BASE, 0x1000, { 0 }, { 0 }, 0, true },
         };
@@ -1033,7 +1031,14 @@ static void esp32s3_machine_init(MachineState *machine)
         DeviceState *ble = qdev_new("misc.esp32s3.ble");
 
         object_property_add_child(OBJECT(ss), "ble", OBJECT(ble));
+        qdev_prop_set_bit(ble, "low-power", sticky);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(ble), &error_fatal);
+        if (sticky) {
+            sysbus_mmio_map(SYS_BUS_DEVICE(ble), 1, 0x60042000);
+            sysbus_connect_irq(SYS_BUS_DEVICE(ble), 0,
+                               qdev_get_gpio_in(intmatrix_dev,
+                                                ETS_RWBLE_INTR_SOURCE));
+        }
         memory_region_add_subregion_overlap(sys_mem, 0x60031000,
                                             sysbus_mmio_get_region(SYS_BUS_DEVICE(ble), 0), 1);
     }
