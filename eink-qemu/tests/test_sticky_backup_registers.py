@@ -29,3 +29,22 @@ class StickyBackupRegisters(boot.StockBootHarness):
         self.write(BASE, self.read(BASE) | (1 << 4))
         self.assertEqual(self.read(RAM), 0xabcdef01)
         self.assertEqual(self.read(BASE + 0x1c), 0)
+
+    def test_async_driver_sees_done_on_both_cores(self):
+        # S3 interrupt source 97 is bit 1 of interrupt status word 3.
+        def pending(expected):
+            self.assertEqual(self.read(BASE + 0x20), expected)
+            for matrix in (0x600c2198, 0x600c2998):
+                self.assertEqual(self.read(matrix) & 2, expected << 1)
+
+        self.write(BASE, SAVE_ONE | START)
+        self.assertEqual(self.read(BASE + 0x1c), 1)
+        pending(0)
+        self.write(BASE + 0x24, 1)
+        pending(1)
+        self.write(BASE + 0x24, 0)
+        pending(0)
+        self.write(BASE + 0x24, 1)
+        pending(1)
+        self.write(BASE + 0x28, 1)
+        pending(0)
