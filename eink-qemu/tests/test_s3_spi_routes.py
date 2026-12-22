@@ -115,3 +115,11 @@ class StickyRoutes(boot.StockBootHarness):
         self.write(0x600c0020, 1 << 16)
         self.write(0x600c0020, 0)
         self.assertEqual(self.read(SPI3 + 0x20) & 0x3f, 0x3e)
+
+    def test_spi3_clock_off(self):
+        self.write(0x600c0018, 0xfffeffff)
+        self.write(SPI3 + 0x10, MOSI)
+        self.write(SPI3 + 0x1c, 7)
+        self.write(SPI3, 1 << 24)
+        self.command('clock_step 100000')
+        self.assertFalse(self.read(SPI3 + 0x3c) & (1 << 12))
