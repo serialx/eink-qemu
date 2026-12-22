@@ -16,6 +16,8 @@ from touchmap import configure_x4c, inspect_flash, launch_options, machine_optio
 here = os.path.dirname(os.path.abspath(__file__))
 img, sd, log, steps = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 machine, offline = inspect_flash(img)
+if machine == "x4c" and any(step.split(":")[:2] == ["press", "home"] for step in steps):
+    sys.exit("X4 Classic has no Home key")
 qemu = os.path.join(here, "..", "build", "qemu-system-riscv32" if machine in ("x3", "x4") else "qemu-system-xtensa")
 if not os.path.exists(qemu):    # release archives have the binaries in bin/
     qemu = os.path.join(here, "..", "bin", os.path.basename(qemu))
@@ -24,7 +26,10 @@ touch = "gslx680" if machine == "eego_a4" else "gt911"
 sock = f"/tmp/eink-qemu-{os.getpid()}.sock"
 if not os.path.exists(sd):
     subprocess.run([sys.executable, os.path.join(here, "mksd.py"), sd], check=True)
+if os.path.lexists(img + ".run"):
+    os.unlink(img + ".run")
 subprocess.run(["cp", img, img + ".run"], check=True)
+os.chmod(img + ".run", os.stat(img + ".run").st_mode | 0o200)
 icount_shift = 2 if machine == "picco" else 0
 machine_args, panel = machine_options(machine)
 if machine == "x4c":

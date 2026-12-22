@@ -38,6 +38,7 @@ case "${TURBO:-0}" in
     0|1) ;;
     *) echo 'TURBO must be 0 or 1' >&2; exit 2 ;;
 esac
+rm -f "$flash.run"
 cp "$flash" "$flash.run"
 chmod u+w "$flash.run"
 timing=(-icount "shift=$shift_bits,sleep=${RUN_NODE_SLEEP:-on}")
