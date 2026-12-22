@@ -78,7 +78,7 @@ for its Home and memory report; opening a book on a blank card:
       wait-screen press:confirm 'wait-log:Page render' shot:opened heap:opened
 
 (Home has Browse Files selected: the first confirm opens the file list, the
-second its first book.) Stock Xteink firmware turns itself off unless Power
+second its first book.) Stock X4 Pro firmware turns itself off unless Power
 is held at boot: add --power-hold 3000. Each step prints one JSON record on
 stdout; the run directory (printed in the first record, default
 eink-qemu-out/<time>-<name>, linked from eink-qemu-out/latest) keeps
