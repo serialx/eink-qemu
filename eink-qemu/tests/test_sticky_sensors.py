@@ -145,3 +145,107 @@ class Gauge(SensorBus):
         self.assertEqual(self.word(0x3a) & 0x406, 6)
         self.assertEqual(self.word(0x12), 700)
         self.assertEqual(self.word(0x10), 560)
+
+
+class Environment(SensorBus):
+    extra_qemu_args = ['-device', 'sht4x,address=0x44,id=climate']
+
+    def sample(self):
+        data = self.transfer(0x44, count=6)
+        for i in (0, 3):
+            crc = 255
+            for byte in data[i:i + 3]:
+                crc ^= byte
+                for _ in range(8):
+                    crc = ((crc << 1) & 255) ^ (0x31 if crc & 128 else 0)
+            self.assertEqual(crc, 0)
+        return int.from_bytes(data[:2], 'big'), int.from_bytes(data[3:5], 'big')
+
+    def test_measurement(self):
+        for cmd, us in [(0xfd, 6900), (0xf6, 3700), (0xe0, 1300),
+                        (0x39, 1000000), (0x2f, 1000000), (0x1e, 1000000),
+                        (0x32, 100000), (0x24, 100000), (0x15, 100000)]:
+            with self.subTest(cmd=cmd):
+                self.transfer(0x44, [cmd])
+                self.command(f'clock_step {us * 1000 - 1}')
+                self.transfer(0x44, count=6, nack=True)
+                self.transfer(0x44, [0xfd], nack=True)
+                self.command('clock_step 1')
+                temp, rh = self.sample()
+                self.assertAlmostEqual(175 * temp / 65535 - 45, 23, places=2)
+                self.assertAlmostEqual(125 * rh / 65535 - 6, 45, places=2)
+                self.transfer(0x44, count=6, nack=True)
+
+    def test_serial_reset_and_environment(self):
+        self.transfer(0x44, [0x89])
+        self.assertEqual(self.sample(), (0x5348, 0x5440))
+        self.transfer(0x44, [0x89])
+        self.transfer(0x44, [0x94])
+        self.transfer(0x44, nack=True)
+        self.command('clock_step 1000000')
+        self.transfer(0x44, count=6, nack=True)
+        for name, value in [('temperature-mc', -5500), ('humidity-mpct', 98700)]:
+            self.qmp('qom-set', path='/machine/peripheral/climate',
+                     property=name, value=value)
+        self.transfer(0x44, [0xfd])
+        self.command('clock_step 10000000')
+        temp, rh = self.sample()
+        self.assertAlmostEqual(175 * temp / 65535 - 45, -5.5, places=2)
+        self.assertAlmostEqual(125 * rh / 65535 - 6, 98.7, places=2)
+
+
+class Motion(SensorBus):
+    extra_qemu_args = ['-device', 'lsm6ds3,address=0x6a,id=motion']
+
+    def axis(self, name, value):
+        self.qmp('qom-set', path='/machine/peripheral/motion',
+                 property=name, value=value)
+
+    def reg(self, reg, n=1):
+        return self.transfer(0x6a, [reg], n)
+
+    def test_seeed_rotation(self):
+        self.assertEqual(self.reg(0x0f), b'\x6a')
+        self.assertEqual(self.reg(0x12), b'\x04')
+        self.assertEqual(self.reg(0x1e), b'\x00')
+        self.transfer(0x6a, [0x10, 0x4a, 0x40, 0x44])
+        self.assertEqual(self.reg(0x1e), b'\x07')
+        self.assertEqual(self.reg(0x20, 14), bytes(10) + bytes.fromhex('fb df 00 00'))
+        self.assertEqual(self.reg(0x1e), b'\x00')
+        self.command('clock_step 10000000')
+        self.assertEqual(self.reg(0x1e), b'\x03')
+        for x, y in [(-1000, 0), (0, 1000), (1000, 0)]:
+            self.axis('accel-x-mg', x)
+            self.axis('accel-y-mg', y)
+            self.command('clock_step 10000000')
+            data = self.reg(0x28, 6)
+            for i, mg in enumerate((x, y, 0)):
+                raw = int.from_bytes(data[2*i:2*i+2], 'little', signed=True)
+                self.assertAlmostEqual(raw * 0.122, mg, delta=0.062)
+
+    def test_freeink_ranges_and_bdu(self):
+        self.axis('gyro-x-mdps', 280000)
+        self.axis('gyro-y-mdps', -87500)
+        self.transfer(0x6a, [0x10, 0x40, 0x40, 0x44])
+        self.assertEqual(self.reg(0x22, 6), bytes.fromhex('00 7d f0 d8 00 00'))
+        low = self.reg(0x2a)
+        self.axis('accel-y-mg', 1000)
+        self.command('clock_step 10000000')
+        self.assertEqual(low + self.reg(0x2b), (-16393).to_bytes(2, 'little', signed=True))
+        self.command('clock_step 10000000')
+        for fs, value in enumerate((16393, 2049, 8197, 4098)):
+            self.transfer(0x6a, [0x10, 0x40 | fs << 2])
+            self.assertEqual(self.reg(0x2a, 2), value.to_bytes(2, 'little'))
+        for fs, value in [(2, 32767), (0, 32000), (4, 16000), (8, 8000), (12, 4000)]:
+            self.transfer(0x6a, [0x11, 0x40 | fs])
+            self.assertEqual(self.reg(0x22, 2), value.to_bytes(2, 'little'))
+
+    def test_configuration_and_reset(self):
+        self.transfer(0x6a, [0x5b, 0x22, 0x33, 0x44, 0x55])
+        self.assertEqual(self.reg(0x5b, 4), bytes.fromhex('22 33 44 55'))
+        self.assertEqual(self.reg(0x3a, 2), b'\x00\x10')
+        self.transfer(0x6a, [0x12, 0])
+        self.assertEqual(self.reg(0x0f, 2), b'\x6a\x6a')
+        self.transfer(0x6a, [0x12, 1])
+        self.assertEqual(self.reg(0x12), b'\x04')
+        self.assertEqual(self.reg(0x5b, 4), bytes(4))
