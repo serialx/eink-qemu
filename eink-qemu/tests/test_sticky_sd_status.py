@@ -23,3 +23,9 @@ class StickyCommandStatus(card.StickyCard):
     def test_bad_command_crc_is_reported_once(self):
         sequence = [(0, 0, 0x95), (59, 1, 0x83), (59, 1, 0x81), (59, 1, 0x83)]
         self.assertEqual([self.send_crc(*c) for c in sequence], [1, 1, 9, 1])
+
+    def test_corrupt_command_cannot_disable_crc(self):
+        sequence = [(0, 0, 0x95), (59, 1, 0x83), (59, 0, 0x93),
+                    (58, 0, 0xff), (59, 0, 0x91), (59, 0, 0x93)]
+        self.assertEqual([self.send_crc(*c) for c in sequence],
+                         [1, 1, 9, 9, 1, 1])
