@@ -193,7 +193,7 @@ static int rr_cpu_count(void)
 
 typedef struct RRTurn {
     int64_t grace_end;
-    bool interleave;
+    int64_t interleave_end;
 } RRTurn;
 
 static uint32_t rr_grace_ns(CPUState *cpu)
@@ -225,16 +225,22 @@ static bool rr_extend_turn(CPUState *cpu, RRTurn *turn)
     uint32_t ns = rr_grace_ns(cpu);
     int64_t now;
 
-    if (turn->interleave) {
+    if (turn->interleave_end) {
         CPUState *other;
 
-        /* Leave short turns once both CPUs are outside critical sections. */
+        /*
+         * A prolonged masked wait (e.g. light sleep) gets ordinary turns
+         * after the deadline. Rearm only once all CPUs are unmasked.
+         */
+        if (ns) {
+            return false;
+        }
         CPU_FOREACH(other) {
             if (other != cpu && rr_grace_ns(other)) {
                 return false;
             }
         }
-        turn->interleave = ns != 0;
+        turn->interleave_end = 0;
         return false;
     }
     if (!ns) {
@@ -250,7 +256,7 @@ static bool rr_extend_turn(CPUState *cpu, RRTurn *turn)
     }
 
     /* A masked spin wait must let its peer make progress. */
-    turn->interleave = true;
+    turn->interleave_end = now + SCALE_MS;
     return false;
 }
 
@@ -365,7 +371,8 @@ static void *rr_cpu_thread_fn(void *arg)
                 int64_t budget = cpu_budget;
                 int r;
 
-                if (turn.interleave && rr_peer_active(cpu)) {
+                if (turn.interleave_end && icount_get() < turn.interleave_end &&
+                    rr_peer_active(cpu)) {
                     budget = MIN(budget, icount_round(2 * SCALE_US));
                 }
                 bql_unlock();
