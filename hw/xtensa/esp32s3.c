@@ -1724,8 +1724,8 @@ static void eego_machine_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
     static GlobalProperty globals[] = {
-        /* About 2.5 V at GPIO10 for a 3.9 V cell and a 1.559 divider. */
-        { "misc.esp32s3.sens", "adc_raw", "2740" },
+        /* About 2.54 V at GPIO10 for a 3.95 V cell and a 1.559 divider. */
+        { "misc.esp32s3.sens", "adc_raw", "2780" },
     };
 
     reader_machine_defaults(mc);
