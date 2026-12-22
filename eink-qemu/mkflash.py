@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
 """Compose emulator flash from a release app, merged image, build dir, or dump.
 
-A release app gets the bundled bootloader and a partition table: Arduino-ESP32's
-16 MB default (boot/partitions.csv), the Picco's stock layout with --machine
-picco, or the firmware's own with --partitions (CSV or binary, read and checked
-as ESP-IDF's gen_esp32part.py does). The app goes to ESP-IDF's boot-default
-slot: the factory partition, else the lowest OTA slot. The only
-firmware-specific step is CrossPoint's (profiles/crosspoint.json): its X3 build
-expects a cached device type in NVS, written only into CrossPoint images.
+Standalone apps use the board's bundled table unless --partitions is given.
+Merged images retain their own layout. Full dumps pass through unchanged.
 
 Only Python's standard library is needed. App bytes are never modified.
 """
@@ -15,6 +10,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import struct
 import sys
 import zlib
@@ -35,13 +31,30 @@ ENTRY = struct.Struct("<2sBBII16sI")
 FLAGS = {"encrypted": 1, "readonly": 2}
 
 
+def flash_size(machine):
+    return 2 * FLASH_SIZE if machine == "sticky" else FLASH_SIZE
+
+
+def device(path, chip, length=0):
+    tokens = {t.lower() for t in re.split("[^a-zA-Z0-9]+", Path(path).name)}
+    if length > FLASH_SIZE:
+        return "sticky"
+    if chip == 5:
+        return "x4" if "x4" in tokens and "x3" not in tokens else "x3"
+    if "picco" in tokens:
+        return "picco"
+    if "sticky" in tokens:
+        return "sticky"
+    return "eego_a4" if {"eego", "eegoread"} & tokens else "x4pro"
+
+
 def detect_chip(data, machine=None):
     if len(data) < 24 or data[0] != 0xE9:
         raise ValueError("expected an ESP image header (0xE9 magic, at least 24 bytes)")
     chip = struct.unpack_from("<H", data, 12)[0]
     if chip not in CHIPS:
         raise ValueError(f"unsupported ESP chip ID {chip}; expected 5 (C3) or 9 (S3)")
-    if machine and {"x3": 5, "x4": 5, "x4pro": 9, "picco": 9}.get(machine) != chip:
+    if machine and {"x3": 5, "x4": 5, "x4pro": 9, "picco": 9, "eego_a4": 9, "sticky": 9}.get(machine) != chip:
         raise ValueError(f"--machine {machine} conflicts with {CHIPS[chip][1]} image")
     return chip
 
@@ -68,15 +81,15 @@ def _parse_int(text, keywords=None):
         return keywords[text.lower()]
 
 
-def verify_partitions(parts):
-    """ESP-IDF's table rules (gen_esp32part.py's verify), and 16 MiB flash.
+def verify_partitions(parts, capacity=FLASH_SIZE):
+    """ESP-IDF's table rules (gen_esp32part.py's verify), and board capacity.
     Each part is (name bytes, type, subtype, offset, size, flags)."""
     if not parts:
         raise ValueError("empty partition table")
     for name, kind, subtype, offset, size, flags in parts:
         label = name.decode(errors="replace")
-        if not size or offset + size > FLASH_SIZE:
-            raise ValueError(f"partition '{label}' ({size:#x} bytes at {offset:#x}) lies outside 16 MiB flash")
+        if not size or offset + size > capacity:
+            raise ValueError(f"partition '{label}' ({size:#x} bytes at {offset:#x}) lies outside {capacity >> 20} MiB flash")
         align = 0x10000 if kind == 0 else 0x1000
         if offset % align:
             raise ValueError(f"partition '{label}' offset {offset:#x} is not aligned to {align:#x}")
@@ -102,7 +115,7 @@ def verify_partitions(parts):
         raise ValueError("the OTA data partition must have size 0x2000")
 
 
-def partition_table(path=BOOT_DIR / "partitions.csv", text=None):
+def partition_table(path=BOOT_DIR / "partitions.csv", text=None, capacity=FLASH_SIZE):
     """Encode a partition CSV in ESP-IDF's binary format, reading it as
     gen_esp32part.py does: fields split at every comma (no quoting), named or
     numeric types and subtypes in any case, int(x, 0) numbers with K/M
@@ -160,7 +173,7 @@ def partition_table(path=BOOT_DIR / "partitions.csv", text=None):
         except ValueError as error:
             raise ValueError(f"partition CSV line {number}: {error}") from None
         parts.append((label, kind, subtype, offset, size, bits))
-    verify_partitions(parts)
+    verify_partitions(parts, capacity)
     result = bytearray()
     for label, kind, subtype, offset, size, bits in parts:
         result.extend(ENTRY.pack(b"\xaa\x50", kind, subtype, offset, size, label, bits))
@@ -170,18 +183,18 @@ def partition_table(path=BOOT_DIR / "partitions.csv", text=None):
     return bytes(result).ljust(TABLE_SIZE, b"\xff")
 
 
-def read_partition_file(path):
+def read_partition_file(path, capacity=FLASH_SIZE):
     """A partition table file: a CSV or ESP-IDF's binary table."""
     data = Path(path).read_bytes()
     if data[:2] == b"\xaa\x50":
         table = data[:TABLE_SIZE].ljust(TABLE_SIZE, b"\xff")
     else:
-        table = partition_table(text=data.decode("utf-8"))
-    read_partitions(table)
+        table = partition_table(text=data.decode("utf-8"), capacity=capacity)
+    read_partitions(table, capacity)
     return table
 
 
-def read_partitions(table):
+def read_partitions(table, capacity=FLASH_SIZE):
     """Decode a binary partition table and check it with ESP-IDF's rules."""
     if not table or len(table) > 0x1000 or len(table) % ENTRY.size:
         raise ValueError("invalid partition table size")
@@ -198,7 +211,7 @@ def read_partitions(table):
         if magic != b"\xaa\x50":
             raise ValueError("invalid partition entry (bad magic)")
         parts.append((name.split(b"\0")[0], kind, subtype, offset, size, flags))
-    verify_partitions(parts)
+    verify_partitions(parts, capacity)
     return [(kind, subtype, offset, size) for _, kind, subtype, offset, size, _ in parts]
 
 
@@ -223,7 +236,8 @@ def compose(app, boot, table, machine=None):
         raise ValueError("bootloader and app chips differ")
     if len(boot) > TABLE_OFFSET:
         raise ValueError("bootloader overlaps partition table")
-    entries = read_partitions(table)
+    capacity = flash_size(machine)
+    entries = read_partitions(table, capacity)
     target = app_partition(entries, machine == "picco")
     if target is None:
         raise ValueError("the partition table has no " + ("ota_0 app" if machine == "picco" else "factory or OTA app") + " partition")
@@ -231,7 +245,7 @@ def compose(app, boot, table, machine=None):
     if len(app) > app_size:
         raise ValueError(f"app ({len(app)} bytes) exceeds its partition ({app_size:#x} bytes at "
                          f"{app_offset:#x}); give the firmware's own table with --partitions")
-    flash = bytearray(b"\xff" * FLASH_SIZE)
+    flash = bytearray(b"\xff" * capacity)
     flash[:len(boot)] = boot
     flash[TABLE_OFFSET:TABLE_OFFSET + len(table)] = table
     flash[app_offset:app_offset + len(app)] = app
@@ -267,54 +281,66 @@ def build_files(directory):
     if not app.is_file():
         app = unique([p for p in files if p.suffix == ".bin" and p != boot
                       and not p.match("partition*.bin")], "app .bin")
-    return app.read_bytes(), boot.read_bytes(), table.read_bytes()
+    return app, boot.read_bytes(), table.read_bytes()
 
 
 def make_flash(source, machine=None, partitions=None):
     source = Path(source)
-    table = read_partition_file(partitions) if partitions else None
     if source.is_dir():
-        app, boot, own = build_files(source)
-        return compose(app, boot, table or own, machine=machine)
+        path, boot, own = build_files(source)
+        app = path.read_bytes()
+        board = machine or device(path, detect_chip(app), len(app))
+        table = read_partition_file(partitions, flash_size(board)) if partitions else own
+        return compose(app, boot, table, machine=board)
     data = source.read_bytes()
-    whole = len(data) == FLASH_SIZE or data[TABLE_OFFSET:TABLE_OFFSET + 2] == b'\xaa\x50'
+    dump = len(data) in (FLASH_SIZE, 2 * FLASH_SIZE)
+    if dump and not machine:
+        # Encrypted dumps may have no readable header.
+        chip = 5 if data[0] == 0xE9 and data[12:14] == b"\x05\x00" else 9
+    else:
+        chip = detect_chip(data, machine)
+    board = machine or device(source, chip, len(data))
+    capacity = flash_size(board)
+    if len(data) > capacity:
+        raise ValueError(f"firmware exceeds {capacity >> 20} MiB flash on {board}")
+    table = read_partition_file(partitions, capacity) if partitions else None
+    whole = dump or data[TABLE_OFFSET:TABLE_OFFSET + 2] == b'\xaa\x50'
     if whole and table:
         raise ValueError("--partitions is for an app .bin or a build directory; "
                          "a merged image or flash dump has its own table")
-    if len(data) == FLASH_SIZE:
+    if dump:
         # Dumps may be encrypted or have no boot header. Preserve every byte.
-        if machine:
-            detect_chip(data, machine)
-        return data
-    chip = detect_chip(data, machine)
+        if chip == 5 and board == "sticky":
+            raise ValueError("firmware exceeds 16 MiB flash on ESP32-C3")
+        return data.ljust(capacity, b"\xff")
+    detect_chip(data, board)
     if data[TABLE_OFFSET:TABLE_OFFSET + 2] == b'\xaa\x50':
-        if len(data) > FLASH_SIZE:
-            raise ValueError('merged firmware exceeds 16 MiB flash')
         if len(data) < TABLE_OFFSET + TABLE_SIZE:
             raise ValueError('truncated merged firmware partition table')
-        entries = read_partitions(data[TABLE_OFFSET:TABLE_OFFSET + TABLE_SIZE])
+        entries = read_partitions(data[TABLE_OFFSET:TABLE_OFFSET + TABLE_SIZE], capacity)
         apps = [offset for kind, subtype, offset, size in entries
                 if kind == 0 and offset + 24 <= len(data) and data[offset] == 0xE9
                 and struct.unpack_from('<H', data, offset + 12)[0] == chip]
         if not apps:
             raise ValueError('merged firmware has no matching application image')
         # Preserve the bundled bootloader, partition layout, and all app/data bytes.
-        return data.ljust(FLASH_SIZE, b'\xff')
+        return data.ljust(capacity, b'\xff')
     boot = (BOOT_DIR / f"bootloader-{CHIPS[chip][1]}.bin").read_bytes()
     if table is None:
-        table = partition_table(BOOT_DIR / ("partitions-picco.csv" if machine == "picco" else "partitions.csv"))
-    return compose(data, boot, table, machine)
+        layout = {"picco": "partitions-picco.csv", "eego_a4": "partitions-eego-a4.csv"}
+        table = partition_table(BOOT_DIR / layout.get(board, "partitions.csv"))
+    return compose(data, boot, table, board)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, help="app or merged .bin, build directory, or 16 MiB image")
+    parser.add_argument("source", type=Path, help="app or merged .bin, build directory, or 16/32 MiB image")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--machine", choices=("x3", "x4", "x4pro", "picco"),
+    parser.add_argument("--machine", choices=("x3", "x4", "x4pro", "picco", "eego_a4", "sticky"),
                         help="select the board's app layout and check the detected chip")
     parser.add_argument("--partitions", type=Path, metavar="CSV|BIN",
                         help="partition table for an app or build directory (default: "
-                             "Arduino-ESP32's 16 MB table; the Picco's stock layout for picco)")
+                             "the bundled layout for this board)")
     args = parser.parse_args()
     try:
         image = make_flash(args.source, args.machine, args.partitions)
