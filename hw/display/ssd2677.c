@@ -53,6 +53,7 @@ struct Ssd2677State {
     QEMUTimer busy_timer;
     uint32_t busy_ms, pon_ms, pof_ms, frame_us;
     bool portrait, redraw;
+    bool power_cut; /* external VDD, independent of the 0x04 booster command */
     bool in_reset, asleep, powered, refreshing;
     int64_t refresh_start_ns;
     uint64_t refreshes, refresh_ns;
@@ -341,7 +342,7 @@ static void ssd2677_data(Ssd2677State *s, uint8_t data)
 
 static bool ssd2677_reading(Ssd2677State *s)
 {
-    return s->dc && !s->in_reset && !s->asleep &&
+    return s->dc && !s->power_cut && !s->in_reset && !s->asleep &&
            (s->cmd == 0x70 || s->cmd == 0x40);
 }
 
@@ -359,7 +360,8 @@ static uint32_t ssd2677_transfer(SSIPeripheral *dev, uint32_t data)
 {
     Ssd2677State *s = SSD2677(dev);
 
-    if (s->in_reset || s->asleep || timer_pending(&s->busy_timer)) {
+    if (s->power_cut || s->in_reset || s->asleep ||
+        timer_pending(&s->busy_timer)) {
         return 0;
     }
     if (!s->dc) {
@@ -391,7 +393,7 @@ static void ssd2677_set_sclk(void *opaque, int n, int level)
         return;
     }
     s->sclk = level;
-    if (s->parent_obj.cs || s->in_reset || s->asleep) {
+    if (s->parent_obj.cs || s->power_cut || s->in_reset || s->asleep) {
         return;
     }
     if (ssd2677_reading(s)) {
@@ -455,6 +457,10 @@ static void ssd2677_set_rst(void *opaque, int n, int level)
 {
     Ssd2677State *s = SSD2677(opaque);
 
+    if (s->power_cut) {
+        s->in_reset = !level;
+        return;
+    }
     if (!level) {
         timer_del(&s->busy_timer);
         s->in_reset = true;
@@ -465,6 +471,27 @@ static void ssd2677_set_rst(void *opaque, int n, int level)
         s->in_reset = false;
         ssd2677_busy(s, 2000);
     }
+}
+
+static void ssd2677_set_power(void *opaque, int n, int level)
+{
+    Ssd2677State *s = SSD2677(opaque);
+
+    if (s->power_cut == !level) {
+        return;
+    }
+    s->power_cut = !level;
+    if (s->power_cut) {
+        /* Discard the unfinished frame, keeping the pigment on the glass. */
+        timer_del(&s->busy_timer);
+        ssd2677_reset_regs(s);
+        s->shift = s->bank = 0;
+        memset(s->args, 0, sizeof(s->args));
+        memset(s->lut, 0, sizeof(s->lut));
+        memset(s->ram, 0xff, sizeof(s->ram));
+        qemu_set_irq(s->sda_out, 1);
+    }
+    qemu_set_irq(s->busy_n, s->power_cut || !s->in_reset);
 }
 
 static bool ssd2677_update_display(void *opaque)
@@ -500,6 +527,7 @@ static void ssd2677_realize(SSIPeripheral *d, Error **errp)
     s->con = qemu_graphic_console_create(dev, 0, &ssd2677_ops, s);
     qemu_console_resize(s->con, s->portrait ? H : W, s->portrait ? W : H);
     timer_init_ns(&s->busy_timer, QEMU_CLOCK_VIRTUAL, ssd2677_busy_done, s);
+    qdev_init_gpio_in_named(dev, ssd2677_set_power, "power", 1);
     qdev_init_gpio_in_named(dev, ssd2677_set_dc, "dc", 1);
     qdev_init_gpio_in_named(dev, ssd2677_set_rst, "rst", 1);
     qdev_init_gpio_in_named(dev, ssd2677_set_sclk, "sclk", 1);
@@ -520,7 +548,7 @@ static bool ssd2677_get_busy(Object *obj, Error **errp)
 {
     Ssd2677State *s = SSD2677(obj);
 
-    return s->in_reset || timer_pending(&s->busy_timer);
+    return !s->power_cut && (s->in_reset || timer_pending(&s->busy_timer));
 }
 
 static void ssd2677_get_refreshes(Object *obj, Visitor *v, const char *name,
