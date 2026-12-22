@@ -40,7 +40,6 @@ config XTENSA_ESP32S3
     select SSI
     select UC8179
     select SSD1677
-    select BQ27220
     select SSI_M25P80
     select UNIMP
     select OPENCORES_ETH
@@ -50,7 +49,11 @@ config XTENSA_ESP32S3
     select ESP_RGB
     select BM8563
     select CW2017
+<<<<<<< HEAD
     select GSLX680
+=======
+    select BQ27220
+>>>>>>> serialx/a4st-sensors
     select GT911
     select QMI8658
     select SGM41562

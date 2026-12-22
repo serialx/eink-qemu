@@ -1,0 +1,147 @@
+"""I2C protocol checks using the X4 Pro's S3 controller without firmware."""
+from importlib import import_module
+
+boot = import_module('eink-qemu.tests.test_x4pro_boot')
+
+
+class SensorBus(boot.StockBootHarness):
+    base = 0x60027000
+
+    def transfer(self, address, data=(), count=0, nack=False):
+        base = self.base
+        self.write(base + 0x24, 0xffff)
+        self.write(base + 0x18, 3 << 12)
+        self.write(base + 0x18, 0)
+        start, write, read, stop = 6 << 11, (1 << 11) | 256, 3 << 11, 2 << 11
+        ops = []
+        if data or not count:
+            self.write(base + 0x1c, address << 1)
+            for byte in data:
+                self.write(base + 0x1c, byte)
+            ops.extend((start, write | (1 + len(data))))
+        if count:
+            self.write(base + 0x1c, (address << 1) | 1)
+            ops.extend((start, write | 1, read | 1024 | count))
+        for i, op in enumerate(ops + [stop]):
+            self.write(base + 0x58 + 4 * i, op)
+        self.write(base + 4, 1 << 5)
+        self.assertEqual(bool(self.read(base + 0x20) & 1024), nack, hex(address))
+        if not nack:
+            return bytes(self.read(base + 0x1c) for _ in range(count))
+
+
+class Touch(SensorBus):
+    base = 0x60013000
+    path = '/machine/gt911'
+
+    def setUp(self):
+        super().setUp()
+        for line in ('power', 'rst'):
+            self.command(f'set_irq_in {self.path} {line} 0 1')
+
+    def test_track_id_and_point(self):
+        self.qmp('qom-set', path=self.path, property='touch', value='333,678')
+        self.assertEqual(self.transfer(0x5d, [0x81, 0x4e], 9),
+                         bytes.fromhex('81 00 4d 01 a6 02 20 00 00'))
+
+
+class StickyTouch(Touch):
+    extra_qemu_args = ['-global', 'gt911.coords-at-byte0=on']
+
+    def test_point_and_config(self):
+        self.qmp('qom-set', path=self.path, property='touch', value='333,678')
+        self.assertEqual(self.transfer(0x5d, [0x81, 0x50], 8),
+                         bytes.fromhex('4d 01 a6 02 20 00 00 00'))
+        self.assertEqual(self.transfer(0x5d, [0x81, 0x46], 4),
+                         bytes.fromhex('e0 01 20 03'))
+        self.transfer(0x5d, [0x81, 0, 1])
+        self.assertEqual(self.transfer(0x5d, [0x81, 0], 1), bytes(1))
+
+    def test_reset_sleep_and_doze(self):
+        def wire(name, level):
+            self.command(f'set_irq_in {self.path} {name} 0 {level}')
+
+        wire('rst', 0)
+        wire('int-in', 1)
+        wire('rst', 1)
+        wire('int-in', 0)
+        self.transfer(0x5d, nack=True)
+        self.transfer(0x14, [0x80, 0x40, 5])
+        self.transfer(0x14, nack=True)
+        wire('int-in', 1)
+        self.transfer(0x14, [0x80, 0x40, 8])
+        self.assertEqual(self.transfer(0x14, [0x81, 0x40], 4), b'GEST')
+        for point in ('12,45', 'up', '12,45'):
+            self.qmp('qom-set', path=self.path, property='touch', value=point)
+        self.assertEqual(self.transfer(0x14, [0x81, 0x4b], 1), b'\xcc')
+        self.transfer(0x14, [0x80, 0x40, 0])
+        self.assertEqual(self.transfer(0x14, [0x81, 0x40], 4), b'911\0')
+
+
+class Gauge(SensorBus):
+    extra_qemu_args = ['-device', 'bq27220,address=0x55,design-cap-mah=750']
+
+    def word(self, reg):
+        return int.from_bytes(self.transfer(0x55, [reg], 2), 'little')
+
+    def send(self, reg, value):
+        self.transfer(0x55, [reg, value & 255, value >> 8])
+
+    def test_controls(self):
+        self.send(0, 1)
+        self.assertEqual(self.word(0), 0xffa5)
+        self.assertEqual(self.word(0), 0)
+        self.assertEqual(self.word(0x40), 0x220)
+        self.send(0x3e, 2)
+        self.assertEqual(self.word(0x3e), 2)
+        self.assertEqual(self.word(0x40), 0x220)
+        self.assertEqual(self.word(0x60) >> 8, 15)
+        self.send(0, 3)
+        self.assertNotEqual(self.word(0x40), 0)
+        self.send(0, 0x13)
+        self.assertEqual(self.word(0) & 8, 8)
+        self.send(0, 0x14)
+        self.assertEqual(self.word(0) & 8, 0)
+
+    def test_profile(self):
+        def program(addr, value, checksum_error=0, length=6):
+            data = addr.to_bytes(2, 'little') + value.to_bytes(2, 'big')
+            self.transfer(0x55, b'\x3e' + data)
+            self.transfer(0x55, [0x60, (~sum(data) & 255) ^ checksum_error, length])
+
+        self.assertEqual(self.word(0x3c), 750)
+        self.assertEqual(self.word(0x12), 750)
+        self.assertEqual(self.word(0x10), 600)
+        self.send(0, 0x90)
+        self.assertEqual(self.word(0x3a) & 0x406, 6)
+        self.send(0, 0x0414)
+        self.send(0, 0x3672)
+        self.assertEqual(self.word(0x3a) & 6, 4)
+        program(0x929f, 725)
+        self.assertEqual(self.word(0x3c), 750)
+        self.send(0, 0x90)
+        self.assertEqual(self.word(0x3a) & 0x406, 0x404)
+        program(0x929f, 725, checksum_error=1)
+        program(0x929f, 725, length=3)
+        self.assertEqual(self.word(0x3c), 750)
+        program(0x929f, 725)
+        program(0x92a7, 0x1234)
+        self.send(0, 0x91)
+        self.assertEqual(self.word(0x3c), 725)
+        self.send(0x3e, 0x92a7)
+        self.assertEqual(self.word(0x40), 0x3412)
+        self.send(0, 0xffff)
+        self.send(0, 0xffff)
+        self.send(0, 0x90)
+        self.assertEqual(self.word(0x3a) & 0x406, 0x402)
+        self.send(0x3e, 0x929d)
+        old = self.transfer(0x55, [0x40], 2)
+        checksum, length = self.transfer(0x55, [0x60], 2)
+        new = (700).to_bytes(2, 'big')
+        self.transfer(0x55, b'\x40' + new)
+        self.transfer(0x55, [0x60, (checksum + sum(old) - sum(new)) & 255, length])
+        self.send(0, 0x92)
+        self.send(0, 0x30)
+        self.assertEqual(self.word(0x3a) & 0x406, 6)
+        self.assertEqual(self.word(0x12), 700)
+        self.assertEqual(self.word(0x10), 560)
