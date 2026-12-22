@@ -213,7 +213,7 @@ class StickyPanels(unittest.TestCase):
         self.assertEqual(q.pixels(*points, size=(800, 480)), expected)
 
     def test_ssd1677_overlay_preserves_base_during_power_changes(self):
-        q = Panel(self, 'ssd1677', props=',busy-ms=1')
+        q = Panel(self, 'ssd1677', props=',busy-ms=1,waveform-drive=on')
         points = [(0, i) for i in range(4)]
 
         def activate(control):
@@ -236,6 +236,7 @@ class StickyPanels(unittest.TestCase):
         plane(0x26, 0x60)
         lut = bytearray(105)
         lut[20], lut[30] = 0xa0, 0x80
+        lut[50:52] = bytes([2, 2])
         q.send(0x32)
         q.spi(lut)
         activate(0xc0)
@@ -257,9 +258,9 @@ class StickyPanels(unittest.TestCase):
         # One short and one long drive on the middle rows. The two
         # outside rows hold, leaving the base black and white intact.
         lut = bytearray([255] * 535)
-        for row, drive in [(2, 0xfd), (3, 0xf5)]:
+        for row, drive in [(2, 0xdf), (3, 0xd7)]:
             offset = 7 + 88 * row
-            lut[offset:offset+5] = bytes([0xef, drive, 0xff, 0xdf, 0xdf])
+            lut[offset:offset+5] = bytes([0xef, drive, 0xff, 0x7f, 0x7f])
         q.send(0x20)
         q.spi(lut)
         q.power_on()
@@ -268,32 +269,82 @@ class StickyPanels(unittest.TestCase):
                          [BLACK, DARK, LIGHT, WHITE])
 
     def test_uploaded_waveforms(self):
-        q = Panel(self, props=',frame-us=1000')
-        q.latch(0xfa)
-        q.power_on()
+        for model in ('ssd1677', 'ssd2677'):
+            with self.subTest(model=model):
+                self.check_drive(model)
 
-        def upload(rows):
-            # Synthetic 2 repetitions of 3 frames, with unused groups erased.
-            data = bytearray([255] * 535)
-            for row in rows:
-                offset = 7 + 88 * row
-                data[offset:offset+4] = bytes([0xdf, 0xfd, 0xff, 0xcf])
+    def check_drive(self, model):
+        is1677 = model == 'ssd1677'
+        props = ',waveform-drive=on,busy-ms=1' if is1677 else ',frame-us=1000'
+        q = Panel(self, model, props=props)
+        pixels = [(0, i) for i in range(16)]
+        shades = [BLACK, DARK, LIGHT, WHITE]
+
+        def plane(cmd, *values):
+            q.send(0x4e, 0, 0)
+            q.send(0x4f, 0, 0)
+            q.send(cmd, *values)
+
+        def activate(control):
+            q.send(0x22, control)
             q.send(0x20)
-            q.spi(data)
+            q.advance(1000000)
 
-        points = [(0, i) for i in range(4)]
-        q.send(0x10, 0x1b)
-        upload([1, 2, 3, 4])
-        q.refresh(6000000)
-        self.assertEqual(q.pixels(*points), [BLACK, WHITE, BLACK, WHITE])
-        q.send(0x10, 0x0e)
-        upload([1, 2])
-        q.refresh(6000000)
-        self.assertEqual(q.pixels(*points), [BLACK, WHITE, DARK, LIGHT])
-        q.send(0x10, 0x63)
-        upload([2, 3])
-        q.refresh(6000000)
-        self.assertEqual(q.pixels(*points), [WHITE, BLACK, DARK, LIGHT])
+        def count(n):
+            return 255 ^ sum((n >> i & 1) << pos
+                             for i, pos in enumerate((4, 7, 6, 1, 0, 3)))
+
+        if is1677:
+            q.send(0x44, 0, 0, 15, 0)
+            q.send(0x11, 3)
+        else:
+            q.power_on()
+
+        def drive(groups, expected):
+            # Seed every selector with all four shades using the OTP bank.
+            if is1677:
+                plane(0x24, 0xcc, 0xcc)
+                plane(0x26, 0xaa, 0xaa)
+                q.send(0x1a, 0x67, 0)
+                activate(0xd7)
+                plane(0x24, 0x0f, 0x0f)
+                plane(0x26, 0, 0xff)
+                lut = bytearray(105)
+            else:
+                q.latch(0xfa)
+                q.send(0x10, 0x1b, 0x1b, 0x1b, 0x1b)
+                q.refresh(96000000)
+                q.send(0x10, 0, 0x55, 0xaa, 0xff)
+                lut = bytearray([255] * 535)
+            self.assertEqual(q.pixels(*pixels), shades * 4)
+            total = 0
+            for group, (frames, repeats, signs) in enumerate(groups):
+                total += frames * repeats
+                for code, sign in enumerate(signs):
+                    if is1677:
+                        lut[10 * code + group] = {0: 0, 1: 0x80, -1: 0x40}[sign]
+                        lut[50 + group * 5] = frames
+                        lut[54 + group * 5] = repeats - 1
+                    else:
+                        offset = 7 + 88 * (code + 1) + 11 * group
+                        lut[offset] = count(repeats)
+                        lut[offset + 1] = {0: 255, 1: 0xdf, -1: 0xfb}[sign]
+                        lut[offset + 3] = count(frames)
+            q.send(0x32 if is1677 else 0x20)
+            q.spi(lut)
+            if is1677:
+                activate(0xcc)
+            else:
+                q.refresh(total * 1000000)
+            self.assertEqual(q.pixels(*pixels),
+                             [shades[int(i)] for i in expected])
+
+        # No drive, short drives in both directions, compensated pulses.
+        drive([(1, 2, (0, 1, -1, 1)), (2, 1, (0, 0, 0, -1))],
+              '0123' '1233' '0012' '0123')
+        # Full swings erase history. Short reverse pulses leave gray.
+        drive([(4, 2, (-1, 1, -1, 1)), (2, 1, (0, 0, 1, -1))],
+              '0000' '3333' '1111' '2222')
 
     def test_power_standby_sleep_and_reset(self):
         q = Panel(self, props=',pon-ms=3,pof-ms=4,busy-ms=5')
