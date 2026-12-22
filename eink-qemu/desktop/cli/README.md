@@ -60,7 +60,7 @@ Download `eink-qemu-cli-<version>-<platform>.tar.xz` and the matching QEMU
 archives from the same release. CLI platforms are `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`,
 `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`. QEMU uses
 `x86_64-w64-mingw32` for Windows and drops `unknown-` on Linux.
-Take `xtensa-softmmu` for X4 Pro/Picco, `riscv32-softmmu` for X3/X4, or both.
+Take `xtensa-softmmu` for X4 Pro, X4 Classic, Picco, A4 and Sticky, `riscv32-softmmu` for X3/X4, or both.
 Extract all the archives into the same directory; they share this layout:
 
 ```text
@@ -111,7 +111,9 @@ Case-insensitive filename tokens of ASCII letters and digits
 select X4 with `x4` but no `x3`, X3 with `x3` but no `x4`, or Picco with
 `picco` on S3; both `x3` and `x4`, or neither, use the default. Folder names,
 `x4pro` as an X4 hint, and hints for another chip are ignored. `--machine`
-overrides the filename and default.
+overrides the filename and default. On S3, `x4c`, `x4cla`, `x4classic` or
+`x4` followed by `classic` selects X4 Classic. Without a name hint, a unique
+CrossPoint or Licorice board marker in the active app identifies the board.
 
 ## A first run, any firmware
 
@@ -137,7 +139,7 @@ boards' ROM prints its boot lines only on USB, so on UART0 the log starts
 with the firmware's own lines, and a boot after `reset` counts from the
 reset.
 
-The stock Xteink firmware turns itself off again unless Power is still held
+The stock X4 Pro firmware turns itself off again unless Power is still held
 when its app starts, a few seconds into the boot: run it with
 `--power-hold 3000` (the board holds Power for 1.5 s at a cold boot by
 default).
@@ -182,6 +184,21 @@ write the end record and report). A run that could not start leaves
 `error.txt`, a `run.jsonl` with the setup error and a `report.html` saying
 why, and the same command, `--out` included, can be run again (for
 `compare` too, when neither side started).
+
+### The X4 Classic
+
+```sh
+eink-qemu/cli run crosspoint-2.1.0-x4c.bin --panel ssd1677 ready shot:home press:down wait-screen shot:next
+eink-qemu/cli run Licorice.bin --machine x4c ready shot:setup
+```
+
+Use the X4CLA full image for Licorice. X4 Classic defaults to UC8279.
+`flash --panel` writes the factory panel choice, and `run --panel` can
+change it on a saved image. Other settings and the original file stay intact.
+
+At the Chinese factory menu, press Back. Choose a language and press Back
+to skip Bluetooth and reach Home. The setup stays in the saved flash.
+A new run from the original download starts fresh.
 
 ### The X4 Pro
 
@@ -228,9 +245,9 @@ quoting is needed and `#` starts a comment.
 | `repeat:until-log:REGEX` ... `end` | Run them until a log line matches REGEX (below); `repeat:N:until-log:REGEX` stops after N passes at most |
 | `hmp:COMMAND` | A QEMU monitor command; the output is in the record |
 
-Keys: `back confirm left right up down power` on the X3 and X4; `up down
-power home` on the X4 Pro; `up down power` on the Picco. Touch and swipe
-work on the X4 Pro and the Picco. Steps are checked against the board
+Keys: `back confirm left right up down power` on X3, X4 and X4 Classic,
+`up down power home` on X4 Pro and A4, and `up down power` on Picco and Sticky.
+Touch and swipe work on X4 Pro, Picco, A4 and Sticky. Steps are checked against the board
 before the emulator starts, so a wrong key fails at once with exit code 2.
 
 Names (shots, heaps, traces, marks) take letters, digits, `.`, `_` and `-`.
@@ -676,10 +693,10 @@ than calling it dead.
 | --- | --- |
 | `--sd IMG` | Start from this card; the run uses a copy unless `--sd-in-place` |
 | `--put HOST[=/DIR]` | Copy a file or folder onto the card before boot (repeatable) |
-| `--machine x3\|x4\|x4pro\|picco` | The board, when the chip does not decide it |
-| `--panel ssd1677\|uc8279-68\|uc8179` | X4 display panel (default `ssd1677`) or X4 Pro display panel (default `uc8279-68`, also accepts `uc8179`) |
+| `--machine x3\|x4\|x4pro\|x4c\|picco\|eego_a4\|sticky` | The board, when the chip does not decide it |
+| `--panel ssd1677\|ssd2677\|uc8279-68\|uc8179` | X4 and X4 Classic take both UC panels and SSD1677. X4 defaults to SSD1677. X4 Classic and X4 Pro default to UC8279. Sticky takes SSD1677 (default) or SSD2677. |
 | `--partitions CSV\|BIN` | The firmware's partition table, for an app `.bin` or a build directory |
-| `--power-hold MS` | Hold Power this long at a cold boot (default 3000 on Sticky, 1500 elsewhere) |
+| `--power-hold MS` | Hold Power this long at a cold boot (default 3000 on Sticky, 2500 on X4 Classic, 1500 elsewhere) |
 | `--console usb\|uart0` | Where the firmware log comes from (USB Serial/JTAG by default) |
 | `--ready-quiet SECONDS` | How long the screen must stay unchanged for `ready` (default 5) |
 | `--elf auto\|none\|PATH` | The ELF for heap sites and traces |

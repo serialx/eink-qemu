@@ -80,6 +80,7 @@ def run(machine, flash, firmware=False):
     milestone = re.compile(os.environ.get('HOME_MILESTONE',
         r'Wait complete:\s+(?:8279|X3)_DRF' if machine == 'x3' else
         r'\[EPD\] Sticky CMD 0x70 reply' if machine == 'sticky' else
+        r'Wait complete:\s+(?:(?:8179|8279x4)_DRF|refresh)' if machine == 'x4c' else
         r'Wait complete:\s+(?:A4 )?refresh' if machine in ('eego_a4', 'x4', 'picco') else
         r'Wait complete:\s+(?:8179|8279x4)_DRF'))
     milestone_count = int(os.environ.get('HOME_MILESTONE_COUNT', '1' if machine == 'sticky' else '3'))

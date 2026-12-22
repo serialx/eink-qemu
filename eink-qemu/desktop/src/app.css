@@ -263,6 +263,7 @@ button.toggle[aria-pressed="true"]:hover:enabled { background: var(--brand-tint)
 @media (max-width: 960px) {
   .gutter { display: none; }
   .setup { grid-column: 1 / -1; }
+  .setup-elf { flex-wrap: wrap; }
   button.setup-chip { width: 100%; max-width: none; min-height: 48px; }
   .setup-card { width: min(460px, calc(100vw - 32px)); }
   .toggles { grid-column: 1 / -1; justify-content: space-between; gap: 8px; }

@@ -29,7 +29,7 @@ the lowered mode is the portable option. Emulator acceptance covers Chrome
 memory report, JIT activity and a nonuniform panel capture of the expected
 size. Compare the capture with a known-good reference to identify the page.
 `smoke.sh --rom-only` checks blank-flash ROM output and panel dimensions
-on X4 Pro, A4 and Sticky without firmware. Smoke copies both input images.
+on X4 Pro, X4 Classic, A4 and Sticky without firmware. Smoke copies both input images.
 `run-node.sh` copies flash but writes the supplied SD directly. Use copies.
 Evidence defaults to `build-wasm/evidence/smoke` in either mode.
 `package-web.sh` packages existing binaries without rebuilding, copies the
@@ -48,11 +48,18 @@ detection) goes only into C3 apps that carry its strings, as its profile in
 [eink-qemu/profiles](../profiles/README.md) says. Merged images and full
 flash dumps keep their own layouts. The A4 has 16 MiB flash, Sticky 32 MiB.
 Use `?device=eego_a4` or `?device=sticky&stickyPanel=ssd2677` (default SSD1677).
-The old `?panel=ssd2677` link also works. Sticky and X4 Pro save their panel
-choices separately. The URL overrides saved settings for one visit.
+The old `?panel=ssd2677` link also works. Sticky, X4 Pro and X4 Classic
+save their panel choices separately. The URL overrides saved settings for one visit.
+
+For **X4 Classic**, load `crosspoint-2.1.0-x4c.bin` or the Licorice X4CLA
+full image. The default is UC8279. Use `?device=x4c&panel=uc8179` or
+`?device=x4c&panel=ssd1677` to switch. Use Esc or Backspace, Enter, ← and →
+for the four front keys, ↑ and ↓ for the sides and P for Power.
+To run the same board under Node, use
+`X4MACHINE=x4c X4PANEL=ssd1677 eink-qemu/wasm/run-node.sh flash.bin sd.img`.
 
 An explicit board or remembered choice takes priority over the record at
-0x8c00, then the filename and chip defaults apply. The launchers reject
+0x8c00, then the filename, active app markers and chip defaults apply. The launchers reject
 C3 images over 16 MiB. A merged image must have intact app segments and
 a matching partition checksum if the table carries one. With erased NVS
 and a free record area, active Seeed 1.2.0 gets an offline first-run
@@ -91,7 +98,7 @@ ink artifacts and idle drift; capture after refresh completion.
 The X4 Pro defaults to UC8279 revision `0x68` in native, Node, desktop and
 browser launchers. For the legacy panel, use
 `X4PANEL=uc8179 eink-qemu/wasm/run-node.sh flash.bin sd.img`, or choose
-**X4 Pro panel → UC8179** in the browser (`?panel=uc8179&turbo=0`).
+**Display panel → UC8179** in the browser (`?panel=uc8179&turbo=0`).
 Saved browser choices and explicit overrides take precedence. Panel selection
 is separate from chip detection; Auto cannot determine a panel revision from
 a flash image. See the [calibration report](../x4cal/README.md) before

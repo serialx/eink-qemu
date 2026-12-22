@@ -134,7 +134,7 @@ pub struct StartOptions {
     pub animate: Option<bool>,
     /// How long the board holds Power pressed at a cold boot, in guest ms
     /// (firmware that turns itself off unless Power is held); None keeps
-    /// the board's default (3000 on Sticky, 1500 elsewhere).
+    /// the board's default (3000 on Sticky, 2500 on X4 Classic, 1500 elsewhere).
     #[serde(default)]
     pub power_hold_ms: Option<u32>,
     /// Firmware log override. Defaults to UART0 on Sticky, USB Serial/JTAG elsewhere.

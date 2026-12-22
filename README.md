@@ -32,13 +32,14 @@ and Kohei Tokunaga's WebAssembly JIT. Where each piece came from is in
 | Board | SoC | Machine | Emulator binary | Fidelity |
 | --- | --- | --- | --- | --- |
 | Xteink X4 Pro | ESP32-S3 | `x4pro` | `qemu-system-xtensa` | Full board; CPU, PSRAM, SD, SPI and UC8279 timing [calibrated on a real X4 Pro](eink-qemu/x4cal/README.md) |
+| Xteink X4 Classic | ESP32-S3 | `x4c` | `qemu-system-xtensa` | Seven keys, SDMMC, UC8279 (default), UC8179 or SSD1677. Timing is approximate. |
 | Xteink X3 | ESP32-C3 | `x3` | `qemu-system-riscv32` | Full board, SD, panel and CPU timing calibrated on a real X3 |
 | Xteink X4 | ESP32-C3 | `x4` | `qemu-system-riscv32` | SSD1677 (default), UC8179 or UC8279-68; SSD1677 refresh timing simplified |
 | BOOX Picco | ESP32-S3 | `picco` | `qemu-system-xtensa` | Runs firmware; panel waveforms and charging simplified |
 | EEGOREAD A4 | ESP32-S3 | `eego_a4` | `qemu-system-xtensa` | UC8279C, touch and Home, SPI card, ADC or CW2015 battery gauge, optional frontlight controller |
 | Seeed Studio reTerminal Sticky | ESP32-S3 | `sticky` | `qemu-system-xtensa` | SSD1677 or SSD2677, touch, shared SPI card bus, 32 MiB flash, UART0 |
 
-The launchers recognize the linked EEGOREAD and Seeed images by contents
+The launchers recognize S3 CrossPoint builds, Xteink Licorice, EEGOREAD and Seeed images by contents
 when the filename gives no hint. You can keep the vendor’s filename.
 Otherwise the default is X4 Pro for ESP32-S3 and X3 for ESP32-C3.
 
@@ -50,6 +51,7 @@ Otherwise the default is X4 Pro for ESP32-S3 and X3 for ESP32-C3.
    example), a merged firmware `.bin`, an X4 Pro `.xota` update, or a 16 or 32 MiB
    flash dump. The emulator starts as soon as the file loads.
 3. An `x4` filename token without `x3` selects X4. On S3, `picco` selects Picco,
+   `x4c`, `x4cla`, `x4classic` or `x4` followed by `classic` selects X4 Classic,
    `sticky` selects Sticky and `eego` or `eegoread` selects A4. Images over
    16 MiB require Sticky.
    Tokens are ASCII alphanumeric runs and ignore case. A remembered choice
@@ -61,6 +63,12 @@ Use the arrow keys, Enter, Esc and `P` (Power). On boards with a touchscreen,
 click the screen to touch it. The SD card panel lets you add books, swap in
 your own card image, and download the card.
 
+For **X4 Classic** (`?device=x4c`), press Esc or Backspace for Back, Enter
+for Confirm and ← or → for the other front keys. ↑ and ↓ are the left
+and right side keys. Press P for Power. Choose **Display panel** in the
+firmware card or open `?device=x4c&panel=ssd1677`. Each board remembers
+its own panel.
+
 For **EEGOREAD A4** (`?device=eego_a4`), use ↑ and ↓ for the two right
 buttons, P for Power on top, and Esc, H or Home for the touch key below
 the screen. On **reTerminal Sticky** (`?device=sticky`), P or Enter presses
@@ -71,7 +79,7 @@ panel** on Sticky, or use `?device=sticky&panel=ssd2677`.
 
 The page starts with **Turbo** on, which runs fast but not with real device
 timing. Turn it off, or open the page with `?turbo=0`, to use the device timing model.
-**Ghosting** is on for X3, X4 Pro and EEGOREAD A4 to show real e-ink artifacts. Turn it off,
+**Ghosting** is on for X3, X4 Pro, X4 Classic with a UC panel and EEGOREAD A4 to show real e-ink artifacts. Turn it off,
 or use `?ghosting=0`, when you need clean pixels.
 
 ## Desktop app
@@ -102,7 +110,7 @@ macOS release packages do not include the signed managed bridge helper.
 Download an archive from [Releases](../../releases), or from the latest
 [Actions](../../actions) run (artifacts `dist-qemu-*`). Builds cover Linux
 (x86_64, arm64), macOS (Apple silicon) and Windows. Each archive holds
-one emulator: `xtensa-softmmu` for X4 Pro, Picco, A4 and Sticky, `riscv32-softmmu` for
+one emulator: `xtensa-softmmu` for X4 Pro, X4 Classic, Picco, A4 and Sticky, `riscv32-softmmu` for
 the X3 and X4. Linux and macOS need glib, pixman, SDL2, libslirp, libgcrypt and
 libpng installed; the Windows archives bundle them.
 
@@ -146,6 +154,31 @@ for Picco and A4), or the firmware's own with `--partitions partitions.csv`.
 python3 eink-qemu/mkflash.py crosspoint-1.6.5-x3-x4.bin flash.bin
 eink-qemu/run.sh flash.bin sd.img        # SDL window, firmware log on stdout
 ```
+
+For the **X4 Classic**, try [CrossPoint 2.1.0](https://github.com/crosspoint-reader/crosspoint-reader/releases/download/2.1.0/crosspoint-2.1.0-x4c.bin)
+or the maker’s [Licorice 20261124 full image](https://overseas-cdn-file.xteink.com/admin_uploads/firmware/full/202611/24/51f9576c-a41e-4ffd-926c-90d47dba9b03/Licorice%2020261124-X4CLA-PROD-1124_135235_full-29A80203.bin).
+CrossInk and Crust also publish X4 Classic builds.
+See the [board notes](EINK-QEMU.md#xteink-x4-classic) for wiring and limitations.
+
+| Download | SHA-256 |
+| --- | --- |
+| CrossPoint 2.1.0 X4C | `ec3eeadc15388c5eaf456c2ec2ebdeea0f16116c0286db70e77b9aee8ceec461` |
+| Licorice 20261124 X4CLA | `8dba1f9ab695b394e1525ba9191a8e58c3f69e41574d6e9665305f357a2ab31d` |
+
+```sh
+python3 eink-qemu/mkflash.py crosspoint-2.1.0-x4c.bin flash.bin
+X4PANEL=ssd1677 eink-qemu/run.sh flash.bin sd.img
+eink-qemu/cli run crosspoint-2.1.0-x4c.bin --panel uc8179 ready shot:home
+```
+
+Use `uc8279-68` (default), `uc8179` or `ssd1677`. The launchers set the
+factory panel type in erased X4 Classic NVS. On a saved flash
+they update only an existing panel entry in the working copy. Firmware
+app bytes stay intact.
+
+On the first Licorice boot, press Back to close the Chinese factory menu.
+Choose a language, then press Back to skip Bluetooth and open Home.
+Reuse the saved flash to keep the setup.
 
 For a C3 X4, use `eink-qemu run firmware.bin --machine x4 --panel uc8179`
 or set `X4MACHINE=x4 X4PANEL=uc8179` with the native or Node launcher.
@@ -236,6 +269,10 @@ The X4 Pro:
 | Light sleep | RTC timer and GPIO wake | done |
 | Deep sleep | RTC timer and ext0/ext1 pad wake (the VM suspends until a pad wakes it), retained memory, both-core restart; no wake source means off until a reset; boot latency approximate | done |
 | Frontlight, charger STAT, USB OTG | | not yet |
+
+**X4 Classic** has a 480 × 800 portrait screen, four front keys,
+two side keys and Power. It has no touchscreen or frontlight. The UC
+panels use the X4 Pro timing model. We have no measurements from a Classic.
 
 **The X3** has a UC8279d or UC8253 792x528 panel, an SD card in SPI mode, six
 keys on an ADC ladder plus Power, a BQ27220 gauge, a DS3231 clock, a QMI8658

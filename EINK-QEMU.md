@@ -4,7 +4,7 @@ eink-qemu is based on upstream **QEMU 11.1.2**, with ported Espressif SoC models
 and simulates the **Xteink X4 Pro** (ESP32-S3R8, 16 MB flash, 8 MB octal PSRAM) closely enough to run **any
 unmodified X4 Pro firmware**: the stock firmware, CrossInk, CrossDink, or a bare
 ESP-IDF/Arduino app. It also simulates the **Xteink X3** (ESP32-C3; see the X3
-section) for the CrossPoint X3/X4 binary, the [EEGOREAD A4](#eegoread-a4)
+section) for the CrossPoint X3/X4 binary, the **Xteink X4 Classic** (`x4c`), the [EEGOREAD A4](#eegoread-a4)
 and the [Seeed Studio reTerminal Sticky](#seeed-studio-reterminal-sticky). The goal is firmware development without the physical device:
 the screen, SD card, keys, touch, clock and battery behave like the board.
 The tools assume ESP-IDF and nothing else about the firmware; what they know
@@ -91,7 +91,8 @@ macOS: `brew install glib pixman ninja pkg-config python3 libgcrypt libpng libsl
 
 Any app `.bin`, merged image, build directory or flash dump works. An official
 CrossPoint release app is an easy start: the `crosspoint-<version>-x3-x4.bin`
-asset for X3 (ESP32-C3), or `crosspoint-<version>-x4pro.bin` for X4 Pro
+asset for X3 (ESP32-C3), `crosspoint-<version>-x4c.bin` for X4 Classic,
+or `crosspoint-<version>-x4pro.bin` for X4 Pro
 (ESP32-S3):
 
 ```sh
@@ -118,7 +119,7 @@ Other inputs:
   merges its `bootloader.bin`, `partition*.bin` and app (`firmware.bin`, or the
   only other `.bin`) at 0x0, 0x8000 and the app's partition. Nested IDF
   boot/table directories work.
-- A complete 16 MiB (Sticky 32 MiB) flash image passes through unchanged:
+- A complete 16 MiB (Sticky 32 MiB) flash image retains its own layout:
   `python3 eink-qemu/mkflash.py dump.bin flash.bin`.
 - A real-device dump: `esptool.py --chip esp32s3 read_flash 0 0x1000000 flash.bin`
   for a 16 MiB board. Use `esptool.py --chip esp32s3 read_flash 0 0x2000000 flash.bin`
@@ -129,7 +130,13 @@ alone cannot identify the selected board, `mkflash.py` records it in the
 64 erased bytes at `0x8c00` just after the partition table. For example,
 `eink-qemu machine=x4` followed by a newline keeps `flash.bin` on the X4
 after a rename. For `run.sh` and `drive.py`, `X4MACHINE` takes priority over
-the record, which takes priority over the filename.
+the record, which takes priority over the filename. On S3 a single board
+marker in the active app can identify a file with a generic name.
+
+On X4 Classic, `X4PANEL` selects `uc8279-68` (default), `uc8179` or `ssd1677`.
+The tools populate erased NVS with the factory panel setting
+from `eink-qemu/profiles/x4c.json`. In existing NVS only a live
+`hw_calib/screenType` entry and its CRC change.
 
 Prefilling Seeed settings also records `machine=sticky offline=1`.
 Wi-Fi stays off when the image is reopened. To use Wi-Fi, compose the
@@ -396,7 +403,7 @@ bit, an `ESP_ERR_INVALID_STATE`, or a timeout in the log. Map new devices with
 
 The Emscripten build uses Kohei Tokunaga's **wasm64 TCG JIT backend**: cold
 translation blocks run through TCI, and hot blocks become Wasm modules at
-runtime. Both X3 (`qemu-system-riscv32.js`) and X4 Pro
+runtime. The builds cover C3 readers (`qemu-system-riscv32.js`) and S3 readers including X4 Classic
 (`qemu-system-xtensa.js`) are built. This replaces the older QEMU 9.2.2 TCI
 port on `serialx/wasm`; firmware images need no changes.
 
@@ -459,7 +466,8 @@ packaged `web-dist` for development; see
 
 Open `http://127.0.0.1:8000`, choose a release app `.bin`, a merged image or a
 16 or 32 MiB flash dump and optionally an SD image; for example
-`crosspoint-<ver>-x3-x4.bin` for X3 or `crosspoint-<ver>-x4pro.bin` for X4 Pro
+`crosspoint-<ver>-x3-x4.bin` for X3, `crosspoint-<ver>-x4c.bin` for X4 Classic
+or `crosspoint-<ver>-x4pro.bin` for X4 Pro
 from the [CrossPoint releases](https://github.com/crosspoint-reader/crosspoint-reader/releases).
 The browser adds the bundled bootloader and partition table, and CrossPoint's
 NVS entry for a CrossPoint X3 app; app bytes stay unchanged. No esptool or PlatformIO is needed.
@@ -487,7 +495,7 @@ selects the HMP monitor. Smoke tests copy both input images and save logs,
 measurements and PPM panel captures under `build-wasm/evidence/smoke`:
 
 ```sh
-eink-qemu/wasm/smoke.sh flash.bin sd.img  # X3 or X4 Pro Home, JIT and panel
+eink-qemu/wasm/smoke.sh flash.bin sd.img  # CrossPoint Home, JIT and panel
 eink-qemu/wasm/smoke.sh --rom-only       # no firmware; used in CI
 eink-qemu/wasm/package-web.sh           # package existing default-mode binaries
 ```
