@@ -1581,6 +1581,7 @@ static void sticky_machine_class_init(ObjectClass *oc, const void *data)
         { "bq27220", "design-cap-mah", "750" },
         { "x4pro-keys", "power-boot-ms", "3000" },
         { "gt911", "coords-at-byte0", "true" },
+        { "gt911", "invert-y", "true" },
         { "xtensa-cpu", "cost-stall-budget", "true" },
     };
     MachineClass *mc = MACHINE_CLASS(oc);
