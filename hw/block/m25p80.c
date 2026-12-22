@@ -536,6 +536,8 @@ struct Flash {
     uint8_t ear;
 
     int64_t dirty_page;
+    M25P80WriteNotify *write_notify;
+    void *write_opaque;
 
     const FlashPartInfo *pi;
 
@@ -587,6 +589,10 @@ static void flash_sync_page(Flash *s, int page)
 {
     QEMUIOVector *iov;
 
+    if (s->write_notify) {
+        s->write_notify(s->write_opaque, page * s->pi->page_size,
+                        s->pi->page_size);
+    }
     if (!s->blk || !blk_is_writable(s->blk)) {
         return;
     }
@@ -667,6 +673,9 @@ static void flash_erase(Flash *s, int offset, FlashCMD cmd)
         return;
     }
     memset(s->storage + offset, 0xff, len);
+    if (s->write_notify) {
+        s->write_notify(s->write_opaque, offset, len);
+    }
     flash_sync_area(s, offset, len);
     if (s->pi->flags & AUTO_CLEAR_WEL) {
         s->write_enable = false;
@@ -2026,4 +2035,21 @@ type_init(m25p80_register_types)
 BlockBackend *m25p80_get_blk(DeviceState *dev)
 {
     return M25P80(dev)->blk;
+}
+
+const uint8_t *m25p80_get_storage(DeviceState *dev, uint32_t *size)
+{
+    Flash *s = M25P80(dev);
+
+    *size = s->size;
+    return s->storage;
+}
+
+void m25p80_set_write_notify(DeviceState *dev, M25P80WriteNotify *notify,
+                             void *opaque)
+{
+    Flash *s = M25P80(dev);
+
+    s->write_notify = notify;
+    s->write_opaque = opaque;
 }
