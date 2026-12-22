@@ -49,6 +49,9 @@ fn chip_name(chip: u16) -> &'static str {
 
 /// The chip of an ESP image header, checked against `machine` when given.
 pub fn detect_chip(data: &[u8], machine: Option<&str>) -> Result<u16, String> {
+    if data.len() < 24 && data.first() == Some(&0xE9) {
+        return Err("The firmware file is incomplete. Download it again.".into());
+    }
     if data.len() < 24 || data[0] != 0xE9 {
         return Err("expected an ESP image (0xE9 magic and a 24-byte header)".into());
     }
@@ -577,6 +580,7 @@ pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Optio
         let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
         let (app, boot) = (read(&app_path)?, read(&boot)?);
         let board = pick(detect_chip(&app, machine)?, &app_path);
+        check_app(&app, false)?;
         let (table, partitions) = match given(&board)? {
             Some(table) => (table, given_name()),
             None => (read(&table_path)?, format!("the build's {}", table_path.file_name().unwrap_or_default().to_string_lossy())),
@@ -620,10 +624,16 @@ pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Optio
             return Err("the merged firmware's partition table is truncated".into());
         }
         let entries = read_partitions_for(&data[TABLE_OFFSET..TABLE_OFFSET + TABLE_SIZE], capacity)?;
-        let has_app = entries.iter().any(|&(kind, _, offset, _)| {
-            let o = offset as usize;
-            kind == 0 && o + 24 <= data.len() && data[o] == 0xE9 && u16::from_le_bytes([data[o + 12], data[o + 13]]) == chip
-        });
+        let mut has_app = false;
+        for &(kind, _, offset, size) in &entries {
+            let start = offset as usize;
+            if kind != 0 || data.get(start) != Some(&0xE9) {
+                continue;
+            }
+            let app = &data[start..data.len().min(start + size as usize)];
+            check_app(app, false)?;
+            has_app |= u16::from_le_bytes([app[12], app[13]]) == chip;
+        }
         if !has_app {
             return Err("the merged firmware has no application for its chip".into());
         }
@@ -649,27 +659,45 @@ pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Optio
 /// segment inside the file, the checksum, and the appended SHA-256 when the
 /// header says there is one (the desktop page's validateApp).
 pub fn validate_app(bytes: &[u8]) -> Result<(), String> {
-    let invalid = |reason: &str| Err(format!("not a complete ESP application image: {reason} (a truncated or damaged .bin?)"));
-    if bytes.len() < 24 || bytes[0] != 0xE9 || !(1..=16).contains(&bytes[1]) {
+    check_app(bytes, true)
+}
+
+// Merged images and build directories need segment bounds before padding.
+// Standalone releases additionally get the checksum and digest checks.
+fn check_app(bytes: &[u8], verify_integrity: bool) -> Result<(), String> {
+    let invalid = |reason: &str| Err(format!("not a complete ESP application image: {reason}"));
+    let incomplete = || invalid("truncated image. The firmware file is incomplete. Download it again.");
+    if bytes.len() < 24 {
+        return incomplete();
+    }
+    if bytes[0] != 0xE9 || (verify_integrity && !(1..=16).contains(&bytes[1])) {
         return invalid("bad header or segment count");
     }
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     let (mut offset, mut checksum) = (24usize, 0xEFu8);
     for _ in 0..bytes[1] {
         if offset + 8 > bytes.len() {
-            return invalid("truncated segment header");
+            return incomplete();
         }
         let (address, length) = (word(offset), word(offset + 4) as usize);
         offset += 8;
-        if length > bytes.len() - offset || u64::from(address) + length as u64 > 1 << 32 {
-            return invalid("truncated or invalid segment length");
+        if length > bytes.len() - offset {
+            return incomplete();
         }
-        checksum = bytes[offset..offset + length].iter().fold(checksum, |c, b| c ^ b);
+        if verify_integrity {
+            if u64::from(address) + length as u64 > 1 << 32 {
+                return invalid("invalid segment length");
+            }
+            checksum = bytes[offset..offset + length].iter().fold(checksum, |c, b| c ^ b);
+        }
         offset += length;
+    }
+    if !verify_integrity {
+        return Ok(());
     }
     let checksum_at = offset / 16 * 16 + 15;
     if checksum_at >= bytes.len() {
-        return invalid("truncated checksum");
+        return incomplete();
     }
     if bytes[checksum_at] != checksum {
         return invalid("checksum mismatch");
@@ -679,7 +707,7 @@ pub fn validate_app(bytes: &[u8]) -> Result<(), String> {
         1 => {
             let end = checksum_at + 1;
             if end + 32 > bytes.len() {
-                return invalid("truncated SHA-256 digest");
+                return incomplete();
             }
             if sha2::Sha256::digest(&bytes[..end])[..] != bytes[end..end + 32] {
                 return invalid("SHA-256 mismatch");
