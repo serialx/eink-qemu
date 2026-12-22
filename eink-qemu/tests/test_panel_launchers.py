@@ -97,8 +97,10 @@ with open(os.environ['RECORD'], 'w') as log:
         sock.bind(args[args.index('-monitor') + 1].split(',')[0][5:])
         sock.listen()
         stream, _ = sock.accept()
+        stream.sendall(b'QEMU monitor\r\n(qemu) ')
         for line in stream.makefile():
             print(line.strip(), file=log, flush=True)
+            stream.sendall(line.encode() + b'(qemu) ')
 """)
             recorder.chmod(0o755)
             sd = root / 'sd.img'
@@ -135,6 +137,9 @@ with open(os.environ['RECORD'], 'w') as log:
                         if cmd[0] == 'python3':
                             touch = 'gslx680' if board == 'eego_a4' else 'gt911'
                             keys = touch if key == 'home' else 'sticky-keys'
-                            self.assertIn(f'qom-set /machine/{keys} {key} true', commands)
-                            self.assertIn(f'qom-set /machine/{touch} touch 10,20', commands)
-                            self.assertIn(f'qom-set /machine/{touch} touch up', commands)
+                            self.assertEqual(commands, [
+                                f'qom-set /machine/{keys} {key} true',
+                                f'qom-set /machine/{keys} {key} false',
+                                f'qom-set /machine/{touch} touch 10,20',
+                                f'qom-set /machine/{touch} touch up',
+                            ])

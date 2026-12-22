@@ -69,7 +69,8 @@ s.connect(sock)
 s.settimeout(0.3)
 
 def hmp(cmd):
-    s.sendall(cmd.encode() + b"\n")
+    if cmd is not None:
+        s.sendall(cmd.encode() + b"\n")
     out = b""
     try:
         while True:
@@ -77,13 +78,16 @@ def hmp(cmd):
             if not chunk:
                 break
             out += chunk
+            # Waiting for a timeout here adds 300 ms to every key or touch hold.
+            if out.endswith(b"\n(qemu) "):
+                break
     except socket.timeout:
         pass
     # HMP echoes the line with terminal escapes; keep only the reply lines.
     lines = out.decode(errors="replace").replace("\r", "").split("\n")
     return "\n".join(l for l in lines[1:] if not l.startswith("(qemu)")).strip()
 
-hmp("")
+hmp(None)  # Consume the greeting and prompt without issuing a command.
 try:
     for step in steps:
         kind, _, arg = step.partition(":")
