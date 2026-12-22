@@ -3,9 +3,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -47,12 +49,35 @@ class PanelLaunchers(unittest.TestCase):
                                 self.assertIn('uc8179.pon-ms=1', args)
                                 self.assertIn('uc8179.pof-ms=1', args)
 
+    def test_a4_touch_checks_the_active_slot_each_time(self):
+        from importlib import import_module
+        mkflash = import_module('eink-qemu.mkflash')
+        touchmap = import_module('eink-qemu.touchmap')
+        table = mkflash.partition_table(mkflash.BOOT_DIR / 'partitions-eego-a4.csv')
+        image = bytearray(b'\xff' * mkflash.FLASH_SIZE)
+        image[0x8000:0x8c00] = table
+        markers = b'EEGOREADER-A4\0airpage.eegoread.cn\0'
+        image[0x10000:0x10000 + len(markers)] = markers
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'flash.bin'
+            path.write_bytes(image)
+            self.assertTrue(touchmap.full_range(path, []))
+            self.assertFalse(touchmap.full_range(path, ['-global', 'gslx680.full-range=off']))
+            struct.pack_into('<I', image, 0xf000, 2)
+            struct.pack_into('<I', image, 0xf01c, zlib.crc32(image[0xf000:0xf004], 0xffffffff))
+            path.write_bytes(image)
+            self.assertFalse(touchmap.full_range(path, []))
+            image[0x780000:0x780000 + len(markers)] = markers
+            image[0x780050:0x780070] = b'eegoread_firmware'.ljust(32, b'\0')
+            path.write_bytes(image)
+            self.assertFalse(touchmap.full_range(path, []))
+
     def test_a4_and_sticky_native_launchers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             scripts = root / 'eink-qemu'
             scripts.mkdir()
-            for name in ['run.sh', 'drive.py', 'turbo-args.sh', 'mkflash.py', 'mknvs.py']:
+            for name in ['run.sh', 'drive.py', 'turbo-args.sh', 'mkflash.py', 'mknvs.py', 'touchmap.py']:
                 shutil.copyfile(ROOT / 'eink-qemu' / name, scripts / name)
             shutil.copytree(ROOT / 'eink-qemu/profiles', scripts / 'profiles')
             (root / 'build').mkdir()
@@ -77,7 +102,7 @@ with open(os.environ['RECORD'], 'w') as log:
             for board, name, panel in [('eego_a4', 'EEGOREAD_A4_136', 'uc8279c-a4'),
                                        ('sticky', 'reterminal_sticky_1_2_0', 'ssd2677')]:
                 flash = root / (name + '.bin')
-                flash.write_bytes(bytes(12) + bytes([9]))
+                flash.write_bytes(bytes(12) + bytes([9]) + b"EEGOREADER-A4\0airpage.eegoread.cn\0")
                 env = {k: v for k, v in os.environ.items() if not k.startswith('X4')}
                 env.update(RECORD=str(record), X4TURBO='1', X4NET='-nic none')
                 if board == 'sticky':
@@ -93,6 +118,7 @@ with open(os.environ['RECORD'], 'w') as log:
                         self.assertEqual(args[args.index('-machine') + 1], machine)
                         self.assertEqual(args[args.index('-serial') + 1], 'chardev:cdc' if board == 'sticky' else 'null')
                         self.assertIn('shift=0,sleep=off', args)
+                        self.assertEqual('gslx680.full-range=on' in args, board == 'eego_a4')
                         self.assertIn('ssi-sd.read-access-us=0', args)
                         self.assertIn(panel + '.busy-ms=1', args)
                         self.assertNotIn('dwc_sdmmc.timing=off', args)
