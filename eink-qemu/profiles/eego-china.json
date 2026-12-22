@@ -1,8 +1,8 @@
 {
   "name": "EEGO A4 China",
-  "why": "The Chinese A4 firmware converts GSLX680 coordinates linearly. Select gslx680.full-range=on so a tap lands at the requested pixel. CrossPoint and global EEGO use five-point calibration.",
+  "why": "Chinese EEGO A4 firmware converts GSLX680 coordinates linearly. Select this touch map so a tap lands at the requested pixel.",
+  "touch_map": "linear",
   "detect": {
-    "image_strings": ["EEGOREADER-A4", "airpage.eegoread.cn"],
-    "exclude_project": "eegoread_firmware"
+    "image_strings": ["EEGOREADER-A4", "airpage.eegoread.cn"]
   }
 }

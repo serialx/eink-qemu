@@ -1,0 +1,6 @@
+{
+  "name": "EEGO A4 Global",
+  "why": "The international firmware uses five-point GSLX680 calibration. Select this touch map so a tap lands at the requested pixel.",
+  "touch_map": "five-point",
+  "detect": { "project": "eegoread_firmware" }
+}
