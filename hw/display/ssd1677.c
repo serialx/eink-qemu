@@ -235,24 +235,62 @@ static void ssd1677_upload(Ssd1677State *s)
     }
 }
 
+/* Expand four monochrome pixels to four two-bit shades in one lookup. */
+static void ssd1677_mono(Ssd1677State *s, uint8_t bw_opt)
+{
+    static const uint8_t expand[16] = {
+        0x00, 0x03, 0x0c, 0x0f, 0x30, 0x33, 0x3c, 0x3f,
+        0xc0, 0xc3, 0xcc, 0xcf, 0xf0, 0xf3, 0xfc, 0xff,
+    };
+
+    for (int y = 0; y < H; y++) {
+        for (int xb = 0; xb < WB; xb++) {
+            uint8_t bw = ssd1677_opt(bw_opt, s->ram[PLANE_BW][H - 1 - y][xb]);
+
+            s->shown[y][xb * 2] = expand[bw >> 4];
+            s->shown[y][xb * 2 + 1] = expand[bw & 15];
+        }
+    }
+}
+
 static void ssd1677_activate(Ssd1677State *s)
 {
     uint8_t bw_opt = s->ctrl1[0] & 0xf, red_opt = s->ctrl1[0] >> 4;
-    /* Loading the internal sensor replaces the forced temperature. */
+
     if (s->ctrl2 & 0x20) {
         s->temperature = 25;
     }
     if (s->ctrl2 & 0x10) {
-        s->otp_gray = s->temperature == 0x67 && !(s->ctrl2 & 8);
+        s->otp_gray = s->waveform_drive && s->temperature == 0x67 &&
+                      !(s->ctrl2 & 8);
         s->gray_lut = false;
     }
-    /* Power and LUT-only activations must preserve the base image. */
-    if (!s->refreshing) {
+    /* X4 and Picco historically draw even on power-only activations. */
+    if (s->waveform_drive && !s->refreshing) {
         return;
     }
-    bool gray = s->gray_lut && (red_opt & 0xc) != 0x4;
+    s->redraw = true;
+    if (s->otp_gray) {
+        /* Seeed sends complemented MSB in BW and LSB in RED. */
+        for (int code = 0; code < 4; code++) {
+            int shade = 3 - (2 * (code & 1) + (code >> 1));
 
-    /* Gates are wired in reverse on the X4: RAM row r is screen row H-1-r. */
+            memset(s->levels[code], shade, sizeof(s->levels[code]));
+        }
+    } else if (!s->gray_lut || (!s->waveform_drive && (red_opt & 0xc) == 4)) {
+        ssd1677_mono(s, bw_opt);
+        return;
+    } else if (!s->waveform_drive) {
+        /* Convert the legacy absolute or differential LUT once per frame. */
+        for (int code = 0; code < 4; code++) {
+            for (int old = 0; old < 4; old++) {
+                s->levels[code][old] = s->gray_diff ?
+                    MIN(MAX(old + s->gray_step[code], 0), 3) : code;
+            }
+        }
+    }
+
+    /* Gates are wired in reverse: RAM row r is screen row H-1-r. */
     for (int y = 0; y < H; y++) {
         int r = H - 1 - y;
         for (int xb = 0; xb < WB; xb++) {
@@ -260,30 +298,16 @@ static void ssd1677_activate(Ssd1677State *s)
             uint8_t red = ssd1677_opt(red_opt, s->ram[PLANE_RED][r][xb]);
             uint16_t old = s->shown[y][xb * 2] << 8 | s->shown[y][xb * 2 + 1];
             uint16_t px = 0;
-            for (int b = 7; b >= 0; b--) {
-                int lvl;
-                if (s->otp_gray) {
-                    /* Seeed sends complemented MSB in BW and LSB in RED. */
-                    lvl = 3 - (2 * ((bw >> b) & 1) + ((red >> b) & 1));
-                } else if (s->waveform_drive && s->gray_lut) {
-                    int code = 2 * ((red >> b) & 1) + ((bw >> b) & 1);
 
-                    lvl = s->levels[code][(old >> (2 * b)) & 3];
-                } else if (gray) {
-                    lvl = (((red >> b) & 1) << 1) | ((bw >> b) & 1);
-                    if (s->gray_diff) {
-                        lvl = MIN(MAX(((old >> 2 * b) & 3) + s->gray_step[lvl], 0), 3);
-                    }
-                } else {
-                    lvl = ((bw >> b) & 1) ? 3 : 0;
-                }
-                px = (px << 2) | lvl;
+            for (int b = 7; b >= 0; b--) {
+                int code = 2 * ((red >> b) & 1) + ((bw >> b) & 1);
+
+                px = (px << 2) | s->levels[code][(old >> (2 * b)) & 3];
             }
             s->shown[y][xb * 2] = px >> 8;
             s->shown[y][xb * 2 + 1] = px & 0xff;
         }
     }
-    s->redraw = true;
 }
 
 static void ssd1677_busy_done(void *opaque)

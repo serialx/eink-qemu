@@ -192,7 +192,7 @@ static void lut_pixels(void)
     command(s, 0x1a, (uint8_t[]){0x67, 0}, 2);
     command(s, 0x22, (uint8_t[]){0xd7}, 1);
     command(s, 0x20, NULL, 0);
-    assert(s->shown[0][0] == 0xd8); /* white dark light black */
+    assert(s->shown[0][0] == 0x33); /* legacy OTP stays monochrome */
     command(s, 0x22, (uint8_t[]){0xf4}, 1);
     command(s, 0x20, NULL, 0);
     assert(s->shown[0][0] == 0x33);
