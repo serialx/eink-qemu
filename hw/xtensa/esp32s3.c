@@ -1320,6 +1320,9 @@ static void x4pro_board_init(Esp32s3SocState *ss, DeviceState *spi2)
     I2CBus *i2c = I2C_BUS(qdev_get_child_bus(i2c0, "i2c"));
     DeviceState *touch;
 
+    if (x4c && ultrachip) {
+        qdev_prop_set_bit(panel, "shift-on-falling", true);
+    }
     qdev_set_id(panel, g_strdup("panel"), &error_fatal);
     ssi_realize_and_unref(panel, bus, &error_fatal);
     qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 13,

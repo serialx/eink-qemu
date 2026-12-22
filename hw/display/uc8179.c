@@ -174,6 +174,7 @@ struct Uc8179State {
     uint32_t frame_us;
 
     /* bit-banged SPI on GPIO */
+    bool shift_on_falling;
     bool sclk;
     bool sda_in;
     uint8_t shift;
@@ -985,8 +986,8 @@ static void uc8179_set_sclk(void *opaque, int n, int level)
         return;
     }
     if (uc8179_reading(s)) {
-        /* A4 samples MOSI high, so keep the bit stable until SCLK falls. */
-        if (s->a4 ? !fall : !rise) {
+        /* Keep MOSI stable at the sampling edge. */
+        if ((s->a4 || s->shift_on_falling) ? !fall : !rise) {
             return;
         }
         if (++s->bits == 8) {
@@ -1207,6 +1208,7 @@ static const Property uc8179_properties[] = {
     DEFINE_PROP_UINT32("refresh-overhead-us", Uc8179State, refresh_overhead_us, 0),
     DEFINE_PROP_UINT32("otp-fast-us", Uc8179State, otp_fast_us, 0),
     DEFINE_PROP_UINT32("otp-full-us", Uc8179State, otp_full_us, 0),
+    DEFINE_PROP_BOOL("shift-on-falling", Uc8179State, shift_on_falling, false),
     DEFINE_PROP_BOOL("ghosting", Uc8179State, ghosting, false),
     DEFINE_PROP_BOOL("animate", Uc8179State, animate, true),
     DEFINE_PROP_BOOL("portrait", Uc8179State, portrait, true),
