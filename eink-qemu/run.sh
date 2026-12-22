@@ -1,7 +1,7 @@
 #!/bin/sh
 # Boot a flash image. X4CONSOLE=usb|uart0 overrides the firmware log source.
 # usage: eink-qemu/run.sh flash.bin [sd.img] [extra qemu args...]
-# The machine follows the image's chip (byte 12 of the bootloader header): ESP32-S3 -> x4pro,
+# The record wins over filename hints. Chip defaults: ESP32-S3 -> x4pro,
 # ESP32-C3 -> x3. X4MACHINE=x3|x4|x4pro|picco|eego_a4|sticky overrides filename hints.
 # X4PANEL selects the display on X4 and Sticky (default ssd1677) and X4 Pro (default uc8279-68).
 # Wi-Fi: "PICSimLabWifi" uses NAT, forwarding host port 8080 to guest port 80.
@@ -12,34 +12,9 @@
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 img=$1; sd=${2:-sd.img}; shift; [ $# -gt 0 ] && shift
-size=$(wc -c < "$img" | tr -d ' ')
-if [ -z "${X4MACHINE:-}" ]; then
-  chip=
-  if [ "$size" -gt 12 ]; then chip=$(od -An -tu1 -j12 -N1 "$img" | tr -d ' '); fi
-  tokens=$(printf '%s' "${img##*/}" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C tr -cs 'a-z0-9' '-')
-  if [ "$size" -gt 16777216 ]; then
-    X4MACHINE=sticky
-  elif [ "$chip" = 5 ]; then
-    case "-$tokens-" in *-x3-*) X4MACHINE=x3 ;; *-x4-*) X4MACHINE=x4 ;; *) X4MACHINE=x3 ;; esac
-  else
-    case "-$tokens-" in
-      *-picco-*) X4MACHINE=picco ;;
-      *-sticky-*) X4MACHINE=sticky ;;
-      *-eego-*|*-eegoread-*) X4MACHINE=eego_a4 ;;
-      *) X4MACHINE=x4pro ;;
-    esac
-  fi
-fi
-flash_error() {
-  echo "Expected a complete flash image for $X4MACHINE. Run python3 eink-qemu/mkflash.py \"$img\" \"$img.flash.bin\" first." >&2
-  exit 2
-}
-case "$X4MACHINE:$size" in
-  sticky:33554432|eego_a4:16777216) ;;
-  sticky:*|eego_a4:*) flash_error ;;
-  *:2097152|*:4194304|*:8388608|*:16777216) ;;
-  *) flash_error ;;
-esac
+inspection=$(python3 "$here/eink-qemu/touchmap.py" --inspect "$img") || exit 2
+X4MACHINE=${inspection%:*}
+offline=${inspection#*:}
 [ -f "$sd" ] || python3 "$here/eink-qemu/mksd.py" "$sd"
 # QEMU writes to the flash image (NVS, OTA data); run a copy to keep the source clean.
 cp "$img" "$img.run"
@@ -56,6 +31,8 @@ fi
 if [ "${X4NET+x}" = x ]; then
   set -- $X4NET "$@"
   echo "eink-qemu: Wi-Fi configured by X4NET" >&2
+elif [ "$offline" = 1 ]; then
+  set -- -nic none "$@"
 else
   mode=${X4WIFI_MODE:-nat}
   # Preserve the original X4BR opt-in; an explicit mode takes precedence.

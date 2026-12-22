@@ -15,6 +15,44 @@ const PARTITIONS_A4: &str = include_str!("../../../boot/partitions-eego-a4.csv")
 const TABLE_OFFSET: usize = 0x8000;
 const TABLE_SIZE: usize = 0xC00;
 const ENTRY_SIZE: usize = 32;
+const RECORD: usize = TABLE_OFFSET + TABLE_SIZE;
+const RECORD_END: usize = RECORD + 64;
+
+#[derive(Default, Debug, PartialEq)]
+pub struct ImageRecord {
+    pub machine: Option<&'static str>,
+    pub offline: bool,
+}
+
+/// Only a complete line within the reserved space counts. New keys may be added.
+pub fn image_record(image: &[u8]) -> ImageRecord {
+    let mut record = ImageRecord::default();
+    let Some(area) = image.get(RECORD..RECORD_END) else { return record };
+    let Some(end) = area.iter().position(|&b| b == b'\n') else { return record };
+    let Some(words) = area[..end].strip_prefix(b"eink-qemu ") else { return record };
+    for word in words.split(|&b| b == b' ') {
+        if word == b"offline=1" {
+            record.offline = true;
+        } else if let Some(value) = word.strip_prefix(b"machine=") {
+            if let Some(board) = machines(5).iter().chain(machines(9)).find(|name| name.as_bytes() == value) {
+                record.machine = Some(board);
+            }
+        }
+    }
+    record
+}
+
+fn record_blank(image: &[u8]) -> bool {
+    image[RECORD..RECORD_END].iter().all(|&b| b == 0xff)
+}
+
+fn write_record(image: &mut [u8], board: &str, chip: u16, offline: bool) {
+    let default = if image.len() > FLASH_SIZE { "sticky" } else { machines(chip)[0] };
+    if (offline || board != default) && record_blank(image) {
+        let line = format!("eink-qemu machine={board}{}\n", if offline { " offline=1" } else { "" });
+        image[RECORD..RECORD + line.len()].copy_from_slice(line.as_bytes());
+    }
+}
 
 const BOOT_C3: &[u8] = include_bytes!("../../../boot/bootloader-esp32c3.bin");
 const BOOT_S3: &[u8] = include_bytes!("../../../boot/bootloader-esp32s3.bin");
@@ -401,15 +439,15 @@ pub fn nvs_image(size: usize, namespace: &str, values: &[(&str, u8)]) -> Vec<u8>
 fn seed_seeed(image: &mut [u8], board: &str, parts: &[Entry]) -> Option<String> {
     let profile = &*crate::profiles::SEEED;
     let seed = &profile.nvs_seed;
-    if !seed.machines.iter().any(|m| m == board) {
+    if !record_blank(image) || !seed.machines.iter().any(|m| m == board) {
         return None;
     }
-    let &(_, _, app, _) = parts.iter().find(|p| (p.0, p.1) == (0, 0x10))?;
+    let app = boot_app(image);
     let &(_, _, offset, size) = parts.iter().find(|p| (p.0, p.1) == (1, 2))?;
-    if detect_chip(&image[app as usize..], Some(board)).is_err() {
+    if detect_chip(app, Some(board)).is_err() {
         return None;
     }
-    let desc = image.get(app as usize + 32..app as usize + 112)?;
+    let desc = app.get(32..112)?;
     if desc[..4] != 0xABCD_5432u32.to_le_bytes()
         || desc[16..48].split(|&b| b == 0).next()? != profile.detect.version.as_bytes()
         || desc[48..80].split(|&b| b == 0).next()? != profile.detect.project.as_bytes()
@@ -437,10 +475,10 @@ fn app_partition(entries: &[Entry], picco: bool) -> Option<Entry> {
     find(0x00).or_else(|| (0x10..0x20).find_map(find))
 }
 
-/// Follow OTA selection so inactive images cannot affect the A4 calibration.
+/// Follow OTA selection so inactive images cannot affect calibration or NVS.
 pub(crate) fn boot_app(image: &[u8]) -> &[u8] {
     let Some(table) = image.get(TABLE_OFFSET..TABLE_OFFSET + TABLE_SIZE) else { return image };
-    let Ok(parts) = read_partitions_for(table, FLASH_SIZE) else { return image };
+    let Ok(parts) = read_partitions_for(table, image.len().max(FLASH_SIZE)) else { return image };
     let mut target = app_partition(&parts, false);
     let mut slots: Vec<_> = parts.iter().copied().filter(|p| p.0 == 0 && (0x10..0x20).contains(&p.1)).collect();
     slots.sort_unstable();
@@ -520,6 +558,7 @@ fn compose(app: &[u8], boot: &[u8], table: &[u8], machine: Option<&str>) -> Resu
             seeded = Some(format!("CrossPoint's {}", entries.join(", ")));
         }
     }
+    write_record(&mut flash, board, chip, false);
     Ok((flash, chip, seeded))
 }
 
@@ -600,12 +639,16 @@ pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Optio
     } else {
         detect_chip(&data, machine)?
     };
-    let board = pick(chip, source, data.len());
+    let merged = data.get(TABLE_OFFSET..TABLE_OFFSET + 2) == Some(&[0xAA, 0x50]);
+    let recorded = if dump || merged { image_record(&data).machine } else { None };
+    let board = machine.or(recorded).map(str::to_owned).unwrap_or_else(|| pick(chip, source, data.len()));
+    if !machines(chip).contains(&board.as_str()) {
+        return Err(format!("{board} does not take an {} image", chip_name(chip)));
+    }
     let capacity = flash_size(&board);
     if data.len() > capacity {
         return Err(format!("firmware exceeds {} MiB flash on {board}", capacity >> 20));
     }
-    let merged = data.get(TABLE_OFFSET..TABLE_OFFSET + 2) == Some(&[0xAA, 0x50]);
     if (dump || merged) && partitions.is_some() {
         return Err("--partitions is for an app .bin or a build directory; a merged image or flash dump has its own table".into());
     }
@@ -635,6 +678,7 @@ pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Optio
         let mut image = data;
         image.resize(capacity, 0xFF);
         let nvs_seed = if seed { seed_seeed(&mut image, &board, &entries) } else { None };
+        write_record(&mut image, &board, chip, nvs_seed.is_some());
         return Ok(Flash { image, chip, machine: board, app: None, kind: "merged", partitions: "the image's own".into(), nvs_seed });
     }
     validate_app(&data)?;

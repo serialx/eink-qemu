@@ -134,7 +134,7 @@ pub struct StartOptions {
     pub animate: Option<bool>,
     /// How long the board holds Power pressed at a cold boot, in guest ms
     /// (firmware that turns itself off unless Power is held); None keeps
-    /// the board's default (1500).
+    /// the board's default (3000 on Sticky, 1500 elsewhere).
     #[serde(default)]
     pub power_hold_ms: Option<u32>,
     /// Firmware log override. Defaults to UART0 on Sticky, USB Serial/JTAG elsewhere.
@@ -160,6 +160,20 @@ fn apply_profile(args: &mut Vec<String>, machine: &str, image: &[u8], extra: &[S
     if !extra.iter().any(|s| s.contains("gslx680") && s.contains("touch-map")) {
         args.extend(["-global".into(), format!("gslx680.touch-map={}", profile.touch_map)]);
     }
+}
+
+pub const OFFLINE_NOTICE: &str = "This image has made-up Seeed account settings, so Wi-Fi stays off. Compose it with --no-seed to use Wi-Fi.";
+
+/// Apply the same rule before acquiring a bridge lease and at the final session boundary.
+/// Command-line requests must fail instead of silently changing the requested network.
+pub fn image_wifi(image: &[u8], requested: bool, command_line: bool) -> Result<bool, &'static str> {
+    if !crate::flash::image_record(image).offline {
+        return Ok(requested);
+    }
+    if command_line && (requested || ["X4WIFI_MODE", "X4BR"].iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))) {
+        return Err(OFFLINE_NOTICE);
+    }
+    Ok(false)
 }
 
 pub fn default_console(machine: &str) -> &'static str {
@@ -731,8 +745,9 @@ impl Session {
         self.start_network(options, flash, trace, Some(network), Some(lease)).await
     }
 
-    async fn start_network(self: &Arc<Self>, options: StartOptions, flash: Vec<u8>, trace: TracePlan,
+    async fn start_network(self: &Arc<Self>, mut options: StartOptions, flash: Vec<u8>, trace: TracePlan,
         network: Option<crate::network::NetworkTarget>, lease: Option<std::fs::File>) -> Result<SessionInfo, AppError> {
+        options.wifi = image_wifi(&flash, options.wifi, false).map_err(|e| AppError::new("EINVAL", e))?;
         #[cfg(not(any(unix, windows)))]
         if lease.is_some() { return Err(AppError::new("EBRIDGELEASE", "This build cannot retain the native bridge lease.")); }
         let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -1574,6 +1589,16 @@ mod wifi_tests {
         assert_eq!(serde_json::from_value::<StartOptions>(value.clone()).unwrap().wifi_mode, WifiMode::Bridge);
         value["wifiMode"] = json!("typo");
         assert!(serde_json::from_value::<StartOptions>(value).is_err());
+    }
+
+    #[test]
+    fn saved_wifi_is_suppressed_and_explicit_wifi_is_rejected() {
+        let mut flash = vec![0xff; 0x9000];
+        assert_eq!(image_wifi(&flash, true, false), Ok(true));
+        let record = b"eink-qemu unknown=1 machine=sticky offline=1 offline=2\n";
+        flash[0x8c00..0x8c00 + record.len()].copy_from_slice(record);
+        assert_eq!(image_wifi(&flash, true, false), Ok(false));
+        assert_eq!(image_wifi(&flash, true, true), Err(OFFLINE_NOTICE));
     }
 
     #[test]
