@@ -11,13 +11,19 @@ X4CONSOLE selects uart0 (Sticky default) or usb (default elsewhere).
 The command-line tool (eink-qemu/cli, eink-qemu/desktop/cli/README.md) does
 this and more: waits on the log and the screen, heaps, comparisons."""
 import os, socket, subprocess, sys, time
-from mkflash import device
+from mkflash import device, flash_size
+from touchmap import launch_options
 
 here = os.path.dirname(os.path.abspath(__file__))
 img, sd, log, steps = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 with open(img, "rb") as f:
-    chip = f.read(13)[12]    # bootloader image header: 5 = ESP32-C3, 9 = ESP32-S3
-machine = os.environ.get("X4MACHINE") or device(img, chip, os.path.getsize(img))
+    header = f.read(13)
+    chip = header[12] if len(header) == 13 else None
+size = os.path.getsize(img)
+machine = os.environ.get("X4MACHINE") or device(img, chip, size)
+sizes = (flash_size(machine),) if machine in ("eego_a4", "sticky") else (2 << 20, 4 << 20, 8 << 20, 16 << 20)
+if size not in sizes:
+    sys.exit(f'Expected a complete flash image for {machine}. Run python3 eink-qemu/mkflash.py "{img}" "{img}.flash.bin" first.')
 qemu = os.path.join(here, "..", "build", "qemu-system-riscv32" if machine in ("x3", "x4") else "qemu-system-xtensa")
 if not os.path.exists(qemu):    # release archives have the binaries in bin/
     qemu = os.path.join(here, "..", "bin", os.path.basename(qemu))
@@ -41,13 +47,18 @@ turbo = os.environ.get("X4TURBO") == "1"
 if turbo:
     extra.extend(subprocess.check_output(["sh", os.path.join(here, "turbo-args.sh"), machine, panel],
                                          text=True).splitlines())
+overrides = os.environ.get("QEMU_EXTRA", "").split()
+if machine == "eego_a4":
+    machine_args, mapping = launch_options(img + ".run", overrides)
+    if mapping:
+        extra.extend(["-global", f"gslx680.touch-map={mapping}"])
 sleep = "off" if turbo else "on"
 p = subprocess.Popen([qemu, "-machine", machine_args,
                       "-icount", f"shift={icount_shift},sleep={sleep}",
                       "-display", "none",
                       "-drive", f"file={img}.run,if=mtd,format=raw", "-drive", f"file={sd},if=sd,format=raw",
                       "-chardev", f"file,id=cdc,path={log}",
-                      "-monitor", f"unix:{sock},server,nowait"] + extra + os.environ.get("QEMU_EXTRA", "").split(),
+                      "-monitor", f"unix:{sock},server,nowait"] + extra + overrides,
                      stdout=subprocess.DEVNULL, stderr=sys.stderr)
 for _ in range(50):
     if os.path.exists(sock):
@@ -58,7 +69,8 @@ s.connect(sock)
 s.settimeout(0.3)
 
 def hmp(cmd):
-    s.sendall(cmd.encode() + b"\n")
+    if cmd is not None:
+        s.sendall(cmd.encode() + b"\n")
     out = b""
     try:
         while True:
@@ -66,13 +78,16 @@ def hmp(cmd):
             if not chunk:
                 break
             out += chunk
+            # Waiting for a timeout here adds 300 ms to every key or touch hold.
+            if out.endswith(b"\n(qemu) "):
+                break
     except socket.timeout:
         pass
     # HMP echoes the line with terminal escapes; keep only the reply lines.
     lines = out.decode(errors="replace").replace("\r", "").split("\n")
     return "\n".join(l for l in lines[1:] if not l.startswith("(qemu)")).strip()
 
-hmp("")
+hmp(None)  # Consume the greeting and prompt without issuing a command.
 try:
     for step in steps:
         kind, _, arg = step.partition(":")

@@ -200,6 +200,7 @@ dispatch:
             /* manually issue cmd12 to stop the transfer */
             request.cmd = 12;
             request.arg = 0;
+            request.crc = 0x30; /* CRC7 of the synthetic CMD12 */
             s->arglen = sdbus_do_command(&s->sdbus, &request,
                                          longresp, sizeof(longresp));
             if (s->arglen == 0) {
@@ -239,21 +240,21 @@ dispatch:
         return SSI_DUMMY;
     case SSI_SD_CMDARG:
         if (s->arglen == 4) {
-            /* FIXME: Check CRC.  */
             request.cmd = s->cmd;
             request.arg = ldl_be_p(s->cmdarg);
+            request.crc = val >> 1;
             s->read_deadline_ns = 0;
-            if (s->cmd == 0) {
+            s->arglen = sdbus_do_command(&s->sdbus, &request,
+                                         longresp, sizeof(longresp));
+            DPRINTF("CMD%d arg 0x%08x = %d\n", s->cmd, request.arg, s->arglen);
+            assert(s->arglen > 0);
+            if (s->cmd == 0 && longresp[0] == 1) {
                 s->read_history = false;
                 s->write_history = false;
                 s->high_capacity = false;
                 s->busy_deadline_ns = 0;
                 s->write_response = false;
             }
-            s->arglen = sdbus_do_command(&s->sdbus, &request,
-                                         longresp, sizeof(longresp));
-            DPRINTF("CMD%d arg 0x%08x = %d\n", s->cmd, request.arg, s->arglen);
-            assert(s->arglen > 0);
             memcpy(s->response, longresp, s->arglen);
             /* The SD core supplies SPI R1/R2/R3/R7, including the idle bit. */
             s->idle = (s->response[0] & 1) != 0;

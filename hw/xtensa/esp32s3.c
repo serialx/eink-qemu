@@ -970,8 +970,9 @@ static void esp32s3_machine_init(MachineState *machine)
         memory_region_add_subregion_overlap(sys_mem, DR_REG_AES_XTS_BASE, mr, 0);
     }
 
-    /* RGB display realization; the X4 Pro has its own panel, keep it console 0 */
+    /* Readers have their own panel. Keep it on console 0. */
     if (sticky || object_dynamic_cast(OBJECT(machine), TYPE_X4PRO_MACHINE) ||
+        object_dynamic_cast(OBJECT(machine), TYPE_EEGO_A4_MACHINE) ||
         object_dynamic_cast(OBJECT(machine), TYPE_PICCO_MACHINE)) {
         object_unparent(OBJECT(&ss->rgb));
     } else {
@@ -1405,6 +1406,12 @@ static void sticky_rail_timeout(void *opaque)
     }
 }
 
+/* Rail capacitance bridges output-enable glitches and LOCK pulses. */
+static void sticky_check_rail(StickyMachineState *s)
+{
+    timer_mod(&s->rail_timer, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + 1000);
+}
+
 static void sticky_power(void *opaque, int pin, int level)
 {
     StickyMachineState *s = opaque;
@@ -1421,7 +1428,7 @@ static void sticky_power(void *opaque, int pin, int level)
         }
         s->power_pressed = !level;
         if (level && s->wired && ss->gpio.enable) {
-            timer_mod(&s->rail_timer, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + 1000);
+            sticky_check_rail(s);
         }
         break;
     case 15:
@@ -1435,9 +1442,8 @@ static void sticky_power(void *opaque, int pin, int level)
         break;
     case 45:
     case 46:
-        /* Rail capacitance bridges output-enable glitches and LOCK pulses. */
         if (!level) {
-            timer_mod(&s->rail_timer, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + 1000);
+            sticky_check_rail(s);
         }
         break;
     case 47:
@@ -1446,7 +1452,6 @@ static void sticky_power(void *opaque, int pin, int level)
     }
     qemu_set_irq(s->panel_cs, s->panel_disabled || !s->panel_power ||
                  ss->power_off);
-
 }
 
 static bool sticky_get_external(Object *obj, Error **errp)
@@ -1460,6 +1465,9 @@ static void sticky_set_external(Object *obj, bool value, Error **errp)
     Esp32s3SocState *ss = &s->parent.esp32s3;
     DeviceState *gpio;
 
+    if (s->wired && s->external_power && !value) {
+        sticky_check_rail(s);
+    }
     s->external_power = value;
     if (!s->wired) {
         return;
@@ -1738,8 +1746,8 @@ static void eego_machine_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
     static GlobalProperty globals[] = {
-        /* About 2.5 V at GPIO10 for a 3.9 V cell and a 1.559 divider. */
-        { "misc.esp32s3.sens", "adc_raw", "2740" },
+        /* About 2.54 V at GPIO10 for a 3.95 V cell and a 1.559 divider. */
+        { "misc.esp32s3.sens", "adc_raw", "2780" },
     };
 
     reader_machine_defaults(mc);

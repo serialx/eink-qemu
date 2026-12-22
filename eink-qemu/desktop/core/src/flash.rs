@@ -49,6 +49,9 @@ fn chip_name(chip: u16) -> &'static str {
 
 /// The chip of an ESP image header, checked against `machine` when given.
 pub fn detect_chip(data: &[u8], machine: Option<&str>) -> Result<u16, String> {
+    if data.len() < 24 && data.first() == Some(&0xE9) {
+        return Err("The firmware file is incomplete. Download it again.".into());
+    }
     if data.len() < 24 || data[0] != 0xE9 {
         return Err("expected an ESP image (0xE9 magic and a 24-byte header)".into());
     }
@@ -395,6 +398,33 @@ pub fn nvs_image(size: usize, namespace: &str, values: &[(&str, u8)]) -> Vec<u8>
     page
 }
 
+fn seed_seeed(image: &mut [u8], board: &str, parts: &[Entry]) -> Option<String> {
+    let profile = &*crate::profiles::SEEED;
+    let seed = &profile.nvs_seed;
+    if !seed.machines.iter().any(|m| m == board) {
+        return None;
+    }
+    let &(_, _, app, _) = parts.iter().find(|p| (p.0, p.1) == (0, 0x10))?;
+    let &(_, _, offset, size) = parts.iter().find(|p| (p.0, p.1) == (1, 2))?;
+    if detect_chip(&image[app as usize..], Some(board)).is_err() {
+        return None;
+    }
+    let desc = image.get(app as usize + 32..app as usize + 112)?;
+    if desc[..4] != 0xABCD_5432u32.to_le_bytes()
+        || desc[16..48].split(|&b| b == 0).next()? != profile.detect.version.as_bytes()
+        || desc[48..80].split(|&b| b == 0).next()? != profile.detect.project.as_bytes()
+    {
+        return None;
+    }
+    let nvs = &mut image[offset as usize..(offset + size) as usize];
+    if !nvs.iter().all(|&b| b == 0xFF) {
+        return None;
+    }
+    let values: Vec<_> = seed.values.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    nvs.copy_from_slice(&nvs_image(size as usize, &seed.namespace, &values));
+    Some("Seeed first-run settings".into())
+}
+
 /// The partition an app goes to, as ESP-IDF's boot default picks it
 /// (parttool's PARTITION_BOOT_DEFAULT): the factory app, else the lowest
 /// OTA slot. The Picco's stock layout keeps its factory slot for recovery,
@@ -405,6 +435,29 @@ fn app_partition(entries: &[Entry], picco: bool) -> Option<Entry> {
         return find(0x10);
     }
     find(0x00).or_else(|| (0x10..0x20).find_map(find))
+}
+
+/// Follow OTA selection so inactive images cannot affect the A4 calibration.
+pub(crate) fn boot_app(image: &[u8]) -> &[u8] {
+    let Some(table) = image.get(TABLE_OFFSET..TABLE_OFFSET + TABLE_SIZE) else { return image };
+    let Ok(parts) = read_partitions_for(table, FLASH_SIZE) else { return image };
+    let mut target = app_partition(&parts, false);
+    let mut slots: Vec<_> = parts.iter().copied().filter(|p| p.0 == 0 && (0x10..0x20).contains(&p.1)).collect();
+    slots.sort_unstable();
+    if let Some(&(_, _, ota, _)) = parts.iter().find(|p| p.0 == 1 && p.1 == 0 && !slots.is_empty()) {
+        let mut newest = 0;
+        for offset in [ota as usize, ota as usize + 0x1000] {
+            let Some(data) = image.get(offset..offset + 32) else { continue };
+            let word = |i| u32::from_le_bytes(data[i..i + 4].try_into().unwrap());
+            let seq = word(0);
+            if seq > newest && seq != u32::MAX && !matches!(word(24), 3 | 4) && word(28) == crc32(u32::MAX, &data[..4]) {
+                newest = seq;
+                target = Some(slots[(seq as usize - 1) % slots.len()]);
+            }
+        }
+    }
+    let Some((_, _, offset, size)) = target else { return &[] };
+    image.get(offset as usize..image.len().min((offset + size) as usize)).unwrap_or_default()
 }
 
 /// Merge a bootloader, a partition table and an app into flash, with the
@@ -446,6 +499,14 @@ fn compose(app: &[u8], boot: &[u8], table: &[u8], machine: Option<&str>) -> Resu
         flash[at + 24..at + 28].copy_from_slice(&2u32.to_le_bytes());
         let crc = crc32(0xFFFF_FFFF, &sequence.to_le_bytes());
         flash[at + 28..at + 32].copy_from_slice(&crc.to_le_bytes());
+    }
+    // The A4 factory image initializes both OTA sectors like Arduino boot_app0.bin.
+    if machine == Some("eego_a4") && (subtype, app_offset, app_size) == (0x10, 0x10000, 0x770000)
+        && entries.contains(&(1, 0, 0xe000, 0x2000))
+    {
+        flash[0xe000..0xe004].copy_from_slice(&1u32.to_le_bytes());
+        flash[0xe01c..0xe020].copy_from_slice(&crc32(u32::MAX, &1u32.to_le_bytes()).to_le_bytes());
+        flash[0xf000..0xf004].copy_from_slice(&0u32.to_le_bytes());
     }
     let profile = &*crate::profiles::CROSSPOINT;
     let board = machine.unwrap_or(machines(chip)[0]);
@@ -507,14 +568,21 @@ pub fn make_flash(source: &Path, machine: Option<&str>) -> Result<Flash, String>
 /// `make_flash` with a partition table (CSV or binary) for an app or build
 /// directory instead of the bundled or the build's own.
 pub fn make_flash_with(source: &Path, machine: Option<&str>, partitions: Option<&Path>) -> Result<Flash, String> {
-    let pick = |chip: u16, path: &Path| machine.unwrap_or_else(|| Chip::from_id(chip).unwrap().device(path, None)).to_string();
+    make_flash_seeded(source, machine, partitions, true)
+}
+
+pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Option<&Path>, seed: bool) -> Result<Flash, String> {
+    let pick = |chip: u16, path: &Path, size: usize| {
+        machine.unwrap_or_else(|| Chip::from_id(chip).unwrap().device(path, None, size)).to_string()
+    };
     let given = |board: &str| partitions.map(|p| read_partition_file_for(p, flash_size(board))).transpose();
     let given_name = || partitions.map(|p| format!("from {}", p.display())).unwrap_or_default();
     if source.is_dir() {
         let (app_path, boot, table_path) = build_files(source)?;
         let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
         let (app, boot) = (read(&app_path)?, read(&boot)?);
-        let board = pick(detect_chip(&app, machine)?, &app_path);
+        let board = pick(detect_chip(&app, machine)?, &app_path, app.len());
+        check_app(&app, false)?;
         let (table, partitions) = match given(&board)? {
             Some(table) => (table, given_name()),
             None => (read(&table_path)?, format!("the build's {}", table_path.file_name().unwrap_or_default().to_string_lossy())),
@@ -532,14 +600,7 @@ pub fn make_flash_with(source: &Path, machine: Option<&str>, partitions: Option<
     } else {
         detect_chip(&data, machine)?
     };
-    let board = if data.len() > FLASH_SIZE && machine.is_none() {
-        if chip != 9 {
-            return Err("firmware exceeds 16 MiB flash on ESP32-C3".into());
-        }
-        "sticky".to_string()
-    } else {
-        pick(chip, source)
-    };
+    let board = pick(chip, source, data.len());
     let capacity = flash_size(&board);
     if data.len() > capacity {
         return Err(format!("firmware exceeds {} MiB flash on {board}", capacity >> 20));
@@ -558,16 +619,23 @@ pub fn make_flash_with(source: &Path, machine: Option<&str>, partitions: Option<
             return Err("the merged firmware's partition table is truncated".into());
         }
         let entries = read_partitions_for(&data[TABLE_OFFSET..TABLE_OFFSET + TABLE_SIZE], capacity)?;
-        let has_app = entries.iter().any(|&(kind, _, offset, _)| {
-            let o = offset as usize;
-            kind == 0 && o + 24 <= data.len() && data[o] == 0xE9 && u16::from_le_bytes([data[o + 12], data[o + 13]]) == chip
-        });
+        let mut has_app = false;
+        for &(kind, _, offset, size) in &entries {
+            let start = offset as usize;
+            if kind != 0 || data.get(start) != Some(&0xE9) {
+                continue;
+            }
+            let app = &data[start..data.len().min(start + size as usize)];
+            check_app(app, false)?;
+            has_app |= u16::from_le_bytes([app[12], app[13]]) == chip;
+        }
         if !has_app {
             return Err("the merged firmware has no application for its chip".into());
         }
         let mut image = data;
         image.resize(capacity, 0xFF);
-        return Ok(Flash { image, chip, machine: board, app: None, kind: "merged", partitions: "the image's own".into(), nvs_seed: None });
+        let nvs_seed = if seed { seed_seeed(&mut image, &board, &entries) } else { None };
+        return Ok(Flash { image, chip, machine: board, app: None, kind: "merged", partitions: "the image's own".into(), nvs_seed });
     }
     validate_app(&data)?;
     let machine = Some(board.as_str());
@@ -586,27 +654,45 @@ pub fn make_flash_with(source: &Path, machine: Option<&str>, partitions: Option<
 /// segment inside the file, the checksum, and the appended SHA-256 when the
 /// header says there is one (the desktop page's validateApp).
 pub fn validate_app(bytes: &[u8]) -> Result<(), String> {
-    let invalid = |reason: &str| Err(format!("not a complete ESP application image: {reason} (a truncated or damaged .bin?)"));
-    if bytes.len() < 24 || bytes[0] != 0xE9 || !(1..=16).contains(&bytes[1]) {
+    check_app(bytes, true)
+}
+
+// Merged images and build directories need segment bounds before padding.
+// Standalone releases additionally get the checksum and digest checks.
+fn check_app(bytes: &[u8], verify_integrity: bool) -> Result<(), String> {
+    let invalid = |reason: &str| Err(format!("not a complete ESP application image: {reason}"));
+    let incomplete = || invalid("truncated image. The firmware file is incomplete. Download it again.");
+    if bytes.len() < 24 {
+        return incomplete();
+    }
+    if bytes[0] != 0xE9 || (verify_integrity && !(1..=16).contains(&bytes[1])) {
         return invalid("bad header or segment count");
     }
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     let (mut offset, mut checksum) = (24usize, 0xEFu8);
     for _ in 0..bytes[1] {
         if offset + 8 > bytes.len() {
-            return invalid("truncated segment header");
+            return incomplete();
         }
         let (address, length) = (word(offset), word(offset + 4) as usize);
         offset += 8;
-        if length > bytes.len() - offset || u64::from(address) + length as u64 > 1 << 32 {
-            return invalid("truncated or invalid segment length");
+        if length > bytes.len() - offset {
+            return incomplete();
         }
-        checksum = bytes[offset..offset + length].iter().fold(checksum, |c, b| c ^ b);
+        if verify_integrity {
+            if u64::from(address) + length as u64 > 1 << 32 {
+                return invalid("invalid segment length");
+            }
+            checksum = bytes[offset..offset + length].iter().fold(checksum, |c, b| c ^ b);
+        }
         offset += length;
+    }
+    if !verify_integrity {
+        return Ok(());
     }
     let checksum_at = offset / 16 * 16 + 15;
     if checksum_at >= bytes.len() {
-        return invalid("truncated checksum");
+        return incomplete();
     }
     if bytes[checksum_at] != checksum {
         return invalid("checksum mismatch");
@@ -616,7 +702,7 @@ pub fn validate_app(bytes: &[u8]) -> Result<(), String> {
         1 => {
             let end = checksum_at + 1;
             if end + 32 > bytes.len() {
-                return invalid("truncated SHA-256 digest");
+                return incomplete();
             }
             if sha2::Sha256::digest(&bytes[..end])[..] != bytes[end..end + 32] {
                 return invalid("SHA-256 mismatch");
@@ -651,6 +737,22 @@ pub(crate) fn test_app(chip: u16) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn touch_selection_follows_ota_updates() {
+        let mut image = vec![0xff; FLASH_SIZE];
+        let table = partition_table(PARTITIONS_A4).unwrap();
+        image[TABLE_OFFSET..TABLE_OFFSET + TABLE_SIZE].copy_from_slice(&table);
+        let markers = b"EEGOREADER-A4\0airpage.eegoread.cn\0";
+        image[0x10000..0x10000 + markers.len()].copy_from_slice(markers);
+        assert_eq!(crate::profiles::eego_profile(&image).map(|p| p.touch_map.as_str()), Some("linear"));
+        image[0xf000..0xf004].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(crate::profiles::eego_profile(&image).map(|p| p.touch_map.as_str()), Some("linear")); // Invalid sequence CRC.
+        image[0xf01c..0xf020].copy_from_slice(&crc32(u32::MAX, &2u32.to_le_bytes()).to_le_bytes());
+        assert_eq!(crate::profiles::eego_profile(&image).map(|p| p.touch_map.as_str()), None);
+        image[0xf018..0xf01c].copy_from_slice(&3u32.to_le_bytes()); // Rolled back.
+        assert_eq!(crate::profiles::eego_profile(&image).map(|p| p.touch_map.as_str()), Some("linear"));
+    }
 
     #[test]
     fn rejects_truncated_apps_and_mismatched_dumps() {

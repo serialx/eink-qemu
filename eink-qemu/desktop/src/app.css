@@ -283,7 +283,7 @@ button.toggle[aria-pressed="true"]:hover:enabled { background: var(--brand-tint)
 /* The board edges share the bezel's coordinate system and scroll with it.
    Its padding reserves the controls when Fit measures the screen. */
 .bezel:has(> #keys:not(:empty)) {
-  position: relative; flex-shrink: 0; padding-right: 88px; padding-bottom: 46px;
+  position: relative; flex-shrink: 0; min-height: 204px; padding-right: 88px; padding-bottom: 46px;
 }
 .bezel:has(> #keys[data-machine="eego_a4"]:not(:empty)) { padding-top: 46px; padding-right: 70px; }
 .bezel > #keys { position: absolute; inset: 0; display: block; padding: 0; pointer-events: none; }

@@ -6,6 +6,7 @@ import './heap';
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = document.querySelector<HTMLElement>('.app')!;
 const params = new URLSearchParams(location.search);
+($('sticky-guide') as HTMLInputElement).checked = params.get('seed') === '0';
 
 /* Which backend runs the emulator: the desktop's Rust commands inside Tauri,
    the WebAssembly build in the web build (vite --mode web), or neither: the

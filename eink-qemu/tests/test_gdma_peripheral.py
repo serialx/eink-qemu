@@ -70,6 +70,64 @@ class GDMAPeripheral(boot.StockBootHarness):
         self.assertEqual((self.read(desc) >> 12) & 0xfff, 64)
         self.assertEqual(self.read(other + 8), 0)
 
+    def bad_chain(self, rx):
+        spi3 = SPI + 0x1000
+        cases = ('empty-cycle', 'empty-self', 'unmapped', 'bad-buffer')
+        for index, kind in enumerate(cases):
+            with self.subTest(kind=kind):
+                reg, desc, buf = self.channel(index, 1, bytes(4), rx=rx,
+                                              start=False)
+                other = desc + 16
+                if kind in ('unmapped', 'bad-buffer'):
+                    self.write(desc, (1 << 31) | (4 << 12) | 4)
+                    self.write(desc + (8 if kind == 'unmapped' else 4), 0xdead0000)
+                else:
+                    self.write(desc, 1 << 31)
+                    self.write(desc + 8, desc if kind == 'empty-self' else other)
+                    self.write(other, 1 << 31)
+                    self.write(other + 4, buf)
+                    self.write(other + 8, desc)
+                self.write(reg + 0x20, (desc & 0xfffff) |
+                           (1 << (22 if rx else 21)))
+                self.write(spi3 + 0x30, 1 << (27 if rx else 28))
+                self.write(spi3 + 0x10, 1 << (28 if rx else 27))
+                self.write(spi3 + 0x1c, 63)
+                self.write(spi3, 1 << 24)
+                self.command('clock_step 1000000')
+                self.assertEqual(self.read(reg + 8), 8 if rx else 4)
+                self.assertFalse(self.read(reg + 0x20) & (1 << (22 if rx else 21)))
+
+    def test_bad_tx_links(self):
+        self.bad_chain(False)
+
+    def test_bad_rx_links(self):
+        self.bad_chain(True)
+
+    def test_unterminated_copy(self):
+        out, tx, _ = self.channel(0, 0, b'abcd')
+        inp, rx, _ = self.channel(0, 0, bytes(4), rx=True, start=False)
+        self.write(tx, (1 << 31) | (4 << 12) | 4)
+        self.write(rx, (1 << 31) | 4)
+        for desc in (tx, rx):
+            self.write(desc + 8, desc)
+        self.write(inp, 1 << 4)
+        self.write(inp + 0x20, (rx & 0xfffff) | (1 << 22))
+        self.assertEqual(self.read(inp + 8), 8)
+        self.assertEqual(self.read(out + 8), 4)
+
+    def test_copy_unequal_descriptors(self):
+        out, tx, src = self.channel(0, 0, b'abcdefgh')
+        inp, rx, dest = self.channel(0, 0, bytes(3), rx=True, start=False)
+        self.write(rx, (1 << 31) | 3)
+        self.write(rx + 8, rx + 16)
+        self.write(rx + 16, (1 << 31) | 5)
+        self.write(rx + 20, dest + 3)
+        self.write(inp, 1 << 4)
+        self.write(inp + 0x20, (rx & 0xfffff) | (1 << 22))
+        self.assertEqual(self.read(inp + 8), 3)
+        self.assertEqual(self.read(out + 8), 3)
+        self.assertEqual(self.command(f'read {dest:#x} 8')[0], '0x6162636465666768')
+
     def test_configured_but_unstarted_channel_is_not_consumed(self):
         sha, _, _ = self.channel(0, 7, bytes(64), start=False)
         self.sha()

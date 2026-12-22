@@ -25,7 +25,7 @@ be reused. Native Memory64 needs Chrome 133+ or Firefox 134+, not Safari;
 the lowered mode is the portable option. Emulator acceptance covers Chrome
 155 and Node 26, not Firefox/Safari.
 
-`smoke.sh flash.bin sd.img` detects X3 or X4 Pro and verifies Home, settled
+`smoke.sh flash.bin sd.img` detects the board by size, chip and filename and verifies Home, settled
 startup, JIT activity and the panel; X3 also checks the X4 Pro blank-flash ROM.
 `smoke.sh --rom-only` needs no firmware. Smoke copies both input images;
 `run-node.sh` copies flash but writes the supplied SD directly. Use copies.
@@ -35,16 +35,20 @@ C3/S3 bootloaders and licenses, and generates the partition tables and
 CrossPoint's NVS entry with the Python helpers in `eink-qemu/`.
 
 The browser accepts any ESP32-C3 or ESP32-S3 firmware through its picker or
-`?flash=<url>`: an app `.bin`, a merged `.bin`, a 16 MiB flash dump, or an
+`?flash=<url>`: an app `.bin`, a merged `.bin`, a 16 or 32 MiB flash dump, or an
 official X4 Pro `.xota` update. For example, `crosspoint-<ver>-x3-x4.bin` for
 the X3 and `crosspoint-<ver>-x4pro.bin` for the X4 Pro from the
 [CrossPoint releases](https://github.com/crosspoint-reader/crosspoint-reader/releases).
 App images are composed in browser memory with the bundled boot assets and
-the Arduino-ESP32 16 MB partition table (the Picco's own layout on the Picco);
-no esptool or PlatformIO is needed. CrossPoint's NVS entry (its cached X3/X4
+the Arduino-ESP32 16 MB partition table (board-specific tables for Picco and A4),
+without esptool or PlatformIO. CrossPoint's NVS entry (its cached X3/X4
 detection) goes only into C3 apps that carry its strings, as its profile in
 [eink-qemu/profiles](../profiles/README.md) says. Merged images and full
-flash dumps pass through unchanged.
+flash dumps keep their own layouts. The A4 has 16 MiB flash, Sticky 32 MiB.
+Use `?device=eego_a4` or `?device=sticky&panel=ssd2677` (default SSD1677).
+For Node set `X4MACHINE=eego_a4` or `X4MACHINE=sticky X4PANEL=ssd2677`
+before `run-node.sh flash.bin sd.img`. Sticky uses UART0. Both use SPI
+cards. Neither board's panel timing has been calibrated on a real device.
 
 The page says a boot is finished as the CLI does: firmware with a profile
 (CrossPoint's refresh milestones and memory report) by its log, any other
@@ -63,7 +67,7 @@ full guide before changing the fixed 256 MiB heap or 64 MiB translation cache.
 Ghosting defaults off in Node and on in the browser. Untick **Ghosting** before
 starting or add `?ghosting=0` for browser pixel comparisons against CLI captures.
 To enable it in Node, append `-global uc8179.ghosting=on` (X4 Pro) or
-`-global uc8279.ghosting=on` (X3) after the flash and SD arguments.
+`-global uc8279c-a4.ghosting=on` (EEGO A4) or `-global uc8279.ghosting=on` (X3) after the flash and SD arguments.
 Ghosting off preserves LUT grayscale and refresh timing, but removes physical
 ink artifacts and idle drift; capture after refresh completion.
 

@@ -34,9 +34,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(LSM6DS3State, LSM6DS3)
 #define FIFO_STATUS2    0x3b
 
 enum {
-    ACCEL,
-    GYRO,
-    TEMP,
+    LSM6DS3_ACCEL,
+    LSM6DS3_GYRO,
+    LSM6DS3_TEMP,
     N_SENSORS,
 };
 
@@ -113,13 +113,13 @@ static void lsm6ds3_sample(LSM6DS3State *s)
         accel_rate = (s->regs[CTRL6_C] & XL_HM_MODE) ? 1600 : 12500;
     }
 
-    if (lsm6ds3_due(s, ACCEL, accel_rate, now)) {
+    if (lsm6ds3_due(s, LSM6DS3_ACCEL, accel_rate, now)) {
         for (int i = 0; i < 3; i++) {
             lsm6ds3_output(s, OUT_XL + 2 * i, s->accel[i],
                            accel_scale[(xl >> 2) & 3]);
         }
     }
-    if (lsm6ds3_due(s, GYRO, gyro_rate, now)) {
+    if (lsm6ds3_due(s, LSM6DS3_GYRO, gyro_rate, now)) {
         int scale = g & BIT(1) ? 4375 : gyro_scale[(g >> 2) & 3];
 
         for (int i = 0; i < 3; i++) {
@@ -128,7 +128,7 @@ static void lsm6ds3_sample(LSM6DS3State *s)
     }
     if (accel_rate || gyro_rate) {
         /* Temperature stays at the 25 C zero point. */
-        lsm6ds3_due(s, TEMP, 52000, now);
+        lsm6ds3_due(s, LSM6DS3_TEMP, 52000, now);
     }
 }
 
@@ -161,7 +161,7 @@ static uint8_t lsm6ds3_recv(I2CSlave *dev)
 
     if (reg >= OUT_TEMP && reg < OUT_XL + 6) {
         uint8_t *partial = &s->partial[(reg - OUT_TEMP) / 2];
-        int sensor = reg >= OUT_XL ? ACCEL : reg >= OUT_G ? GYRO : TEMP;
+        int sensor = reg >= OUT_XL ? LSM6DS3_ACCEL : reg >= OUT_G ? LSM6DS3_GYRO : LSM6DS3_TEMP;
 
         *partial |= BIT(reg & 1);
         if (*partial == 3) {
@@ -188,7 +188,7 @@ static int lsm6ds3_send(I2CSlave *dev, uint8_t data)
     } else if (reg != WHO_AM_I && (reg < 0x1b || reg >= 0x58)) {
         s->regs[reg] = data;
         if (reg == CTRL1_XL || reg == CTRL2_G) {
-            int sensor = reg == CTRL1_XL ? ACCEL : GYRO;
+            int sensor = reg == CTRL1_XL ? LSM6DS3_ACCEL : LSM6DS3_GYRO;
 
             s->next_ns[sensor] = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
             s->regs[STATUS_REG] &= ~BIT(sensor);

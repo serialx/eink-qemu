@@ -8,7 +8,7 @@ import { prepareFlash } from './firmware';
 import { selectedDevice, machineName, shortNames, panelFor } from './devices';
 import { attachHeap, heapSession, setElf, setHeapAvailable, showPane, useElf } from './heap';
 import { Readiness } from './readiness';
-import { keyboardKey, renderKeys } from './keyboard';
+import { keyboardKey, releaseKeyboardKey, renderKeys } from './keyboard';
 import { panelPoint, parseRotation, rotatedPanel, type Rotation } from './screen-rotation';
 import { attachSetup, closeSetup, hasGhosting, paintSetup, paintBridgeInspection } from './setup';
 import { openBridgeDialog } from './bridge-dialog';
@@ -145,9 +145,10 @@ async function start() {
     status('Loading firmware…');
     const input = await api.readFirmware();
     const device = selectedDevice(settings.device, setup?.firmware ?? null) ?? 'auto';
-    const { flash, machine, composed, composition: composedFrom } = await prepareFlash(input, device, status);
+    const seed = !$<HTMLInputElement>('sticky-guide').checked;
+    const { flash, machine, composed, composition: composedFrom, offline } = await prepareFlash(input, device, status, seed);
     const composition = composedFrom ? `${composedFrom} · ` : '';
-    if (composed) {
+    if (composed || offline) {
       appendLines([composition.replace(/ · $/, '')]);
       api.note(composition.replace(/ · $/, ''));
     }
@@ -162,7 +163,7 @@ async function start() {
     // Keep Start disabled while the backend waits for bridge inspection,
     // before a native session exists to report its starting state.
     onSession(await api.start(flash, {
-      machine, panel: panelFor(machine, settings.panel), wifi: settings.wifi, wifiMode: settings.wifiMode, turbo: settings.turbo,
+      machine, panel: panelFor(machine, settings.panel), wifi: settings.wifi && !offline, wifiMode: settings.wifiMode, turbo: settings.turbo,
       ghosting: hasGhosting(machine) && settings.ghosting,
     }));
     pending = false;
@@ -381,19 +382,12 @@ function buttons(machine: Machine) {
         setTimeout(() => press(name, 'click', false), 150);
       }
     });
-    if (element.dataset.edge !== 'row') {
-      for (const type of ['keydown', 'keyup'] as const) {
-        element.addEventListener(type, event => {
-          if (!['Space', 'Enter', 'NumpadEnter'].includes(event.code)) return;
-          event.preventDefault();
-          event.stopPropagation();
-          if (!event.repeat) press(name, 'focus:' + event.code, type === 'keydown');
-        });
-      }
-      element.addEventListener('blur', () => {
-        for (const code of ['Space', 'Enter', 'NumpadEnter']) press(name, 'focus:' + code, false);
-      });
-    }
+    element.addEventListener('keydown', event => {
+      if (!['Space', 'Enter', 'NumpadEnter'].includes(event.code)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) press(name, 'keyboard:' + event.code, true);
+    });
   });
 }
 
@@ -446,17 +440,13 @@ function deviceKeyboard(event: KeyboardEvent) {
   const name = keyboardKey(session.machine, event.code);
   if (!name) return;
   const owner = `keyboard:${event.code}`;
-  // A release belongs to its press, even after focus or modifiers change.
-  if (event.type === 'keyup') {
-    if (held.get(name)?.has(owner)) { event.preventDefault(); press(name, owner, false); }
-    return;
-  }
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || dialogOpen()) return;
   const target = event.target as HTMLElement;
   // Typing in a field and the SD card panel keep their keys, and a control
   // reached with Tab keeps Enter.
   if (target.closest('input, textarea, select, .sd, [role=dialog]')) return;
-  if ((name === 'Confirm' || event.code === 'Enter' || event.code === 'NumpadEnter') && keyboardFocus && target.closest('button, a[href], summary, [role=tab], [role=button]')) return;
+  const enter = event.code === 'Enter' || event.code === 'NumpadEnter';
+  if (enter && keyboardFocus && target.closest('button, a[href], summary, [role=tab], [role=button]')) return;
   if (session.state !== 'running') return;
   event.preventDefault();
   if (!event.repeat) press(name, owner, true);
@@ -1047,7 +1037,7 @@ export async function boot(backend: Backend) {
   watchPixelRatio();
 
   document.addEventListener('keydown', deviceKeyboard);
-  document.addEventListener('keyup', deviceKeyboard);
+  document.addEventListener('keyup', event => releaseKeyboardKey(event, held, press), true);
   window.addEventListener('blur', releaseAll);
 
   button('sd').addEventListener('click', () => void cardMenu());
