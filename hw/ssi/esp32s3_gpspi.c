@@ -60,10 +60,13 @@ OBJECT_DECLARE_SIMPLE_TYPE(Esp32s3GpspiState, ESP32S3_GPSPI)
 #define INT_TRANS_DONE  BIT(12)
 #define DMA_TX_ENA      BIT(28)
 #define DMA_RX_ENA      BIT(27)
+#define CK_DIS          BIT(6)
 #define CS_KEEP_ACTIVE  BIT(30)
 #define USER_COMMAND    BIT(31)
 #define USER_ADDR       BIT(30)
 #define USER_DUMMY      BIT(29)
+#define USER_MOSI_HIGH  BIT(25)
+#define USER_MISO_HIGH  BIT(24)
 #define USER_SIO        BIT(17)
 #define USER_DOUTDIN    BIT(0)
 #define USER_MOSI       BIT(27)
@@ -199,6 +202,25 @@ static void gpspi_shift(Esp32s3GpspiState *s)
     gpspi_cs(s, s->regs[R_MISC / 4] & CS_KEEP_ACTIVE);
 }
 
+/* TRM 30.5.5.1: CPU transfers wrap within the selected W register window. */
+static void gpspi_pio(Esp32s3GpspiState *s, bool receive)
+{
+    uint32_t high = receive ? USER_MISO_HIGH : USER_MOSI_HIGH;
+    bool upper = (s->regs[R_USER / 4] & high) != 0;
+    unsigned window = upper ? 32 : 64;
+    uint8_t *w = (uint8_t *)&s->regs[R_W0 / 4 + (upper ? 8 : 0)];
+
+    for (unsigned i = 0; i < s->transfer_bytes; i += window) {
+        unsigned len = MIN(s->transfer_bytes - i, window);
+
+        if (receive) {
+            memcpy(w, s->transfer_buf + i, len);
+        } else {
+            memcpy(s->transfer_buf + i, w, len);
+        }
+    }
+}
+
 static void gpspi_transfer(void *opaque)
 {
     Esp32s3GpspiState *s = opaque;
@@ -236,9 +258,10 @@ static void gpspi_transfer(void *opaque)
                                     s->transfer_bytes)) {
             qemu_log_mask(LOG_GUEST_ERROR, "esp32s3_gpspi: RX DMA failed\n");
         }
-    } else if (!gpspi_routed(s) || (s->regs[R_USER / 4] & USER_MISO)) {
-        /* W registers hold bytes little-endian; the host is assumed LE too. */
+    } else if (!gpspi_routed(s)) {
         memcpy(buf, s->transfer_buf, MIN(s->transfer_bytes, 64));
+    } else if (s->regs[R_USER / 4] & USER_MISO) {
+        gpspi_pio(s, true);
     }
     qatomic_and(&s->regs[R_CMD / 4], ~(uint32_t)CMD_USR);
     s->int_raw |= INT_TRANS_DONE;
@@ -253,7 +276,7 @@ static void gpspi_start_transfer(Esp32s3GpspiState *s)
     bool dma = s->regs[R_DMA_CONF / 4] & (DMA_TX_ENA | DMA_RX_ENA);
     uint32_t bits = (s->regs[R_MS_DLEN / 4] & 0x3ffff) + 1;
 
-    if (!dma) {
+    if (!dma && !gpspi_routed(s)) {
         bits = MIN(bits, 512);
     }
     uint32_t data_bits = bits;
@@ -287,7 +310,8 @@ static void gpspi_start_transfer(Esp32s3GpspiState *s)
             Esp32s3SpiBus *pins = &s->gpio->spi[n];
 
             s->route_version[n] = pins->route_version;
-            s->selected[n] = gpspi_selected(pins->bus);
+            s->selected[n] = (s->regs[R_MISC / 4] & CK_DIS) ? 0 :
+                             gpspi_selected(pins->bus);
         }
     }
     /* clkcnt_h/l set the duty cycle; clkcnt_n sets the complete period. */
@@ -301,7 +325,11 @@ static void gpspi_start_transfer(Esp32s3GpspiState *s)
         duration_ns += s->buffer_overhead_ns;
     }
     memset(s->transfer_buf, 0, s->transfer_bytes);
-    memcpy(s->transfer_buf, &s->regs[R_W0 / 4], MIN(s->transfer_bytes, 64));
+    if (!gpspi_routed(s)) {
+        memcpy(s->transfer_buf, &s->regs[R_W0 / 4], MIN(s->transfer_bytes, 64));
+    } else if (!(s->regs[R_DMA_CONF / 4] & DMA_TX_ENA)) {
+        gpspi_pio(s, false);
+    }
     if (s->zero_wire_time) {
         /* Explicit non-accurate mode: avoid a timer for each SPI transfer. */
         trace_esp32s3_gpspi_transfer(80000000 / divider, s->transfer_bytes, 0);
@@ -359,6 +387,9 @@ static void gpspi_write(void *opaque, hwaddr addr, uint64_t value, unsigned int 
         uint32_t changed = s->regs[R_MISC / 4] ^ value;
 
         s->regs[R_MISC / 4] = value;
+        if (value & CK_DIS) {
+            memset(s->selected, 0, sizeof(s->selected));
+        }
         /* KEEP_ACTIVE describes the end of the next transaction. */
         if (gpspi_routed(s) && (changed & (0x3f | (0x3f << 7)))) {
             gpspi_cs(s, s->cs_active && ((value & CS_KEEP_ACTIVE) ||
