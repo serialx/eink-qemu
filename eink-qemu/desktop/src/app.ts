@@ -5,10 +5,10 @@ import type { Backend, DropHandlers, FileRef, Screen } from './backend';
 import { appendLines, clearConsole } from './console';
 import { choose, confirm, dialogOpen, prompt } from './dialog';
 import { prepareFlash } from './firmware';
-import { selectedDevice } from './devices';
+import { selectedDevice, machineName, shortNames, panelFor } from './devices';
 import { attachHeap, heapSession, setElf, setHeapAvailable, showPane, useElf } from './heap';
 import { Readiness } from './readiness';
-import { keyboardKey, keyboardHint, keyHint, keyTitle } from './keyboard';
+import { keyboardKey, renderKeys } from './keyboard';
 import { panelPoint, parseRotation, rotatedPanel, type Rotation } from './screen-rotation';
 import { attachSetup, closeSetup, hasGhosting, paintSetup, paintBridgeInspection } from './setup';
 import { openBridgeDialog } from './bridge-dialog';
@@ -17,14 +17,6 @@ import { AppError, type CardInfo, type FileInfo, type SdEntry, type SessionInfo,
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const button = (id: string) => $<HTMLButtonElement>(id);
 const appEl = document.querySelector<HTMLElement>('.app')!;
-
-const machineNames: Record<Machine, string> = {
-  x3: 'Xteink X3 · 528 × 792', x4: 'Xteink X4 · 480 × 800', x4pro: 'Xteink X4 Pro · 480 × 800', picco: 'BOOX Picco · 480 × 800',
-};
-const shortNames: Record<Machine, string> = { x3: 'X3', x4: 'X4', x4pro: 'X4 Pro', picco: 'BOOX Picco' };
-const bootNames: Record<Machine, string> = {
-  x3: 'X3 (ESP32-C3)', x4: 'X4 (ESP32-C3)', x4pro: 'X4 Pro (ESP32-S3)', picco: 'BOOX Picco (ESP32-S3)',
-};
 
 let api: Backend;
 let session: SessionInfo = { state: 'idle', machine: null, turbo: false, exit: null, run: 0, seq: -1 };
@@ -81,7 +73,7 @@ function paintControls() {
   const live = running || session.state === 'starting';
   for (const id of ['zoom-in', 'zoom-out', 'zoom-level', 'rotate-screen', 'screenshot']) ($(id) as HTMLButtonElement).disabled = !live || !screen;
   if (live && screen) resizeScreen();
-  $('machine').textContent = session.machine ? machineNames[session.machine] : 'No device running';
+  $('machine').textContent = session.machine ? machineName(session.machine) : 'No device running';
   sdPaint();
 }
 
@@ -161,7 +153,7 @@ async function start() {
     }
     buttons(machine);
     createScreen(machine);
-    status(`${composition}Booting ${bootNames[machine]} · ${settings.turbo ? 'Turbo (not timing-accurate)' : 'Accurate timing'}…`);
+    status(`${composition}Booting ${shortNames[machine]} (${setup?.firmware?.chip ?? 'ESP32'}) · ${settings.turbo ? 'Turbo (not timing-accurate)' : 'Accurate timing'}…`);
     // Observers (the acceptance tests) can inspect the exact bytes before the backend takes them.
     window.dispatchEvent(new CustomEvent('eink-qemu-flash-ready', { detail: { flash, machine, composed } }));
     readiness.restart();
@@ -170,7 +162,7 @@ async function start() {
     // Keep Start disabled while the backend waits for bridge inspection,
     // before a native session exists to report its starting state.
     onSession(await api.start(flash, {
-      machine, panel: settings.panel, wifi: settings.wifi, wifiMode: settings.wifiMode, turbo: settings.turbo,
+      machine, panel: panelFor(machine, settings.panel), wifi: settings.wifi, wifiMode: settings.wifiMode, turbo: settings.turbo,
       ghosting: hasGhosting(machine) && settings.ghosting,
     }));
     pending = false;
@@ -246,7 +238,7 @@ function screenLayout() {
     // The stage shrinks to the device, so measure what the side panels leave.
     availableWidth = appEl.clientWidth - parseFloat(style.getPropertyValue('--sd-max')) - parseFloat(style.getPropertyValue('--output-min'));
     availableHeight = document.querySelector<HTMLElement>('.stage')!.clientHeight -
-      document.querySelector<HTMLElement>('.stage-bar')!.offsetHeight - $('keys').offsetHeight -
+      document.querySelector<HTMLElement>('.stage-bar')!.offsetHeight - (bezel.contains($('keys')) ? 0 : $('keys').offsetHeight) -
       padding(device, 'y') - padding(bezel, 'y');
   } else {
     // One column (a phone): the page scrolls, so only the width limits the screen.
@@ -373,20 +365,7 @@ function releaseAll() {
 }
 
 function buttons(machine: Machine) {
-  const keys = $('keys');
-  keys.replaceChildren();
-  keys.dataset.machine = machine;
-  $('key-hint').textContent = keyboardHint(machine);
-  const names = machine === 'x3' || machine === 'x4' ? ['Back', 'Confirm', 'Up', 'Down', 'Left', 'Right', 'Power']
-    : machine === 'picco' ? ['Up', 'Down', 'Power'] : ['Home', 'Up', 'Down', 'Power'];
-  for (const name of names) {
-    const element = document.createElement('button');
-    element.type = 'button';
-    element.textContent = name;
-    element.dataset.key = name;
-    element.title = keyTitle(machine, name);
-    // The hint is CSS-generated so the button's text stays the key name.
-    element.dataset.kbd = keyHint(machine, name);
+  renderKeys(machine, (element, name) => {
     element.addEventListener('pointerdown', (event) => {
       event.preventDefault();
       element.setPointerCapture(event.pointerId);
@@ -402,8 +381,20 @@ function buttons(machine: Machine) {
         setTimeout(() => press(name, 'click', false), 150);
       }
     });
-    keys.append(element);
-  }
+    if (element.dataset.edge !== 'row') {
+      for (const type of ['keydown', 'keyup'] as const) {
+        element.addEventListener(type, event => {
+          if (!['Space', 'Enter', 'NumpadEnter'].includes(event.code)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) press(name, 'focus:' + event.code, type === 'keydown');
+        });
+      }
+      element.addEventListener('blur', () => {
+        for (const code of ['Space', 'Enter', 'NumpadEnter']) press(name, 'focus:' + code, false);
+      });
+    }
+  });
 }
 
 // Lifts the emulated finger, if one is down (lost capture, blur, reset, stop).
@@ -412,7 +403,7 @@ let releaseTouch: (() => void) | null = null;
 function attachTouch(target: HTMLElement, machine: Machine) {
   releaseTouch?.();
   releaseTouch = null;
-  if (machine !== 'x4pro' && machine !== 'picco') return;
+  if (machine === 'x3' || machine === 'x4') return;
   let active: number | null = null, frame = 0, last: [number, number] = [0, 0];
   releaseTouch = () => {
     if (frame) cancelAnimationFrame(frame);
@@ -465,7 +456,7 @@ function deviceKeyboard(event: KeyboardEvent) {
   // Typing in a field and the SD card panel keep their keys, and a control
   // reached with Tab keeps Enter.
   if (target.closest('input, textarea, select, .sd, [role=dialog]')) return;
-  if (name === 'Confirm' && keyboardFocus && target.closest('button, a[href], summary, [role=tab], [role=button]')) return;
+  if ((name === 'Confirm' || event.code === 'Enter' || event.code === 'NumpadEnter') && keyboardFocus && target.closest('button, a[href], summary, [role=tab], [role=button]')) return;
   if (session.state !== 'running') return;
   event.preventDefault();
   if (!event.repeat) press(name, owner, true);
