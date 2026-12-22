@@ -64,11 +64,12 @@
 #define PIN_MASK ((1ULL << ESP32S3_GPIO_COUNT) - 1)
 
 void esp32s3_gpio_add_spi_bus(ESP32S3GPIOState *s, struct SSIBus *bus,
-                              int clk, int mosi, int miso)
+                              int clk, int mosi, int miso, uint64_t cs_pads)
 {
     assert(s->num_spi < ARRAY_SIZE(s->spi));
     s->spi[s->num_spi++] = (Esp32s3SpiBus) {
         .bus = bus, .clk = clk, .mosi = mosi, .miso = miso,
+        .cs_pads = cs_pads,
     };
 }
 
@@ -212,6 +213,12 @@ static void gpio_update(ESP32S3GPIOState *s)
     uint64_t out = gpio_output(s);
     uint64_t changed = (out ^ s->last_out) & PIN_MASK;
     s->last_out = out;
+    /* A deselect/reselect pulse can occur entirely between two SPI callbacks. */
+    for (int i = 0; changed && i < s->num_spi; i++) {
+        if (changed & s->spi[i].cs_pads) {
+            s->spi[i].route_version++;
+        }
+    }
     for (int i = 0; changed; i++, changed >>= 1) {
         if (changed & 1) {
             qemu_set_irq(s->out[i], (out >> i) & 1);

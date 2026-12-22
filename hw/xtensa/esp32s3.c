@@ -1527,7 +1527,8 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
 
     qdev_prop_set_uint8(sd, "cs", 1);
     ssi_realize_and_unref(sd, bus, &error_fatal);
-    esp32s3_gpio_add_spi_bus(&ss->gpio, bus, 13, 14, 12);
+    esp32s3_gpio_add_spi_bus(&ss->gpio, bus, 13, 14, 12,
+                              BIT_ULL(15) | BIT_ULL(8));
     qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 8,
         qdev_get_gpio_in_named(sd, SSI_GPIO_CS, 0));
     qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 10,
@@ -1694,8 +1695,8 @@ static void eego_board_init(Esp32s3SocState *ss, DeviceState *spi2,
         qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 12,
                                     qdev_get_gpio_in_named(light, "enable", 0));
     }
-    esp32s3_gpio_add_spi_bus(&ss->gpio, display, 42, 45, -1);
-    esp32s3_gpio_add_spi_bus(&ss->gpio, slot, 39, 38, 40);
+    esp32s3_gpio_add_spi_bus(&ss->gpio, display, 42, 45, -1, BIT_ULL(21));
+    esp32s3_gpio_add_spi_bus(&ss->gpio, slot, 39, 38, 40, BIT_ULL(47));
     ssi_realize_and_unref(sd, slot, &error_fatal);
     qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 47,
                                 qdev_get_gpio_in_named(sd, SSI_GPIO_CS, 0));
