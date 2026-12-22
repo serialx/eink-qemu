@@ -190,6 +190,7 @@ class StickyRoutes(boot.StockBootHarness):
             with self.subTest(pin=pin):
                 mux = self.read(MUX + 4 * (pin + 1))
                 self.assertEqual(mux & 0x380, 0x280)  # IE and WPD, no WPU
+                self.assertFalse(self.read(GPIO + 0x40) & (1 << (pin - 32)))
 
 
 class Winbond(boot.StockBootHarness):
