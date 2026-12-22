@@ -104,7 +104,7 @@ static bool gpspi_routed(Esp32s3GpspiState *s)
 static void gpspi_cs(Esp32s3GpspiState *s, bool active)
 {
     uint32_t misc = s->regs[R_MISC / 4];
-    uint8_t level = (active ? misc : 0x3f) ^ (misc >> 7);
+    uint8_t level = (active ? misc : 0x3f) ^ extract32(misc, 7, 6);
 
     s->cs_active = active;
     esp32s3_gpio_spi_cs(s->gpio, s->spi3, level & 0x3f);
@@ -113,6 +113,22 @@ static void gpspi_cs(Esp32s3GpspiState *s, bool active)
 static bool gpspi_half_duplex(uint32_t user)
 {
     return (user & USER_MOSI) && (user & USER_MISO) && !(user & USER_DOUTDIN);
+}
+
+/* SSI returns zero on an idle bus. The board pulls floating MISO high. */
+static bool gpspi_selected(SSIBus *bus)
+{
+    BusChild *child;
+
+    QTAILQ_FOREACH(child, &BUS(bus)->children, sibling) {
+        SSIPeripheral *p = SSI_PERIPHERAL(child->child);
+        SSICSMode polarity = p->spc->cs_polarity;
+
+        if (polarity == SSI_CS_NONE || p->cs == (polarity == SSI_CS_HIGH)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static void gpspi_shift(Esp32s3GpspiState *s)
@@ -128,7 +144,8 @@ static void gpspi_shift(Esp32s3GpspiState *s)
         Esp32s3SpiBus *pins = &s->gpio->spi[n];
         SSIBus *bus = pins->bus;
 
-        if (!esp32s3_gpio_spi_output(s->gpio, s->spi3, pins)) {
+        if (!esp32s3_gpio_spi_output(s->gpio, s->spi3, pins) ||
+            !gpspi_selected(bus)) {
             continue;
         }
         if (user & USER_COMMAND) {
