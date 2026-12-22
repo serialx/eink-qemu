@@ -4,12 +4,10 @@
  * Power can be active high for the EEGOREAD A4. Use the host keyboard
  * or QOM bool properties for scripted presses e.g.
  *   qom-set /machine/x4pro-keys down true
- * "power-boot-ms" holds Power pressed that long when the RTC controller
- * signals a cold power-on ("boot" line 0), or a wake from deep sleep by a pad
- * ("boot" line 1) while Power is pressed. If no key is still down, count
- * a Power press in the last 2 s as the wake source:
- * the hand that turns the device on is still on the button while the
- * firmware checks it. Software resets, watchdog resets and timer wakes boot
+ * "power-boot-ms" holds Power after a cold start ("boot" line 0) or a pad
+ * wake from deep sleep ("boot" line 1) if Power is down or was pressed in
+ * the last 2 s with no other key down.
+ * Software resets, watchdog resets and timer wakes boot
  * with Power released. On Sticky, defer new direction presses until that
  * synthetic hold ends to avoid sending unintended Power combinations.
  * Keys already down at boot remain visible as intentional boot chords.
