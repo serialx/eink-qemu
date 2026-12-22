@@ -50,6 +50,7 @@ struct Ssd1677State {
     QEMUTimer busy_timer;
     uint32_t busy_ms;
     bool portrait;      /* turn 90 degrees clockwise, as the X4 is held */
+    bool power_cut;     /* unwired supplies default to on */
     bool refreshing;    /* BUSY belongs to a master activation */
     int64_t refresh_start_ns;
     uint64_t refreshes; /* completed activations, and their BUSY time, since start */
@@ -74,7 +75,7 @@ struct Ssd1677State {
     uint8_t temperature;
     bool otp_gray;
     bool gray_lut;
-    bool waveform_drive;
+    bool waveform_drive; /* Sticky waveform and BUSY semantics */
     uint8_t levels[4][4]; /* selector, previous shade */
     bool gray_diff;     /* gray LUT steps the shown image by gray_step[code] */
     int8_t gray_step[4];
@@ -89,17 +90,6 @@ static void ssd1677_set_busy(Ssd1677State *s, uint32_t ms)
     s->refreshing = false;
     qemu_set_irq(s->busy, 1);
     timer_mod(&s->busy_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + ms);
-}
-
-static void ssd1677_busy_done(void *opaque)
-{
-    Ssd1677State *s = opaque;
-    if (s->refreshing) {
-        s->refreshing = false;
-        s->refreshes++;
-        s->refresh_ns += qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->refresh_start_ns;
-    }
-    qemu_set_irq(s->busy, 0);
 }
 
 static void ssd1677_ram_write(Ssd1677State *s, int plane, uint8_t v)
@@ -245,24 +235,62 @@ static void ssd1677_upload(Ssd1677State *s)
     }
 }
 
+/* Expand four monochrome pixels to four two-bit shades in one lookup. */
+static void ssd1677_mono(Ssd1677State *s, uint8_t bw_opt)
+{
+    static const uint8_t expand[16] = {
+        0x00, 0x03, 0x0c, 0x0f, 0x30, 0x33, 0x3c, 0x3f,
+        0xc0, 0xc3, 0xcc, 0xcf, 0xf0, 0xf3, 0xfc, 0xff,
+    };
+
+    for (int y = 0; y < H; y++) {
+        for (int xb = 0; xb < WB; xb++) {
+            uint8_t bw = ssd1677_opt(bw_opt, s->ram[PLANE_BW][H - 1 - y][xb]);
+
+            s->shown[y][xb * 2] = expand[bw >> 4];
+            s->shown[y][xb * 2 + 1] = expand[bw & 15];
+        }
+    }
+}
+
 static void ssd1677_activate(Ssd1677State *s)
 {
     uint8_t bw_opt = s->ctrl1[0] & 0xf, red_opt = s->ctrl1[0] >> 4;
-    /* Loading the internal sensor replaces the forced temperature. */
+
     if (s->ctrl2 & 0x20) {
         s->temperature = 25;
     }
     if (s->ctrl2 & 0x10) {
-        s->otp_gray = s->temperature == 0x67 && !(s->ctrl2 & 8);
+        s->otp_gray = s->waveform_drive && s->temperature == 0x67 &&
+                      !(s->ctrl2 & 8);
         s->gray_lut = false;
     }
-    /* Power and LUT-only activations must preserve the base image. */
-    if (!s->refreshing) {
+    /* X4 and Picco historically draw even on power-only activations. */
+    if (s->waveform_drive && !s->refreshing) {
         return;
     }
-    bool gray = s->gray_lut && (red_opt & 0xc) != 0x4;
+    s->redraw = true;
+    if (s->otp_gray) {
+        /* Seeed sends complemented MSB in BW and LSB in RED. */
+        for (int code = 0; code < 4; code++) {
+            int shade = 3 - (2 * (code & 1) + (code >> 1));
 
-    /* Gates are wired in reverse on the X4: RAM row r is screen row H-1-r. */
+            memset(s->levels[code], shade, sizeof(s->levels[code]));
+        }
+    } else if (!s->gray_lut || (!s->waveform_drive && (red_opt & 0xc) == 4)) {
+        ssd1677_mono(s, bw_opt);
+        return;
+    } else if (!s->waveform_drive) {
+        /* Convert the legacy absolute or differential LUT once per frame. */
+        for (int code = 0; code < 4; code++) {
+            for (int old = 0; old < 4; old++) {
+                s->levels[code][old] = s->gray_diff ?
+                    MIN(MAX(old + s->gray_step[code], 0), 3) : code;
+            }
+        }
+    }
+
+    /* Gates are wired in reverse: RAM row r is screen row H-1-r. */
     for (int y = 0; y < H; y++) {
         int r = H - 1 - y;
         for (int xb = 0; xb < WB; xb++) {
@@ -270,30 +298,31 @@ static void ssd1677_activate(Ssd1677State *s)
             uint8_t red = ssd1677_opt(red_opt, s->ram[PLANE_RED][r][xb]);
             uint16_t old = s->shown[y][xb * 2] << 8 | s->shown[y][xb * 2 + 1];
             uint16_t px = 0;
-            for (int b = 7; b >= 0; b--) {
-                int lvl;
-                if (s->otp_gray) {
-                    /* Seeed sends complemented MSB in BW and LSB in RED. */
-                    lvl = 3 - (2 * ((bw >> b) & 1) + ((red >> b) & 1));
-                } else if (s->waveform_drive && s->gray_lut) {
-                    int code = 2 * ((red >> b) & 1) + ((bw >> b) & 1);
 
-                    lvl = s->levels[code][(old >> (2 * b)) & 3];
-                } else if (gray) {
-                    lvl = (((red >> b) & 1) << 1) | ((bw >> b) & 1);
-                    if (s->gray_diff) {
-                        lvl = MIN(MAX(((old >> 2 * b) & 3) + s->gray_step[lvl], 0), 3);
-                    }
-                } else {
-                    lvl = ((bw >> b) & 1) ? 3 : 0;
-                }
-                px = (px << 2) | lvl;
+            for (int b = 7; b >= 0; b--) {
+                int code = 2 * ((red >> b) & 1) + ((bw >> b) & 1);
+
+                px = (px << 2) | s->levels[code][(old >> (2 * b)) & 3];
             }
             s->shown[y][xb * 2] = px >> 8;
             s->shown[y][xb * 2 + 1] = px & 0xff;
         }
     }
-    s->redraw = true;
+}
+
+static void ssd1677_busy_done(void *opaque)
+{
+    Ssd1677State *s = opaque;
+
+    if (s->refreshing) {
+        if (s->waveform_drive) {
+            ssd1677_activate(s);
+        }
+        s->refreshing = false;
+        s->refreshes++;
+        s->refresh_ns += qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->refresh_start_ns;
+    }
+    qemu_set_irq(s->busy, 0);
 }
 
 static void ssd1677_command_done(Ssd1677State *s)
@@ -344,6 +373,20 @@ static void ssd1677_command_done(Ssd1677State *s)
     }
 }
 
+static void ssd1677_reset_regs(Ssd1677State *s)
+{
+    s->entry = 3;
+    s->xs = s->ys = 0;
+    s->xe = W - 1;
+    s->ye = H - 1;
+    s->xc = s->yc = 0;
+    s->ctrl1[0] = s->ctrl1[1] = 0;
+    s->ctrl2 = s->waveform_drive ? 0xff : 0;
+    s->temperature = 25;
+    s->otp_gray = false;
+    s->gray_lut = false;
+}
+
 static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
 {
     if (s->cmd == 0x32 && s->waveform_drive) {
@@ -361,14 +404,7 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
 
     switch (c) {
     case 0x12:  /* SWRESET */
-        s->entry = 3;
-        s->xs = 0; s->xe = W - 1; s->ys = 0; s->ye = H - 1;
-        s->xc = 0; s->yc = 0;
-        s->ctrl1[0] = s->ctrl1[1] = 0;
-        s->ctrl2 = 0;
-        s->temperature = 25;
-        s->otp_gray = false;
-        s->gray_lut = false;
+        ssd1677_reset_regs(s);
         ssd1677_set_busy(s, 2);
         break;
     case 0x20:  /* master activation */
@@ -376,11 +412,17 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
         /*
          * Count it as a refresh only when update control 2 includes the
          * display stage (bit 2): 0xc0, 0x03 or 0x91 only switch the clock
-         * and analog supply or load a LUT. 0 is the model's value before
-         * any 0x22 (the datasheet's power-on value, 0xff, includes it).
+         * and analog supply or load a LUT. Legacy boards use zero for
+         * the initial value instead of the power-on setting 0xff.
          */
-        s->refreshing = s->ctrl2 == 0 || (s->ctrl2 & 0x04);
-        ssd1677_activate(s);
+        s->refreshing = (s->ctrl2 & 4) || (!s->waveform_drive && !s->ctrl2);
+        /*
+         * Legacy boards draw immediately. On Sticky the frame is only
+         * committed if the supply lasts until BUSY deasserts.
+         */
+        if (!s->waveform_drive || !s->refreshing) {
+            ssd1677_activate(s);
+        }
         s->refresh_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         break;
     case 0x32:
@@ -393,7 +435,7 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
 
 static bool ssd1677_reading(Ssd1677State *s)
 {
-    return s->dc && !s->in_reset && !s->asleep &&
+    return s->dc && !s->power_cut && !s->in_reset && !s->asleep &&
            (s->cmd == 0x2e || s->cmd == 0x70);
 }
 
@@ -413,7 +455,8 @@ static uint32_t ssd1677_transfer(SSIPeripheral *dev, uint32_t data)
     Ssd1677State *s = SSD1677(dev);
     uint8_t v = data;
 
-    if (s->in_reset || (s->asleep && !s->dc)) {
+    if (s->power_cut || s->in_reset || (s->asleep && !s->dc) ||
+        (s->waveform_drive && timer_pending(&s->busy_timer))) {
         return 0;
     }
     if (!s->dc) {
@@ -435,7 +478,15 @@ static uint32_t ssd1677_transfer(SSIPeripheral *dev, uint32_t data)
         ssd1677_ram_write(s, PLANE_RED, v);
         break;
     case 0x10:
-        if (v & 3) s->asleep = true;
+        if (s->waveform_drive) {
+            /* R10h holds BUSY high until a hardware reset. */
+            if ((v & 3) == 3) {
+                s->asleep = true;
+                qemu_set_irq(s->busy, 1);
+            }
+        } else if (v & 3) {
+            s->asleep = true;
+        }
         break;
     default:
         if (s->nargs < MAX_ARGS) {
@@ -471,7 +522,7 @@ static void ssd1677_set_sclk(void *opaque, int n, int level)
     bool fall = !level && s->sclk;
 
     s->sclk = level != 0;
-    if (s->parent_obj.cs || s->in_reset || s->asleep) {
+    if (s->parent_obj.cs || s->power_cut || s->in_reset || s->asleep) {
         return;
     }
     if (ssd1677_reading(s)) {
@@ -525,6 +576,10 @@ static void ssd1677_set_rst(void *opaque, int n, int level)
     Ssd1677State *s = SSD1677(opaque);
     if (!level) {
         s->in_reset = true;
+        if (s->waveform_drive) {
+            s->asleep = false;
+            ssd1677_reset_regs(s);
+        }
         timer_del(&s->busy_timer);
         s->refreshing = false;  /* cut short: not a completed refresh */
         qemu_set_irq(s->busy, 0);
@@ -537,6 +592,31 @@ static void ssd1677_set_rst(void *opaque, int n, int level)
         s->nargs = 0;
     }
     ssd1677_present_bit(s);
+}
+
+static void ssd1677_set_power(void *opaque, int n, int level)
+{
+    Ssd1677State *s = SSD1677(opaque);
+
+    if (s->power_cut == !level) {
+        return;
+    }
+    s->power_cut = !level;
+    if (s->power_cut) {
+        /* The pigment and completed refresh statistics survive VDD loss. */
+        timer_del(&s->busy_timer);
+        s->refreshing = s->asleep = false;
+        s->bits = s->shift = s->read_pos = 0;
+        s->cmd = s->nargs = 0;
+        ssd1677_reset_regs(s);
+        s->gray_diff = false;
+        memset(s->gray_step, 0, sizeof(s->gray_step));
+        memset(s->levels, 0, sizeof(s->levels));
+        memset(s->args, 0, sizeof(s->args));
+        memset(s->ram, 0xff, sizeof(s->ram));
+        qemu_set_irq(s->busy, 0);
+        qemu_set_irq(s->sda_out, 1);
+    }
 }
 
 static bool ssd1677_update_display(void *opaque)
@@ -565,12 +645,16 @@ static void ssd1677_realize(SSIPeripheral *d, Error **errp)
     DeviceState *dev = DEVICE(d);
     Ssd1677State *s = SSD1677(d);
 
+    if (s->waveform_drive) {
+        ssd1677_reset_regs(s);
+    }
     memset(s->ram, 0xff, sizeof(s->ram));
     memset(s->shown, 0xff, sizeof(s->shown));
     s->redraw = true;
     s->con = qemu_graphic_console_create(dev, 0, &ssd1677_ops, s);
     qemu_console_resize(s->con, s->portrait ? H : W, s->portrait ? W : H);
     timer_init_ms(&s->busy_timer, QEMU_CLOCK_VIRTUAL, ssd1677_busy_done, s);
+    qdev_init_gpio_in_named(dev, ssd1677_set_power, "power", 1);
     qdev_init_gpio_in_named(dev, ssd1677_set_dc, "dc", 1);
     qdev_init_gpio_in_named(dev, ssd1677_set_rst, "rst", 1);
     qdev_init_gpio_in_named(dev, ssd1677_set_sclk, "sclk", 1);
@@ -587,7 +671,9 @@ static const Property ssd1677_properties[] = {
 
 static bool ssd1677_get_busy(Object *obj, Error **errp)
 {
-    return timer_pending(&SSD1677(obj)->busy_timer);
+    Ssd1677State *s = SSD1677(obj);
+
+    return (s->waveform_drive && s->asleep) || timer_pending(&s->busy_timer);
 }
 
 static void ssd1677_get_refreshes(Object *obj, Visitor *v, const char *name,

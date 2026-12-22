@@ -30,8 +30,9 @@ typedef struct Ssd1677State Ssd1677State;
 static void qemu_set_irq(qemu_irq irq, int level) { if (irq) *irq = level; }
 static int64_t qemu_clock_get_ms(int clock) { return 0; }
 static int64_t qemu_clock_get_ns(int clock) { return 0; }
-static void timer_mod(QEMUTimer *timer, int64_t deadline) {}
-static void timer_del(QEMUTimer *timer) {}
+static void timer_mod(QEMUTimer *timer, int64_t deadline) { *timer = 1; }
+static void timer_del(QEMUTimer *timer) { *timer = 0; }
+static bool timer_pending(QEMUTimer *timer) { return *timer; }
 static uint8_t revbit8(uint8_t v) {
     uint8_t result = 0;
     for (int i = 0; i < 8; i++) { result = result * 2 + (v & 1); v >>= 1; }
@@ -191,7 +192,7 @@ static void lut_pixels(void)
     command(s, 0x1a, (uint8_t[]){0x67, 0}, 2);
     command(s, 0x22, (uint8_t[]){0xd7}, 1);
     command(s, 0x20, NULL, 0);
-    assert(s->shown[0][0] == 0xd8); /* white dark light black */
+    assert(s->shown[0][0] == 0x33); /* legacy OTP stays monochrome */
     command(s, 0x22, (uint8_t[]){0xf4}, 1);
     command(s, 0x20, NULL, 0);
     assert(s->shown[0][0] == 0x33);

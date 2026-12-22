@@ -176,6 +176,16 @@ class StickyPanels(unittest.TestCase):
         self.assertEqual(q.pixels((479, 0), (479, 1), (0, 0)),
                          [BLACK, WHITE, BLACK])
 
+    def test_ssd1677_sleep_asserts_busy_until_reset(self):
+        q = Panel(self, 'ssd1677', props=',waveform-drive=on')
+        q.send(0x10, 3)
+        q.advance(10000000)
+        self.assertTrue(q.prop('busy'))
+        self.assertEqual(q.line, 1)
+        q.reset()
+        self.assertFalse(q.prop('busy'))
+        self.assertEqual(q.line, 0)
+
     def test_latch_gray_and_full_frame_difference(self):
         q = Panel(self, props=',frame-us=1000')
         q.power_on()
@@ -196,6 +206,14 @@ class StickyPanels(unittest.TestCase):
         q.refresh(24000000)
         self.assertEqual(q.pixels(*points), [WHITE, DARK, LIGHT, BLACK])
 
+    def test_ssd1677_reset_restores_display_stage(self):
+        q = Panel(self, 'ssd1677', props=',waveform-drive=on,busy-ms=3')
+        q.send(0x22, 0xc0)  # Enable clock and analog without updating.
+        q.reset()
+        q.send(0x20)
+        q.advance(3000000)
+        self.assertEqual(q.counters(), (1, 3000000))
+
     def test_window_stride_clipping_and_landscape(self):
         q = Panel(self, props=',portrait=off,busy-ms=2')
         q.latch(0xfa)
@@ -211,6 +229,16 @@ class StickyPanels(unittest.TestCase):
         q.send(0x10, 0)
         q.refresh(2000000)
         self.assertEqual(q.pixels(*points, size=(800, 480)), expected)
+
+    def test_ssd1677_aborted_frame_keeps_shown_image(self):
+        q = Panel(self, 'ssd1677', props=',waveform-drive=on,busy-ms=3')
+        q.send(0x12)
+        q.advance(3000000)
+        q.send(0x24, 0)
+        q.send(0x20)
+        q.reset()
+        self.assertEqual(q.counters(), (0, 0))
+        self.assertEqual(q.pixels((0, 0)), [WHITE])
 
     def test_ssd1677_overlay_preserves_base_during_power_changes(self):
         q = Panel(self, 'ssd1677', props=',busy-ms=1,waveform-drive=on')
@@ -247,6 +275,16 @@ class StickyPanels(unittest.TestCase):
         activate(0x03)
         self.assertEqual(q.pixels(*points), expected)
 
+    def test_ssd1677_legacy_preserves_temperature_behavior(self):
+        q = Panel(self, 'ssd1677', props=',busy-ms=3')
+        q.send(0x46, 0)
+        q.advance(6000000)
+        q.send(0x1a, 0x67, 0)
+        q.send(0x22, 0xd7)
+        q.send(0x20)
+        q.advance(3000000)
+        self.assertEqual(q.pixels((0, 0)), [BLACK])
+
     def test_ssd2677_overlay_after_base_and_reset(self):
         q = Panel(self, props=',frame-us=1000')
         q.latch(0xee)
@@ -267,6 +305,16 @@ class StickyPanels(unittest.TestCase):
         q.refresh(4000000)
         self.assertEqual(q.pixels(*[(0, i) for i in range(4)]),
                          [BLACK, DARK, LIGHT, WHITE])
+
+    def test_ssd1677_legacy_preserves_power_activation_picture(self):
+        q = Panel(self, 'ssd1677', props=',busy-ms=3')
+        q.send(0x46, 0)
+        q.advance(6000000)
+        q.send(0x22, 0xc0)
+        q.send(0x20)
+        q.advance(3000000)
+        self.assertEqual(q.counters(), (0, 0))
+        self.assertEqual(q.pixels((0, 0)), [BLACK])
 
     def test_uploaded_waveforms(self):
         for model in ('ssd1677', 'ssd2677'):
@@ -345,6 +393,68 @@ class StickyPanels(unittest.TestCase):
         # Full swings erase history. Short reverse pulses leave gray.
         drive([(4, 2, (-1, 1, -1, 1)), (2, 1, (0, 0, 1, -1))],
               '0000' '3333' '1111' '2222')
+
+    def test_cold_supply_preserves_only_glass_and_metrics(self):
+        for model in ('ssd1677', 'ssd2677'):
+            with self.subTest(model=model):
+                is1677 = model == 'ssd1677'
+                props = ',busy-ms=10'
+                if is1677:
+                    props += ',waveform-drive=on'
+                q = Panel(self, model, props=props)
+                refresh = 0x20 if is1677 else 0x12
+                write = 0x24 if is1677 else 0x10
+                if is1677:
+                    q.send(0x12)
+                    q.advance(2000000)
+                else:
+                    q.power_on()
+                q.send(write, 0)
+                q.send(refresh)
+                q.advance(10000000)
+                self.assertEqual(q.pixels((0, 0), (0, 1)), [BLACK, BLACK])
+                completed = q.counters()
+
+                # Change just the first pixel, then cut VDD during the drive.
+                if is1677:
+                    q.send(0x4e, 0, 0)
+                q.send(write, 0x80 if is1677 else 0xc0)
+                q.send(refresh)
+                q.advance(5000000)
+                self.assertTrue(q.prop('busy'))
+                q.pin('power', 0)
+                q.pin('rst', 0)
+                self.assertFalse(q.prop('busy'))
+                q.pin('rst', 1)
+                q.send(0x20 if is1677 else 0x04)
+                self.assertFalse(q.prop('busy'))
+                self.assertEqual(q.line, int(not is1677))
+                q.advance(20000000)
+                self.assertEqual(q.counters(), completed)
+                q.pin('power', 1)
+                self.assertEqual(q.pixels((0, 0), (0, 1)), [BLACK, BLACK])
+
+                # Restart without rewriting RAM. Both pixels should be white.
+                if not is1677:
+                    q.send(refresh)
+                    self.assertFalse(q.prop('busy'))  # booster is off
+                    q.power_on()
+                q.send(refresh)
+                q.advance(10000000)
+                self.assertEqual(q.pixels((0, 0), (0, 1)), [WHITE, WHITE])
+
+                # An all-hold waveform would prevent the next black stroke.
+                q.send(0x32 if is1677 else 0x20)
+                q.spi(bytes(105) if is1677 else bytes([255]) * 535)
+                q.send(0x22 if is1677 else 0x92)
+                q.pin('power', 0)
+                q.pin('power', 1)
+                if not is1677:
+                    q.power_on()
+                q.send(write, 0)
+                q.send(refresh)
+                q.advance(10000000)
+                self.assertEqual(q.pixels((0, 0)), [BLACK])
 
     def test_power_standby_sleep_and_reset(self):
         q = Panel(self, props=',pon-ms=3,pof-ms=4,busy-ms=5')
