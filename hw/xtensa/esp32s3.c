@@ -1408,6 +1408,12 @@ static void eego_board_init(Esp32s3SocState *ss, DeviceState *spi2,
     qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 3,
                                 qdev_get_gpio_in_named(touch, "rst", 0));
 
+    if (ss->efuse.parent.mirror) {
+        ESPEfuseBlocks *ef = ss->efuse.parent.mirror;
+
+        /* BLOCK2 bit 128: ADC calibration v1, nominal 900 counts at 850 mV. */
+        ef->rd_sys_part1_data4 |= 1;
+    }
     if (!ms->gauge_adc) {
         x4pro_add_i2c(i2c, "cw2015", 0x62);
     }
@@ -1474,7 +1480,7 @@ static void eego_machine_class_init(ObjectClass *oc, const void *data)
     MachineClass *mc = MACHINE_CLASS(oc);
     static GlobalProperty globals[] = {
         /* About 2.5 V at GPIO10 for a 3.9 V cell and a 1.559 divider. */
-        { "misc.esp32s3.sens", "adc_raw", "3300" },
+        { "misc.esp32s3.sens", "adc_raw", "2740" },
     };
 
     reader_machine_defaults(mc);
