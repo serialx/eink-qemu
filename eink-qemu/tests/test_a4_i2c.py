@@ -75,6 +75,7 @@ class GSLX680(I2CDevice):
         self.put(0xe0, 0x88)
         self.put(0x80, 3)
         self.put(0xe4, 4)
+        self.put(3, 0x42)  # Partial word, not a firmware upload.
         self.put(0xe0, 0)
         self.set_prop('touch', '11,22')
         self.assertEqual(self.get(0x80, 8), bytes(8))
@@ -121,8 +122,8 @@ class GSLX680(I2CDevice):
         # Inverse fan clips at the glass: (0,0) raw maps back to (16,752).
         points = {(80, 168): (720, 94), (472, 168): (694, 560),
                   (472, 444): (392, 558), (80, 444): (374, 97),
-                  (276, 306): (549, 337), (0, 0): (918, 0),
-                  (551, 0): (881, 642), (551, 767): (7, 629),
+                  (276, 306): (549, 337), (0, 0): (919, 0),
+                  (551, 0): (919, 680), (551, 767): (0, 680),
                   (0, 767): (0, 0)}
         for pixel, raw in points.items():
             self.set_prop('touch', '%d,%d' % pixel)
@@ -158,9 +159,31 @@ class GSLX680(I2CDevice):
         button(True)
         button(False)
         self.advance(99)
-        self.assertEqual(self.point(), (918, 0))
+        self.assertEqual(self.point(), (919, 0))
         self.advance(1)
         self.assertEqual(self.get(0x80, 8), bytes(8))
+
+    def test_batched_pointer_and_hover(self):
+        self.start()
+
+        def move(axis, value):
+            return dict(type='abs', data=dict(axis=axis, value=value))
+
+        def click(button):
+            return [dict(type='btn', data=dict(button=button, down=state))
+                    for state in (True, False)]
+
+        self.qmp('input-send-event', events=[
+            move('x', 32767), move('y', 32767), *click('left')])
+        self.qmp('input-send-event', events=[move('x', 0), move('y', 0)])
+        self.assertEqual(self.point(), (0, 680))
+        self.advance(100)
+        self.assertEqual(self.get(0x80), b'\0')
+        self.qmp('input-send-event', events=click('right'))
+        self.advance(99)
+        self.assertEqual(self.get(0x84, 4), bytes.fromhex('2010a003'))
+        self.advance(1)
+        self.assertEqual(self.get(0x80), b'\0')
 
     def test_interrupts(self):
         self.start()
