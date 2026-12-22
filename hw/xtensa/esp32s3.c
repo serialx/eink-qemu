@@ -1534,6 +1534,8 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
         qdev_get_gpio_in_named(touch, "int-in", 0));
     x4pro_add_i2c(misc, "bm8563", 0x51);
     x4pro_add_i2c(misc, "bq27220", 0x55);
+    x4pro_add_i2c(misc, "sht4x", 0x44);
+    x4pro_add_i2c(misc, "lsm6ds3", 0x6a);
 }
 
 static char *sticky_get_panel(Object *obj, Error **errp)
