@@ -80,6 +80,8 @@ struct ssi_sd_state {
     int32_t arglen;
     int32_t response_pos;
     int32_t stopping;
+    bool powered;
+    bool power_cycle;
     bool idle;          /* R1 idle bit of the last status, for R3/R7 */
     uint32_t read_access_us;
     uint32_t read_seq_access_us;
@@ -141,6 +143,14 @@ static uint32_t ssi_sd_transfer(SSIPeripheral *dev, uint32_t val)
     SDRequest request;
     uint8_t longresp[5];
 
+    if (!s->powered) {
+        return SSI_DUMMY;
+    }
+    if (s->power_cycle) {
+        /* GPIO can change during reset. Reset the card outside that walk. */
+        bus_cold_reset(BUS(&s->sdbus));
+        s->power_cycle = false;
+    }
     if (!sdbus_get_inserted(&s->sdbus)) {
         return SSI_DUMMY;
     }
@@ -485,10 +495,25 @@ static const VMStateDescription vmstate_ssi_sd = {
     },
 };
 
+static void ssi_sd_reset(DeviceState *dev);
+
+static void ssi_sd_power(void *opaque, int n, int level)
+{
+    ssi_sd_state *s = opaque;
+
+    if (!level && s->powered) {
+        ssi_sd_reset(DEVICE(s));
+        s->power_cycle = true;
+    }
+    s->powered = level;
+}
+
 static void ssi_sd_realize(SSIPeripheral *d, Error **errp)
 {
     ssi_sd_state *s = SSI_SD(d);
 
+    s->powered = true;
+    qdev_init_gpio_in_named(DEVICE(d), ssi_sd_power, "power", 1);
     qbus_init(&s->sdbus, sizeof(s->sdbus), TYPE_SD_BUS, DEVICE(d), "sd-bus");
 }
 
