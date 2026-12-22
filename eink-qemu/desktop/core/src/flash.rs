@@ -436,6 +436,59 @@ pub fn nvs_image(size: usize, namespace: &str, values: &[(&str, u8)]) -> Vec<u8>
     page
 }
 
+/// Update only live u8 entries in the factory namespace. A saved flash image can
+/// have other namespaces and several NVS pages after its first boot.
+fn set_x4c_panel(image: &mut [u8], panel: &str) -> Option<String> {
+    let profile = &*crate::profiles::X4C;
+    let &value = profile.panels.get(panel)?;
+    let table = image.get(TABLE_OFFSET..TABLE_OFFSET + TABLE_SIZE)?;
+    let (_, _, offset, size) = read_partitions_for(table, image.len()).ok()?.into_iter()
+        .find(|&(kind, subtype, _, _)| (kind, subtype) == (1, 2))?;
+    if size < 4096 || size % 4096 != 0 {
+        return None;
+    }
+    let nvs = &mut image[offset as usize..(offset + size) as usize];
+    let note = format!("{}/{}={value}", profile.namespace, profile.key);
+    if nvs.iter().all(|&b| b == 0xff) {
+        nvs[..4096].copy_from_slice(&nvs_image(4096, &profile.namespace, &[(&profile.key, value)]));
+        return Some(note);
+    }
+    let checksum = |entry: &[u8]| crc32(crc32(u32::MAX, &entry[..4]), &entry[8..]).to_le_bytes();
+    let mut namespace = None;
+    let mut matches = Vec::new();
+    for page in nvs.chunks_exact_mut(4096) {
+        if !matches!(u32::from_le_bytes(page[..4].try_into().unwrap()), 0xffff_fffe | 0xffff_fffc) {
+            continue;
+        }
+        let (header, data) = page.split_at_mut(64);
+        let mut next = 0;
+        for (slot, entry) in data.chunks_exact_mut(32).enumerate() {
+            if slot < next || (header[32 + slot / 4] >> (2 * (slot % 4))) & 3 != 2 {
+                continue;
+            }
+            next = slot + entry[2] as usize;
+            if entry[1..3] != [1, 1] || entry[4..8] != checksum(entry) {
+                continue;
+            }
+            let name = entry[8..24].split(|&b| b == 0).next()?;
+            if entry[0] == 0 && name == profile.namespace.as_bytes() && (1..255).contains(&entry[24]) {
+                namespace = Some(entry[24]);
+            } else if name == profile.key.as_bytes() {
+                matches.push(entry);
+            }
+        }
+    }
+    let ns = namespace?;
+    let mut written = false;
+    for entry in matches.into_iter().filter(|e| e[0] == ns) {
+        entry[24] = value;
+        let crc = checksum(entry);
+        entry[4..8].copy_from_slice(&crc);
+        written = true;
+    }
+    written.then_some(note)
+}
+
 fn seed_seeed(image: &mut [u8], board: &str, parts: &[Entry]) -> Option<String> {
     let profile = &*crate::profiles::SEEED;
     let seed = &profile.nvs_seed;
@@ -607,10 +660,19 @@ pub fn make_flash(source: &Path, machine: Option<&str>) -> Result<Flash, String>
 /// `make_flash` with a partition table (CSV or binary) for an app or build
 /// directory instead of the bundled or the build's own.
 pub fn make_flash_with(source: &Path, machine: Option<&str>, partitions: Option<&Path>) -> Result<Flash, String> {
-    make_flash_seeded(source, machine, partitions, true)
+    make_flash_seeded(source, machine, partitions, true, None)
 }
 
-pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Option<&Path>, seed: bool) -> Result<Flash, String> {
+pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Option<&Path>, seed: bool,
+                         panel: Option<&str>) -> Result<Flash, String> {
+    let mut flash = compose_source(source, machine, partitions, seed)?;
+    if flash.machine == "x4c" {
+        flash.nvs_seed = set_x4c_panel(&mut flash.image, panel.unwrap_or("uc8279-68"));
+    }
+    Ok(flash)
+}
+
+fn compose_source(source: &Path, machine: Option<&str>, partitions: Option<&Path>, seed: bool) -> Result<Flash, String> {
     let pick = |chip: u16, path: &Path, image: &[u8]| {
         machine.unwrap_or_else(|| Chip::from_id(chip).unwrap().image_device(path, None, image)).to_string()
     };

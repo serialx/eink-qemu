@@ -66,6 +66,7 @@ async function verifyFlash(board, target) {
     const composer = fileURLToPath(new URL('../../mkflash.py', import.meta.url));
     try {
         const flags = target.searchParams.get('seed') === '0' ? ['--no-seed'] : [];
+        if (board === 'x4c') flags.push('--panel', target.searchParams.get('panel') || 'uc8279-68');
         execFileSync(process.env.PYTHON || 'python3', [composer, ...flags, '--machine', board, path.resolve(source), output]);
         actual.python_sha256 = await sha256(output);
     } finally {

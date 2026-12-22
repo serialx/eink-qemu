@@ -123,6 +123,29 @@ class Cli(unittest.TestCase):
                     self.assertEqual(out.read_bytes(), flash)
                     self.assertEqual(mkflash.make_flash(source), flash)
 
+    def test_classic_panel_in_saved_flash(self):
+        from importlib import import_module
+        mkflash = import_module('eink-qemu.mkflash')
+        mknvs = import_module('eink-qemu.mknvs')
+        app, dump, out = (self.tmp / name for name in ('x4c.bin', 'flash.bin', 'out.bin'))
+        app.write_bytes(app_image(9))
+        flash = bytearray(mkflash.make_flash(app))
+        def page(value):
+            return mknvs.image(4096, 'hw_calib', {'screenType': value})
+        self.assertEqual(flash[0x9000:0xa000], page(2))
+        for before, after in [
+            (b'\xff' * 4096, page(3)), (page(1), page(3)),
+            (mknvs.image(4096, 'other', {'screenType': 1}), None),
+            (mknvs.image(4096, 'hw_calib', {'other': 1}), None),
+        ]:
+            flash[0x9000:0xa000] = before
+            dump.write_bytes(flash)
+            result = cli('flash', str(dump), str(out), '--panel', 'ssd1677')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            flash[0x9000:0xa000] = after or before
+            self.assertEqual(out.read_bytes(), flash)
+            self.assertEqual(mkflash.make_flash(dump, panel='ssd1677'), flash)
+
     def assert_incomplete(self, source):
         from importlib import import_module
         mkflash = import_module('eink-qemu.mkflash')

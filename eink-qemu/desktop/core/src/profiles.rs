@@ -11,6 +11,17 @@ use std::sync::LazyLock;
 const CROSSPOINT_JSON: &str = include_str!("../../../profiles/crosspoint.json");
 const XTEINK_STOCK_JSON: &str = include_str!("../../../profiles/xteink-stock.json");
 
+#[derive(Deserialize)]
+pub struct FactoryPanel {
+    pub namespace: String,
+    pub key: String,
+    pub panels: BTreeMap<String, u8>,
+}
+
+pub static X4C: LazyLock<FactoryPanel> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../profiles/x4c.json")).expect("profiles/x4c.json")
+});
+
 /// CrossPoint Reader and its forks.
 pub struct CrossPoint {
     /// Strings (NUL-terminated in the image) that mark a CrossPoint app.

@@ -19,6 +19,7 @@ class PanelLaunchers(unittest.TestCase):
             for relative in ('eink-qemu/run.sh', 'eink-qemu/turbo-args.sh',
                              'eink-qemu/touchmap.py', 'eink-qemu/mkflash.py', 'eink-qemu/mknvs.py',
                              'eink-qemu/profiles/crosspoint.json', 'eink-qemu/profiles/seeed.json',
+                             'eink-qemu/profiles/x4c.json',
                              'eink-qemu/wasm/run-node.sh'):
                 target = root / relative
                 target.parent.mkdir(parents=True, exist_ok=True)

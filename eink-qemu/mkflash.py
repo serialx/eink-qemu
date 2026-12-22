@@ -2,13 +2,14 @@
 """Compose emulator flash from a release app, merged image, build dir, or dump.
 
 Standalone apps use the board's bundled table unless --partitions is given.
-Merged images retain their own layout. Full dumps pass through unchanged.
+Merged images retain their own layout. X4 Classic gets its factory panel setting in NVS.
 
 Only Python's standard library is needed. App bytes are never modified.
 """
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import struct
@@ -307,7 +308,22 @@ def check_segments(app):
             raise ValueError(incomplete)
 
 
-def compose(app, boot, table, machine=None):
+def set_x4c_panel(image, panel):
+    profile = json.loads((HERE / "profiles/x4c.json").read_text())
+    if panel not in profile["panels"]:
+        raise ValueError(f"unknown X4 Classic panel: {panel}")
+    try:
+        parts = read_partitions(image[TABLE_OFFSET:TABLE_OFFSET + TABLE_SIZE], len(image))
+    except ValueError:
+        return  # An opaque dump has no usable partition table.
+    for kind, subtype, offset, size in parts:
+        if (kind, subtype) == (1, 2):
+            mknvs.set_u8(memoryview(image)[offset:offset + size], profile["namespace"],
+                         profile["key"], profile["panels"][panel])
+            break
+
+
+def compose(app, boot, table, machine=None, panel="uc8279-68"):
     chip = detect_chip(app, machine)
     check_segments(app)
     if detect_chip(boot) != chip:
@@ -346,6 +362,8 @@ def compose(app, boot, table, machine=None):
     nvs = next((p for p in entries if p[0] == 1 and p[1] == 2), None)
     if board in seed["machines"] and is_crosspoint(app) and nvs:
         flash[nvs[2]:nvs[2] + nvs[3]] = mknvs.from_seed(nvs[3], seed)
+    if board == "x4c":
+        set_x4c_panel(flash, panel)
     write_record(flash, board, chip)
     return bytes(flash)
 
@@ -412,14 +430,14 @@ def seed_seeed(image, board, entries):
     return True
 
 
-def make_flash(source, machine=None, partitions=None, seed=True):
+def make_flash(source, machine=None, partitions=None, seed=True, panel="uc8279-68"):
     source = Path(source)
     if source.is_dir():
         path, boot, own = build_files(source)
         app = path.read_bytes()
         board = machine or device(path, detect_chip(app), len(app), app)
         table = read_partition_file(partitions, flash_size(board)) if partitions else own
-        return compose(app, boot, table, machine=board)
+        return compose(app, boot, table, machine=board, panel=panel)
     data = source.read_bytes()
     dump = len(data) in (FLASH_SIZE, 2 * FLASH_SIZE)
     if dump and not machine:
@@ -438,9 +456,13 @@ def make_flash(source, machine=None, partitions=None, seed=True):
         raise ValueError("--partitions is for an app .bin or a build directory; "
                          "a merged image or flash dump has its own table")
     if dump:
-        # Dumps may be encrypted or have no boot header. Preserve every byte.
+        # Dumps may be encrypted or have no boot header.
         if chip == 5 and board == "sticky":
             raise ValueError("firmware exceeds 16 MiB flash on ESP32-C3")
+        if board == "x4c":
+            image = bytearray(data)
+            set_x4c_panel(image, panel)
+            return bytes(image)
         return data.ljust(capacity, b"\xff")
     detect_chip(data, board)
     if merged:
@@ -458,6 +480,8 @@ def make_flash(source, machine=None, partitions=None, seed=True):
             raise ValueError('merged firmware has no matching application image')
         image = bytearray(data)
         image.extend(b'\xff' * (capacity - len(data)))
+        if board == "x4c":
+            set_x4c_panel(image, panel)
         offline = seed and seed_seeed(image, board, entries)
         write_record(image, board, chip, offline)
         return bytes(image)
@@ -465,7 +489,7 @@ def make_flash(source, machine=None, partitions=None, seed=True):
     if table is None:
         layout = {"picco": "partitions-picco.csv", "eego_a4": "partitions-eego-a4.csv"}
         table = partition_table(BOOT_DIR / layout.get(board, "partitions.csv"))
-    return compose(data, boot, table, board)
+    return compose(data, boot, table, board, panel)
 
 
 def main():
@@ -477,10 +501,12 @@ def main():
     parser.add_argument("--partitions", type=Path, metavar="CSV|BIN",
                         help="partition table for an app or build directory (default: "
                              "the bundled layout for this board)")
+    parser.add_argument("--panel", default=os.environ.get("X4PANEL") or "uc8279-68",
+                        help="X4 Classic factory panel (default: X4PANEL or uc8279-68)")
     parser.add_argument("--no-seed", action="store_true", help="leave Seeed NVS erased to show its first-run guide")
     args = parser.parse_args()
     try:
-        image = make_flash(args.source, args.machine, args.partitions, seed=not args.no_seed)
+        image = make_flash(args.source, args.machine, args.partitions, seed=not args.no_seed, panel=args.panel)
         if args.machine:
             path = build_files(args.source)[0] if args.source.is_dir() else args.source
             hint = filename_device(path, 5 if args.machine in ("x3", "x4") else 9)

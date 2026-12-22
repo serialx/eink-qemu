@@ -1,0 +1,5 @@
+{
+  "namespace": "hw_calib",
+  "key": "screenType",
+  "panels": { "uc8179": 1, "uc8279-68": 2, "ssd1677": 3 }
+}

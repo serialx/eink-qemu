@@ -54,6 +54,9 @@ if [ "${TURBO:-0}" = 1 ]; then
         timing+=("$arg")
     done < <(sh "$ROOT/eink-qemu/turbo-args.sh" "$machine" "$panel")
 fi
+if [ "$machine" = x4c ]; then
+    python3 "$ROOT/eink-qemu/touchmap.py" --x4c-panel "$flash.run" "$panel"
+fi
 if [ "$machine" = eego_a4 ]; then
     profile=$(python3 "$ROOT/eink-qemu/touchmap.py" "$flash.run" "$@")
     machine_args=${profile%:*}

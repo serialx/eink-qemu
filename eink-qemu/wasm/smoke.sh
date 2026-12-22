@@ -97,6 +97,9 @@ def run(machine, flash, firmware=False):
                 ['sh', str(root / 'eink-qemu/turbo-args.sh'), machine, os.environ.get('X4PANEL', '')],
                 text=True).splitlines()
         machine_args = machine
+        if machine == 'x4c' and firmware:
+            from touchmap import configure_x4c
+            configure_x4c(flash, os.environ.get('X4PANEL'))
         if machine == 'eego_a4' and firmware:
             from touchmap import launch_options
             machine_args, mapping = launch_options(flash, [])

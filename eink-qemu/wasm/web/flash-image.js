@@ -183,6 +183,48 @@ globalThis.FlashImage = (() => {
         if (bytes.length !== 0x1000000) writeRecord(flash, machine);
         return flash;
     }
+    // Never add a namespace to a populated dump. Only a live factory u8
+    // entry and its checksum may change when switching panels.
+    function setFactoryPanel(flash, profile, panel, seed) {
+        const part = readPartitions(flash, flash.length, 0x8000).find(p => p.type === 1 && p.subtype === 2);
+        if (!part || part.size % 4096) return;
+        const nvs = flash.subarray(part.offset, part.offset + part.size);
+        if (nvs.every(b => b === 0xff)) {
+            if (seed.length !== 4096) throw new Error('Invalid X4 Classic factory settings page.');
+            nvs.set(seed);
+        }
+        const view = new DataView(nvs.buffer, nvs.byteOffset, nvs.byteLength);
+        function checksum(at) {
+            let crc = 0;
+            for (let i = 0; i < 32; i++) {
+                if (i >= 4 && i < 8) continue;
+                crc ^= nvs[at + i];
+                for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+            }
+            return ~crc >>> 0;
+        }
+        const decoder = new TextDecoder(), matches = [];
+        let namespace;
+        for (let page = 0; page < nvs.length; page += 4096) {
+            if (![0xfffffffe, 0xfffffffc].includes(view.getUint32(page, true))) continue;
+            for (let slot = 0; slot < 126;) {
+                const at = page + 64 + slot * 32;
+                const state = (nvs[page + 32 + (slot >> 2)] >> (2 * (slot % 4))) & 3;
+                slot += state === 2 ? Math.max(1, nvs[at + 2]) : 1;
+                if (state !== 2 || nvs[at + 1] !== 1 || nvs[at + 2] !== 1 ||
+                    view.getUint32(at + 4, true) !== checksum(at)) continue;
+                const name = decoder.decode(nvs.subarray(at + 8, at + 24)).split('\0')[0];
+                if (!nvs[at] && name === profile.namespace && nvs[at + 24] > 0 && nvs[at + 24] < 255) {
+                    namespace = nvs[at + 24];
+                } else if (name === profile.key) matches.push(at);
+            }
+        }
+        for (const at of matches) {
+            if (nvs[at] !== namespace) continue;
+            nvs[at + 24] = profile.panels[panel];
+            view.setUint32(at + 4, checksum(at), true);
+        }
+    }
     /** Match the OTA app descriptor before writing saved settings. A full
         dump belongs to the user, even if its settings happen to be blank. */
     function blankSettingsPage(flash, machine, inputSize, profile) {
@@ -251,5 +293,5 @@ globalThis.FlashImage = (() => {
         if (project === globalA4.detect.project) return globalA4;
         return hasCStrings(app, china.detect.image_strings) ? china : null;
     }
-    return Object.freeze({imageRecord, writeRecord, appSegments, activeApp, a4Profile, blankSettingsPage, flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
+    return Object.freeze({setFactoryPanel, imageRecord, writeRecord, appSegments, activeApp, a4Profile, blankSettingsPage, flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
 })();

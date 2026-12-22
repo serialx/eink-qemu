@@ -11,7 +11,7 @@ X4CONSOLE selects uart0 (Sticky default) or usb (default elsewhere).
 The command-line tool (eink-qemu/cli, eink-qemu/desktop/cli/README.md) does
 this and more: waits on the log and the screen, heaps, comparisons."""
 import os, socket, subprocess, sys, time
-from touchmap import inspect_flash, launch_options, machine_options
+from touchmap import configure_x4c, inspect_flash, launch_options, machine_options
 
 here = os.path.dirname(os.path.abspath(__file__))
 img, sd, log, steps = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
@@ -27,6 +27,8 @@ if not os.path.exists(sd):
 subprocess.run(["cp", img, img + ".run"], check=True)
 icount_shift = 2 if machine == "picco" else 0
 machine_args, panel = machine_options(machine)
+if machine == "x4c":
+    configure_x4c(img + ".run", panel)
 console = os.environ.get("X4CONSOLE") or ("uart0" if machine == "sticky" else "usb")
 if console not in ("usb", "uart0"):
     sys.exit("X4CONSOLE must be usb or uart0")

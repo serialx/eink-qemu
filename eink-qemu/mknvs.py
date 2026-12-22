@@ -52,6 +52,44 @@ def from_seed(size, seed):
     return image(size, seed["namespace"], dict(sorted(seed["u8"].items())))
 
 
+def set_u8(nvs, namespace, key, value):
+    """Seed erased NVS or update a live u8 in place. Keep unrelated data."""
+    if len(nvs) < 4096 or len(nvs) % 4096:
+        return
+    if all(b == 0xff for b in nvs):
+        nvs[:4096] = image(4096, namespace, {key: value})
+        return
+    ns = None
+    matches = []
+    for start in range(0, len(nvs), 4096):
+        page = nvs[start:start + 4096]
+        if struct.unpack_from("<I", page)[0] not in (0xfffffffe, 0xfffffffc):
+            continue
+        slot = 0
+        while slot < 126:
+            at = 64 + slot * ENTRY
+            state = (page[32 + slot // 4] >> (2 * (slot % 4))) & 3
+            slot += 1
+            if state != 2:
+                continue
+            e = page[at:at + ENTRY]
+            slot += max(1, e[2]) - 1
+            if e[1:3] != b"\x01\x01":
+                continue
+            crc = zlib.crc32(e[8:], zlib.crc32(e[:4], 0xffffffff))
+            if crc != struct.unpack_from("<I", e, 4)[0]:
+                continue
+            name = bytes(e[8:24]).split(b"\0")[0]
+            if e[0] == 0 and name == namespace.encode() and 0 < e[24] < 255:
+                ns = e[24]
+            elif name == key.encode():
+                matches.append(e)
+    for e in matches:
+        if e[0] == ns:
+            e[24] = value
+            struct.pack_into("<I", e, 4, zlib.crc32(e[8:], zlib.crc32(e[:4], 0xffffffff)))
+
+
 if __name__ == "__main__":
     out, size, ns = sys.argv[1], int(sys.argv[2], 0), sys.argv[3]
     values = dict(kv.split("=") for kv in sys.argv[4:])

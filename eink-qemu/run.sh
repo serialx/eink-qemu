@@ -86,6 +86,9 @@ case "${X4TURBO:-0}" in
     ;;
   *) echo 'X4TURBO must be 0 or 1' >&2; exit 2 ;;
 esac
+if [ "$machine" = x4c ]; then
+  python3 "$here/eink-qemu/touchmap.py" --x4c-panel "$img.run" "$panel"
+fi
 if [ "$machine" = eego_a4 ]; then
   profile=$(python3 "$here/eink-qemu/touchmap.py" "$img.run" "$@")
   machine_args=${profile%:*}

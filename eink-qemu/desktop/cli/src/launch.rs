@@ -365,7 +365,7 @@ pub fn prepare(args: &RunArgs, firmware: &Path, dir: PathBuf) -> Result<Prepared
     if !firmware.exists() {
         return Err(format!("{} does not exist", firmware.display()));
     }
-    let flash = flash::make_flash_seeded(firmware, args.machine.as_deref(), args.partitions.as_deref(), !args.no_seed)
+    let flash = flash::make_flash_seeded(firmware, args.machine.as_deref(), args.partitions.as_deref(), !args.no_seed, args.panel.as_deref())
         .map_err(|e| format!("{}: {e}", firmware.display()))?;
     warn_machine(firmware, args.machine.as_deref(), &flash);
     let wifi = eink_core::session::image_wifi(&flash.image, args.wifi, true)?;

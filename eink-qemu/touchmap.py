@@ -5,9 +5,9 @@ from pathlib import Path
 import sys
 
 if __package__:
-    from .mkflash import a4_profile, boot_app, device, flash_size, image_record, RECORD_END
+    from .mkflash import a4_profile, boot_app, device, flash_size, image_record, RECORD_END, set_x4c_panel
 else:
-    from mkflash import a4_profile, boot_app, device, flash_size, image_record, RECORD_END
+    from mkflash import a4_profile, boot_app, device, flash_size, image_record, RECORD_END, set_x4c_panel
 
 
 OFFLINE = "This image has made-up Seeed account settings, so Wi-Fi stays off. Compose it with --no-seed to use Wi-Fi."
@@ -53,6 +53,13 @@ def machine_options(machine):
     return args, panel
 
 
+def configure_x4c(path, panel):
+    # Only the working copy belongs to the emulator.
+    import mmap
+    with open(path, "r+b") as f, mmap.mmap(f.fileno(), 0) as image:
+        set_x4c_panel(image, panel or "uc8279-68")
+
+
 def launch_options(path, extra):
     settings = a4_profile(boot_app(Path(path).read_bytes()))
     machine, _ = machine_options("eego_a4")
@@ -64,6 +71,9 @@ def launch_options(path, extra):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--x4c-panel":
+        configure_x4c(sys.argv[2], sys.argv[3])
+        sys.exit(0)
     if sys.argv[1] == "--inspect":
         machine, offline = inspect_flash(sys.argv[2])
         args, panel = machine_options(machine)

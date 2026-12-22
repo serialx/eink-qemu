@@ -30,6 +30,8 @@ nvs_size = next(size for magic, kind, subtype, _, size in
                 if magic == 0x50aa and (kind, subtype) == (1, 2))
 seed = json.loads((root / 'eink-qemu/profiles/crosspoint.json').read_text())['nvs_seed']
 (boot / 'nvs-crosspoint.bin').write_bytes(mknvs.image(nvs_size, seed['namespace'], seed['u8']))
+classic = json.loads((root / 'eink-qemu/profiles/x4c.json').read_text())
+(boot / 'nvs-x4c.bin').write_bytes(mknvs.image(4096, classic['namespace'], {classic['key']: classic['panels']['uc8279-68']}))
 # The rest of the Sticky NVS partition stays erased.
 (boot / 'nvs-seeed.bin').write_bytes(mknvs.from_seed(4096, mkflash.SEEED['nvs_seed']))
 PY

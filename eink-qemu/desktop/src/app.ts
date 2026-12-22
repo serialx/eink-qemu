@@ -151,7 +151,7 @@ async function start() {
     const input = await api.readFirmware();
     const device = selectedDevice(settings.device, setup?.firmware ?? null, input) ?? 'auto';
     const seed = !$<HTMLInputElement>('sticky-guide').checked;
-    const { flash, machine, composed, composition: composedFrom, offline } = await prepareFlash(input, device, status, seed);
+    const { flash, machine, composed, composition: composedFrom, offline } = await prepareFlash(input, device, status, seed, settings.x4cPanel);
     const composition = composedFrom ? `${composedFrom} · ` : '';
     startNotice = composed ? '' : composedFrom ?? '';
     if (composition) {
