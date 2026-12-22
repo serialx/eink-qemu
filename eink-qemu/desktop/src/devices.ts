@@ -1,3 +1,5 @@
+import crosspoint from '../../profiles/crosspoint.json' with { type: 'json' };
+import stock from '../../profiles/xteink-stock.json' with { type: 'json' };
 import china from '../../profiles/eego-china.json' with { type: 'json' };
 import globalA4 from '../../profiles/eego-global.json' with { type: 'json' };
 import seeed from '../../profiles/seeed.json' with { type: 'json' };
@@ -6,9 +8,26 @@ import type { FirmwareInfo, Settings } from './types';
 export const devicesOf = (chip: FirmwareInfo['chip']): Machine[] =>
   chip === 'ESP32-C3' ? ['x3', 'x4'] : chip === 'ESP32-S3' ? ['x4pro', 'x4c', 'picco', 'eego_a4', 'sticky'] : [];
 
+const markers = [crosspoint, stock].flatMap(profile => Object.entries(profile.detect.board_markers));
+
+function markedBoard(app: Uint8Array): Machine | null {
+  // Single-byte decoding preserves ASCII and NUL, even in arbitrary binary data.
+  const text = new TextDecoder('latin1').decode(app);
+  let found: Machine | null = null;
+  for (const [board, marker] of markers) {
+    const at = text.indexOf(marker);
+    if (at < 0) continue;
+    if (found || text.indexOf(marker, at + marker.length) >= 0) return null;
+    found = board as Machine;
+  }
+  return found;
+}
+
 /** Mirror core/src/firmware.rs. Ignore markers in inactive OTA slots. */
 export function vendorDevice(image: Uint8Array): Machine | null {
   const app = FlashImage.activeApp(image);
+  const board = markedBoard(app);
+  if (board) return board;
   const project = new TextDecoder().decode(app.subarray(80, 112)).split('\0')[0];
   if (project === seeed.detect.project) return 'sticky';
   return FlashImage.a4Profile(image, globalA4, china) ? 'eego_a4' : null;

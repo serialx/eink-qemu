@@ -48,6 +48,9 @@ impl Chip {
         }
         if self == Self::S3 {
             let app = crate::flash::boot_app(image);
+            if let Some(board) = crate::profiles::s3_board(app) {
+                return board;
+            }
             let project = app.get(80..112).and_then(|s| s.split(|&b| b == 0).next());
             if project == Some(crate::profiles::SEEED.detect.project.as_bytes()) {
                 return "sticky";
@@ -240,8 +243,15 @@ mod tests {
             prefixes: Vec<String>,
             remembered: Vec<Option<String>>,
             names: Vec<[String; 3]>,
+            markers: Vec<[String; 2]>,
         }
         let cases: Cases = serde_json::from_str(include_str!("../../../tests/device-cases.json")).unwrap();
+        for [marker, expected] in cases.markers {
+            let app = marker.as_bytes();
+            assert_eq!(Chip::S3.image_device(Path::new("app.bin"), None, app), expected);
+            assert_eq!(Chip::S3.image_device(Path::new("picco.bin"), None, app), "picco");
+            assert_eq!(Chip::C3.image_device(Path::new("app.bin"), None, app), "x3");
+        }
         for (index, chip) in [Chip::C3, Chip::S3].into_iter().enumerate() {
             for row in &cases.names {
                 for prefix in &cases.prefixes {

@@ -2,6 +2,12 @@
   "name": "xteink-stock",
   "title": "Stock Xteink firmware",
   "about": "What eink-qemu knows about Xteink's own firmware: the log lines of its boot gate, which powers the device off again unless Power is still held when its app starts.",
+  "detect": {
+    "board_markers": {
+      "x4c": "ESP32S3_X4_CLA_Licorice\u0000",
+      "x4pro": "ESP32S3_X4_TL_Licorice\u0000"
+    }
+  },
   "ready": {
     "power_wait": "reject physical boot before init|POWERON without key"
   }

@@ -1,6 +1,20 @@
 {
   "prefixes": ["", "/build/x4/", "/build/x4c/", "/build/x3/", "/build/picco/", "/build/eego_a4/", "/build/sticky/"],
   "remembered": [null, "auto", "x3", "x4", "x4pro", "x4c", "picco", "eego_a4", "sticky"],
+  "markers": [
+    ["CROSSPOINT-BOARD-V1:x4c;", "x4c"],
+    ["CROSSPOINT-BOARD-V1:x4pro;", "x4pro"],
+    ["CROSSPOINT-BOARD-V1:sticky;", "sticky"],
+    ["CROSSPOINT-BOARD-V1:eego_a4;", "eego_a4"],
+    ["CROSSPOINT-BOARD-V1:picco;", "picco"],
+    ["CROSSPOINT-BOARD-V1:x4;", "x4pro"],
+    ["CROSSPOINT-BOARD-V1:x4c;CROSSPOINT-BOARD-V1:picco;", "x4pro"],
+    ["CROSSPOINT-BOARD-V1:x4c;CROSSPOINT-BOARD-V1:x4c;", "x4pro"],
+    ["ESP32S3_X4_CLA_Licorice\u0000", "x4c"],
+    ["ESP32S3_X4_TL_Licorice\u0000", "x4pro"],
+    ["ESP32S3_X4_CLA_LicoriceX", "x4pro"],
+    ["ESP32S3_X4_CLA_Licorice\u0000ESP32S3_X4_TL_Licorice\u0000", "x4pro"]
+  ],
   "names": [
     ["firmware", "x3", "x4pro"],
     ["crosspoint-2.1.0-eego_a4", "x3", "eego_a4"],

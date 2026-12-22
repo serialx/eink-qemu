@@ -180,8 +180,7 @@ async function useFile(file: File, keep = true): Promise<Setup> {
   const remembered = recent.find((r) => r.id === info.path)?.device;
   const saved = remembered && remembered !== 'auto' && devicesOf(info.chip).includes(remembered) ? remembered : 'auto';
   const choice = deviceOverride ?? saved;
-  // China firmware has no distinctive descriptor. Its identifying strings
-  // can be anywhere in the app, beyond the metadata preview.
+  // Board markers can be anywhere in the app, beyond the metadata preview.
   const bytes = choice === 'auto' && info.chip === 'ESP32-S3' && file.size <= 16 * MiB
     ? new Uint8Array(await file.arrayBuffer()) : null;
   settings.device = selectedDevice(choice, info, bytes ?? head) ?? 'auto';

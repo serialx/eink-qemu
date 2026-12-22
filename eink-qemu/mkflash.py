@@ -85,6 +85,12 @@ def device(path, chip, length=0, image=None):
     hint = filename_device(path, chip)
     if chip == 9 and not hint and image is not None:
         app = boot_app(image)
+        stock = json.loads((HERE / "profiles/xteink-stock.json").read_text())
+        matches = [board for profile in (CROSSPOINT, stock)
+                   for board, marker in profile["detect"]["board_markers"].items()
+                   for _ in range(min(2, app.count(marker.encode())))]
+        if len(matches) == 1:
+            return matches[0]
         if app[80:112].split(b"\0")[0] == SEEED["detect"]["project"].encode():
             return "sticky"
         if a4_profile(app):
