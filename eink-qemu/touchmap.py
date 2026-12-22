@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Choose EEGO A4 touch calibration from the flash at launch time."""
+"""Choose EEGO A4 machine options and touch calibration from the flash at launch time."""
 import json
 from pathlib import Path
 import struct
@@ -35,18 +35,27 @@ def boot_app(image):
     return image[target[2]:target[2] + target[3]] if target else b""
 
 
-def touch_map(path, extra):
-    if any("gslx680" in arg and "touch-map" in arg for arg in extra):
-        return None
+def profile(path):
     app = boot_app(Path(path).read_bytes())
     international = json.loads((HERE / "profiles/eego-global.json").read_text())
     if app[80:112].split(b"\0")[0] == international["detect"]["project"].encode():
-        return international["touch_map"]
+        return international
     china = json.loads((HERE / "profiles/eego-china.json").read_text())
     if all(s.encode() + b"\0" in app for s in china["detect"]["image_strings"]):
-        return china["touch_map"]
-    return None
+        return china
+    return {}
+
+
+def launch_options(path, extra):
+    settings = profile(path)
+    machine = "eego_a4"
+    for key, value in settings.get("machine_options", {}).items():
+        if not any(part.startswith(key + "=") for arg in extra for part in arg.split(",")):
+            machine += f",{key}={value}"
+    manual = any("gslx680" in arg and "touch-map" in arg for arg in extra)
+    return machine, None if manual else settings.get("touch_map")
 
 
 if __name__ == "__main__":
-    print(touch_map(sys.argv[1], sys.argv[2:]) or "")
+    machine, mapping = launch_options(sys.argv[1], sys.argv[2:])
+    print(machine, mapping or "", sep=":")

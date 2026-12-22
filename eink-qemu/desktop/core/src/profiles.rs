@@ -196,11 +196,19 @@ impl CrossPoint {
     }
 }
 
-pub(crate) fn eego_touch_map(image: &[u8]) -> Option<&'static str> {
+#[derive(Deserialize)]
+pub(crate) struct LaunchProfile {
+    pub touch_map: String,
+    #[serde(default)]
+    pub machine_options: BTreeMap<String, String>,
+}
+
+pub(crate) fn eego_profile(image: &[u8]) -> Option<&'static LaunchProfile> {
     #[derive(Deserialize)]
     struct Profile<D> {
         detect: D,
-        touch_map: String,
+        #[serde(flatten)]
+        launch: LaunchProfile,
     }
     #[derive(Deserialize)]
     struct Global {
@@ -215,9 +223,9 @@ pub(crate) fn eego_touch_map(image: &[u8]) -> Option<&'static str> {
     let app = crate::flash::boot_app(image);
     let project = app.get(80..112).and_then(|s| s.split(|&b| b == 0).next());
     if project == Some(GLOBAL.detect.project.as_bytes()) {
-        Some(&GLOBAL.touch_map)
+        Some(&GLOBAL.launch)
     } else if has_strings(app, &CHINA.detect.image_strings) {
-        Some(&CHINA.touch_map)
+        Some(&CHINA.launch)
     } else {
         None
     }
