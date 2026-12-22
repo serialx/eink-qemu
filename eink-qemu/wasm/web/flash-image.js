@@ -95,7 +95,8 @@ globalThis.FlashImage = (() => {
                 partitions.some(p => address < p.offset + p.size && p.offset < address + size)) {
                 throw new Error('Invalid firmware partition table.');
             }
-            partitions.push({type: bytes[pos + 2], subtype: bytes[pos + 3], offset: address, size});
+            const name = new TextDecoder().decode(bytes.subarray(pos + 12, pos + 28)).split('\0')[0];
+            partitions.push({name, type: bytes[pos + 2], subtype: bytes[pos + 3], offset: address, size});
         }
         return partitions;
     }
@@ -186,7 +187,7 @@ globalThis.FlashImage = (() => {
     // Never add a namespace to a populated dump. Only a live factory u8
     // entry and its checksum may change when switching panels.
     function setFactoryPanel(flash, profile, panel, seed) {
-        const part = readPartitions(flash, flash.length, 0x8000).find(p => p.type === 1 && p.subtype === 2);
+        const part = readPartitions(flash, flash.length, 0x8000).find(p => p.type === 1 && p.subtype === 2 && p.name === 'nvs');
         if (!part || part.size % 4096) return;
         const nvs = flash.subarray(part.offset, part.offset + part.size);
         if (nvs.every(b => b === 0xff)) {
@@ -194,19 +195,20 @@ globalThis.FlashImage = (() => {
             nvs.set(seed);
         }
         const view = new DataView(nvs.buffer, nvs.byteOffset, nvs.byteLength);
-        function checksum(at) {
-            let crc = 0;
-            for (let i = 0; i < 32; i++) {
-                if (i >= 4 && i < 8) continue;
-                crc ^= nvs[at + i];
+        function crc32(at, length, seed = 0xffffffff) {
+            let crc = ~seed;
+            for (let i = at; i < at + length; i++) {
+                crc ^= nvs[i];
                 for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
             }
             return ~crc >>> 0;
         }
+        const checksum = at => crc32(at + 8, 24, crc32(at, 4));
         const decoder = new TextDecoder(), matches = [];
         let namespace;
         for (let page = 0; page < nvs.length; page += 4096) {
             if (![0xfffffffe, 0xfffffffc].includes(view.getUint32(page, true))) continue;
+            if (view.getUint32(page + 28, true) !== crc32(page + 4, 24)) continue;
             for (let slot = 0; slot < 126;) {
                 const at = page + 64 + slot * 32;
                 const state = (nvs[page + 32 + (slot >> 2)] >> (2 * (slot % 4))) & 3;

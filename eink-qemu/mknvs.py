@@ -65,6 +65,8 @@ def set_u8(nvs, namespace, key, value):
         page = nvs[start:start + 4096]
         if struct.unpack_from("<I", page)[0] not in (0xfffffffe, 0xfffffffc):
             continue
+        if zlib.crc32(page[4:28], 0xffffffff) != struct.unpack_from("<I", page, 28)[0]:
+            continue
         slot = 0
         while slot < 126:
             at = 64 + slot * ENTRY

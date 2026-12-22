@@ -146,6 +146,15 @@ class Cli(unittest.TestCase):
             self.assertEqual(out.read_bytes(), flash)
             self.assertEqual(mkflash.make_flash(dump, panel='ssd1677'), flash)
 
+        saved = import_module('eink-qemu.tests.classic_nvs').saved
+        flash[0x8000:0xe000] = saved(1)
+        dump.write_bytes(flash)
+        result = cli('flash', str(dump), str(out), '--machine', 'x4c', '--panel', 'ssd1677')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        flash[0x8000:0xe000] = saved(3)
+        self.assertEqual(out.read_bytes(), flash)
+        self.assertEqual(mkflash.make_flash(dump, machine='x4c', panel='ssd1677'), flash)
+
     def assert_incomplete(self, source):
         from importlib import import_module
         mkflash = import_module('eink-qemu.mkflash')

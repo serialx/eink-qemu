@@ -265,6 +265,11 @@ def read_partition_file(path, capacity=FLASH_SIZE):
 
 
 def read_partitions(table, capacity=FLASH_SIZE):
+    return [(kind, subtype, offset, size)
+            for _, kind, subtype, offset, size, _ in partition_records(table, capacity)]
+
+
+def partition_records(table, capacity):
     """Decode a binary partition table and check it with ESP-IDF's rules."""
     if not table or len(table) > 0x1000 or len(table) % ENTRY.size:
         raise ValueError("invalid partition table size")
@@ -282,7 +287,7 @@ def read_partitions(table, capacity=FLASH_SIZE):
             raise ValueError("invalid partition entry (bad magic)")
         parts.append((name.split(b"\0")[0], kind, subtype, offset, size, flags))
     verify_partitions(parts, capacity)
-    return [(kind, subtype, offset, size) for _, kind, subtype, offset, size, _ in parts]
+    return parts
 
 
 def app_partition(entries, picco=False):
@@ -319,11 +324,11 @@ def set_x4c_panel(image, panel):
     if panel not in profile["panels"]:
         raise ValueError(f"unknown X4 Classic panel: {panel}")
     try:
-        parts = read_partitions(image[TABLE_OFFSET:TABLE_OFFSET + TABLE_SIZE], len(image))
+        parts = partition_records(image[TABLE_OFFSET:TABLE_OFFSET + TABLE_SIZE], len(image))
     except ValueError:
         return  # An opaque dump has no usable partition table.
-    for kind, subtype, offset, size in parts:
-        if (kind, subtype) == (1, 2):
+    for name, kind, subtype, offset, size, _ in parts:
+        if (name, kind, subtype) == (b"nvs", 1, 2):
             mknvs.set_u8(memoryview(image)[offset:offset + size], profile["namespace"],
                          profile["key"], profile["panels"][panel])
             break

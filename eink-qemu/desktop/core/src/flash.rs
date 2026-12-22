@@ -360,6 +360,10 @@ fn read_partitions(table: &[u8]) -> Result<Vec<Entry>, String> {
 }
 
 fn read_partitions_for(table: &[u8], capacity: usize) -> Result<Vec<Entry>, String> {
+    Ok(partition_records(table, capacity)?.into_iter().map(|p| (p.kind, p.subtype, p.offset, p.size)).collect())
+}
+
+fn partition_records(table: &[u8], capacity: usize) -> Result<Vec<Part>, String> {
     if table.is_empty() || table.len() > 0x1000 || !table.len().is_multiple_of(ENTRY_SIZE) {
         return Err("invalid partition table size".into());
     }
@@ -383,7 +387,7 @@ fn read_partitions_for(table: &[u8], capacity: usize) -> Result<Vec<Entry>, Stri
         parts.push(Part { name, kind: record[2], subtype: record[3], offset: word(4), size: word(8), flags: word(28) });
     }
     verify(&parts, capacity)?;
-    Ok(parts.iter().map(|p| (p.kind, p.subtype, p.offset, p.size)).collect())
+    Ok(parts)
 }
 
 /// zlib's crc32 continued from `seed`, as the ESP-IDF NVS generator uses it.
@@ -442,8 +446,8 @@ fn set_x4c_panel(image: &mut [u8], panel: &str) -> Option<String> {
     let profile = &*crate::profiles::X4C;
     let &value = profile.panels.get(panel)?;
     let table = image.get(TABLE_OFFSET..TABLE_OFFSET + TABLE_SIZE)?;
-    let (_, _, offset, size) = read_partitions_for(table, image.len()).ok()?.into_iter()
-        .find(|&(kind, subtype, _, _)| (kind, subtype) == (1, 2))?;
+    let Part { offset, size, .. } = partition_records(table, image.len()).ok()?.into_iter()
+        .find(|p| p.kind == 1 && p.subtype == 2 && p.name == b"nvs")?;
     if size < 4096 || size % 4096 != 0 {
         return None;
     }
@@ -457,7 +461,9 @@ fn set_x4c_panel(image: &mut [u8], panel: &str) -> Option<String> {
     let mut namespace = None;
     let mut matches = Vec::new();
     for page in nvs.chunks_exact_mut(4096) {
-        if !matches!(u32::from_le_bytes(page[..4].try_into().unwrap()), 0xffff_fffe | 0xffff_fffc) {
+        if !matches!(u32::from_le_bytes(page[..4].try_into().unwrap()), 0xffff_fffe | 0xffff_fffc)
+            || page[28..32] != crc32(u32::MAX, &page[4..28]).to_le_bytes()
+        {
             continue;
         }
         let (header, data) = page.split_at_mut(64);
