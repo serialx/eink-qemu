@@ -905,12 +905,14 @@ impl Session {
         ));
         let command_line: Vec<String> = std::iter::once(binary.to_string_lossy().into_owned()).chain(args.iter().cloned()).collect();
 
+        // EOF closes QEMU's stdio frontend, so UART output needs a live pipe.
+        let uart = options.console.as_deref().unwrap_or_else(|| default_console(&options.machine)) == "uart0";
         let mut command = tokio::process::Command::new(&binary);
         command
             .args(&args)
             // Keep legacy Windows binaries idle on stdin. Managed launches
             // below replace it with a lease and use the bundled EOF-safe QEMU.
-            .stdin(if cfg!(windows) { std::process::Stdio::piped() } else { std::process::Stdio::null() })
+            .stdin(if cfg!(windows) || uart { std::process::Stdio::piped() } else { std::process::Stdio::null() })
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
