@@ -223,18 +223,22 @@ static void addressing(void)
 }
 static void start_offset(void)
 {
-    Uc8179State *s = make(true);
-    s->animate = false;
-    command(s, 0x00, (uint8_t[]){0x1f}, 1);
-    command(s, 0x61, (uint8_t[]){0,8,0,2}, 4);
-    command(s, 0x65, (uint8_t[]){0,16,0,4}, 4);
-    command(s, 0x13, (uint8_t[]){0x7f,0xfe}, 2);
-    command(s, 0x12, NULL, 0);
-    for (int i = 0; i < W*H; i++) {
-        bool black = i == (H-5)*W+16 || i == (H-6)*W+23;
-        assert(s->ink[i].p == (black ? 0 : 1));
+    for (int reverse = 0; reverse < 2; reverse++) {
+        Uc8179State *s = make(true);
+        s->animate = false;
+        command(s, 0x00, (uint8_t[]){reverse ? 0x13 : 0x1f}, 1);
+        command(s, 0x61, (uint8_t[]){0,8,0,2}, 4);
+        command(s, 0x65, (uint8_t[]){0,16,0,4}, 4);
+        /* Asymmetric marks distinguish both axes within S16..23, G4..5. */
+        command(s, 0x13, (uint8_t[]){0x7f,0xfb}, 2);
+        command(s, 0x12, NULL, 0);
+        int g4 = (H - 5) * W + (reverse ? 18 : 16);
+        int g5 = (H - 6) * W + (reverse ? 23 : 21);
+        for (int i = 0; i < W*H; i++) {
+            assert(s->ink[i].p == (i == g4 || i == g5 ? 0 : 1));
+        }
+        finish(s); drop(s);
     }
-    finish(s); drop(s);
 }
 static void reset(void)
 {
