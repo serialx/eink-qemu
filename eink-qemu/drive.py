@@ -12,6 +12,7 @@ The command-line tool (eink-qemu/cli, eink-qemu/desktop/cli/README.md) does
 this and more: waits on the log and the screen, heaps, comparisons."""
 import os, socket, subprocess, sys, time
 from mkflash import device
+from touchmap import full_range
 
 here = os.path.dirname(os.path.abspath(__file__))
 img, sd, log, steps = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
@@ -41,13 +42,16 @@ turbo = os.environ.get("X4TURBO") == "1"
 if turbo:
     extra.extend(subprocess.check_output(["sh", os.path.join(here, "turbo-args.sh"), machine, panel],
                                          text=True).splitlines())
+overrides = os.environ.get("QEMU_EXTRA", "").split()
+if machine == "eego_a4" and full_range(img + ".run", overrides):
+    extra.extend(["-global", "gslx680.full-range=on"])
 sleep = "off" if turbo else "on"
 p = subprocess.Popen([qemu, "-machine", machine_args,
                       "-icount", f"shift={icount_shift},sleep={sleep}",
                       "-display", "none",
                       "-drive", f"file={img}.run,if=mtd,format=raw", "-drive", f"file={sd},if=sd,format=raw",
                       "-chardev", f"file,id=cdc,path={log}",
-                      "-monitor", f"unix:{sock},server,nowait"] + extra + os.environ.get("QEMU_EXTRA", "").split(),
+                      "-monitor", f"unix:{sock},server,nowait"] + extra + overrides,
                      stdout=subprocess.DEVNULL, stderr=sys.stderr)
 for _ in range(50):
     if os.path.exists(sock):

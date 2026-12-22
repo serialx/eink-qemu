@@ -145,6 +145,16 @@ pub struct StartOptions {
     pub extra: Vec<String>,
 }
 
+fn touch_args(machine: &str, image: &[u8], extra: &[String]) -> Vec<String> {
+    if machine == "eego_a4" && !extra.iter().any(|s| s.contains("gslx680") && s.contains("full-range"))
+        && crate::profiles::eego_china(image)
+    {
+        vec!["-global".into(), "gslx680.full-range=on".into()]
+    } else {
+        Vec::new()
+    }
+}
+
 pub fn default_console(machine: &str) -> &'static str {
     if machine == "sticky" { "uart0" } else { "usb" }
 }
@@ -881,6 +891,7 @@ impl Session {
         let mut args = self
             .args(options, &flash_path, card, &qmp_listener.chardev(), &display_listener.address(), network)
             .map_err(failed)?;
+        args.extend(touch_args(&options.machine, &flash, &options.extra));
         let trace = match trace {
             Ok((plugin, elf)) => {
                 let out = dir.path().join("heaptrace.bin");
@@ -1556,6 +1567,20 @@ mod wifi_tests {
         assert_eq!(serde_json::from_value::<StartOptions>(value.clone()).unwrap().wifi_mode, WifiMode::Bridge);
         value["wifiMode"] = json!("typo");
         assert!(serde_json::from_value::<StartOptions>(value).is_err());
+    }
+
+    #[test]
+    fn linear_touch_only_for_china_and_without_an_override() {
+        let markers = b"EEGOREADER-A4\0airpage.eegoread.cn\0";
+        assert_eq!(touch_args("eego_a4", markers, &[]), ["-global", "gslx680.full-range=on"]);
+        assert!(touch_args("sticky", markers, &[]).is_empty());
+        assert!(touch_args("eego_a4", b"EEGOREADER-A4\0", &[]).is_empty());
+        assert!(touch_args("eego_a4", markers, &["gslx680.full-range=off".into()]).is_empty());
+        assert!(touch_args("eego_a4", markers, &["driver=gslx680,property=full-range,value=off".into()]).is_empty());
+        let mut global = vec![0; 112];
+        global[80..97].copy_from_slice(b"eegoread_firmware");
+        global.extend_from_slice(markers);
+        assert!(touch_args("eego_a4", &global, &[]).is_empty());
     }
 
     #[tokio::test]
