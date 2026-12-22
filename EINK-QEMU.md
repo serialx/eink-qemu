@@ -1087,7 +1087,10 @@ Use the arrow keys, Esc or Backspace, Enter and P. The monitor accepts
 `qom-set /machine/x4c-keys confirm true` and `false` for press and release.
 Each key is an RTC pad and can wake light or deep sleep when armed.
 The panel retains its image. A cold boot or a Power wake from deep sleep
-holds Power for 1500 ms by default (`-global x4c-keys.power-boot-ms=1500`).
+holds Power for 2500 ms by default (`-global x4c-keys.power-boot-ms=2500`).
+On first start, Xteink Licorice 20261124 leaves the screen blank if Power
+is released before 1995 ms in both accurate and turbo mode. The extra
+half second gives the firmware time to finish its Power check.
 
 The UC8279 and UC8179 idle with BUSY high. Command `0x70` returns
 `00 0F 68` or `00 00 01` in the first three bytes. The SSD1677 idles low

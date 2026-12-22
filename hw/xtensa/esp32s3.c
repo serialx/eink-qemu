@@ -1441,10 +1441,17 @@ static void reader_machine_defaults(MachineClass *mc)
 
 static void xteink_machine_class_init(ObjectClass *oc, const void *data)
 {
+    static GlobalProperty classic_globals[] = {
+        { "x4c-keys", "power-boot-ms", "2500" },
+    };
     MachineClass *mc = MACHINE_CLASS(oc);
     bool classic = !strcmp(object_class_get_name(oc), TYPE_X4C_MACHINE);
 
     reader_machine_defaults(mc);
+    if (classic) {
+        compat_props_add(mc->compat_props, classic_globals,
+                         ARRAY_SIZE(classic_globals));
+    }
     mc->desc = classic ? "Xteink X4 Classic (ESP32-S3R8, 800x480 e-paper)" :
                          "Xteink X4 Pro (ESP32-S3R8, UC8279 rev 0x68 e-paper)";
     object_class_property_add_str(oc, "panel", xteink_get_panel, xteink_set_panel);

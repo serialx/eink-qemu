@@ -8,6 +8,7 @@ GPIO = 0x60004000
 RTC = 0x60008000
 I2C = 0x60013000
 PINS = dict(up=0, down=7, back=9, confirm=8, left=5, right=2, power=3)
+BOOT_HOLD_NS = 2_500_000_000
 KEY_MASK = sum(1 << pin for pin in PINS.values())
 
 
@@ -21,13 +22,13 @@ class Classic(boot.StockBootHarness):
         return ~self.read(GPIO + 0x3c) & KEY_MASK
 
     def test_boot_hold(self):
-        self.command('clock_step 1499999999')
+        self.command(f'clock_step {BOOT_HOLD_NS - 1}')
         self.assertEqual(self.pressed(), 1 << 3)
         self.command('clock_step 1')
         self.assertEqual(self.pressed(), 0)
 
     def test_keys(self):
-        self.command('clock_step 1500000000')
+        self.command(f'clock_step {BOOT_HOLD_NS}')
         for name, pin in PINS.items():
             with self.subTest(key=name):
                 self.key(name, True)
@@ -42,7 +43,7 @@ class Classic(boot.StockBootHarness):
         self.assertEqual(self.pressed(), 1 << 2)
 
     def test_keyboard(self):
-        self.command('clock_step 1500000000')
+        self.command(f'clock_step {BOOT_HOLD_NS}')
         for code, pin in [('esc', 9), ('backspace', 9), ('ret', 8),
                           ('left', 5), ('right', 2), ('up', 0), ('down', 7),
                           ('p', 3)]:
@@ -74,7 +75,7 @@ class Classic(boot.StockBootHarness):
                                      address)
 
     def wake_by_key(self, deep):
-        self.command('clock_step 1500000000')
+        self.command(f'clock_step {BOOT_HOLD_NS}')
         for name, pin in PINS.items():
             with self.subTest(key=name):
                 self.write(RTC + 0x90, int(deep) << 31)
@@ -93,7 +94,9 @@ class Classic(boot.StockBootHarness):
                 self.key(name, False)
                 hold = deep and name == 'power'
                 self.assertEqual(self.pressed(), 8 if hold else 0)
-                self.command('clock_step 1500000000')
+                self.command(f'clock_step {BOOT_HOLD_NS - 1}')
+                self.assertEqual(self.pressed(), 8 if hold else 0)
+                self.command('clock_step 1')
                 self.assertEqual(self.pressed(), 0)
 
     def test_light_sleep(self):
