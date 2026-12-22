@@ -880,6 +880,13 @@ static void esp32s3_machine_init(MachineState *machine)
                            qdev_get_gpio_in(intmatrix_dev, ETS_GPIO_INTR_SOURCE));
         qdev_connect_gpio_out_named(DEVICE(&ss->gpio), ESP32S3_GPIO_WAKE, 0,
                                     qdev_get_gpio_in_named(DEVICE(&ss->rtc_cntl), ESP32S3_RTC_GPIO_WAKE, 0));
+        if (sticky || object_dynamic_cast(OBJECT(machine), TYPE_EEGO_A4_MACHINE)) {
+            for (int i = 0; i < ESP32S3_GPIO_COUNT; i++) {
+                qdev_connect_gpio_out_named(DEVICE(&ss->rtc_cntl), "hold", i,
+                                            qdev_get_gpio_in_named(DEVICE(&ss->gpio),
+                                                                   "hold", i));
+            }
+        }
         for (int i = 0; i < ESP32S3_GPIO_RTC_PAD_COUNT; i++) {
             qdev_connect_gpio_out_named(DEVICE(&ss->gpio), ESP32S3_GPIO_RTC_PAD, i,
                                         qdev_get_gpio_in_named(DEVICE(&ss->rtc_cntl), ESP32S3_RTC_PAD, i));

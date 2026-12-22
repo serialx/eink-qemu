@@ -45,6 +45,8 @@ typedef struct ESP32S3State {
     uint32_t strap_mode;
     uint64_t out_reg;
     uint64_t enable;
+    uint64_t hold;
+    uint64_t held_level;
     uint64_t status;
     uint64_t ext_level;     /* level applied from outside */
     uint64_t ext_driven;    /* pins something outside drives */

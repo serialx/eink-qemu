@@ -103,6 +103,9 @@ static bool gpio_spi_enabled(ESP32S3GPIOState *s, int pin)
 {
     uint32_t sel = s->out_sel[pin];
 
+    if (s->hold & BIT_ULL(pin)) {
+        return false;
+    }
     if (!gpio_matrix(s, pin)) {
         return true;
     }
@@ -155,7 +158,8 @@ static uint64_t gpio_output(ESP32S3GPIOState *s)
 {
     uint64_t out = (s->out_reg & s->enable) | ~s->enable;
 
-    return (out & ~s->cs_mask) | s->cs_out;
+    out = (out & ~s->cs_mask) | s->cs_out;
+    return (out & ~s->hold) | (s->held_level & s->hold);
 }
 
 static uint64_t gpio_in(ESP32S3GPIOState *s)
@@ -166,7 +170,7 @@ static uint64_t gpio_in(ESP32S3GPIOState *s)
     if (s->num_spi) {
         for (int i = 45; i <= 46; i++) {
             if ((s->mux[i] & (BIT(7) | BIT(8))) == BIT(7) &&
-                !((s->enable | s->cs_mask) & BIT_ULL(i))) {
+                !((s->enable | s->cs_mask | s->hold) & BIT_ULL(i))) {
                 level &= ~BIT_ULL(i);
             }
         }
@@ -287,6 +291,21 @@ static void gpio_spi_reconfigured(ESP32S3GPIOState *s, uint64_t changed)
             pins->route_version++;
         }
     }
+}
+
+static void gpio_set_hold(void *opaque, int pin, int level)
+{
+    ESP32S3GPIOState *s = opaque;
+    uint64_t bit = BIT_ULL(pin);
+
+    if (level) {
+        s->held_level = (s->held_level & ~bit) | (gpio_output(s) & bit);
+        s->hold |= bit;
+    } else {
+        s->hold &= ~bit;
+    }
+    gpio_spi_reconfigured(s, bit);
+    gpio_route_cs(s);
 }
 
 static uint64_t mux_read(void *opaque, hwaddr addr, unsigned int size)
@@ -447,7 +466,7 @@ static void esp32s3_gpio_reset_exit(Object *obj, ResetType type)
      * Board wiring may be connected after the initial input callbacks have
      * cached released outputs. Publish every pull-up after all devices reset.
      */
-    s->last_out = 0;
+    s->last_out = ~gpio_output(s);
     s->last_pad = ~(uint32_t)gpio_in(s);
     gpio_update(s);
 }
@@ -462,6 +481,7 @@ static void esp32s3_gpio_init(Object *obj)
     memory_region_init_io(&s->iomux, obj, &mux_ops, s, "esp32s3.iomux", 0x2000);
     sysbus_init_mmio(sbd, &s->iomux);
     sysbus_init_irq(sbd, &s->irq);
+    qdev_init_gpio_in_named(DEVICE(obj), gpio_set_hold, "hold", ESP32S3_GPIO_COUNT);
     qdev_init_gpio_in_named(DEVICE(obj), gpio_set_in, ESP32S3_GPIO_IN, ESP32S3_GPIO_COUNT);
     qdev_init_gpio_out_named(DEVICE(obj), s->out, ESP32S3_GPIO_OUT, ESP32S3_GPIO_COUNT);
     qdev_init_gpio_out_named(DEVICE(obj), &s->wake, ESP32S3_GPIO_WAKE, 1);
