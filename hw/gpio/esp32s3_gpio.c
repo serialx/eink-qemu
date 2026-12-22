@@ -7,7 +7,7 @@
  * reported on "pin-out" lines (1 while not enabled), and the levels of the
  * RTC pads GPIO0..21 on "rtc-pad" lines for the RTC controller's deep-sleep
  * wake. The matrix and IO_MUX route GPSPI clock, data and chip selects on
- * boards that register SPI pad groups. Other functions use GPIO levels.
+ * boards that register SPI pad groups. Unmodelled IO_MUX outputs float high.
  *
  * Copyright (c) 2023 Espressif Systems (Shanghai) Co. Ltd.
  *
@@ -70,13 +70,22 @@ void esp32s3_gpio_add_spi_bus(ESP32S3GPIOState *s, struct SSIBus *bus,
     s->spi[s->num_spi++] = (Esp32s3SpiBus) { bus, clk, mosi, miso };
 }
 
+/* IO_MUX table 6.12-1: function zero also selects GPIO on these pads. */
+static bool gpio_matrix(ESP32S3GPIOState *s, int pin)
+{
+    int func = extract32(s->mux[pin], 12, 3);
+
+    return func == 1 || (func == 0 && (pin <= 21 || (pin >= 33 && pin <= 38) ||
+                                       pin == 45 || pin == 46));
+}
+
 /* Return the matrix signal number also for direct FSPI functions. */
 static int gpio_signal(ESP32S3GPIOState *s, int pin)
 {
     int func = extract32(s->mux[pin], 12, 3);
     static const int fspi[] = { 110, 103, 101, 102 };
 
-    if (func == 1) {
+    if (gpio_matrix(s, pin)) {
         return s->out_sel[pin] & 0x1ff;
     }
     if (func == 4 && pin >= 10 && pin <= 13) {
@@ -93,7 +102,7 @@ bool esp32s3_gpio_spi_output(ESP32S3GPIOState *s, int host, Esp32s3SpiBus *bus,
 {
     int clk = host ? 66 : 101;
 
-    *invert = extract32(s->mux[bus->mosi], 12, 3) == 1 &&
+    *invert = gpio_matrix(s, bus->mosi) &&
               (s->out_sel[bus->mosi] & BIT(9)) ? 0xff : 0;
     return gpio_signal(s, bus->clk) == clk &&
            gpio_signal(s, bus->mosi) == clk + 2;
@@ -113,12 +122,12 @@ int esp32s3_gpio_spi_input(ESP32S3GPIOState *s, int host, bool sio,
 
         *invert = sel & BIT(6) ? 0xff : 0;
         *idle = (pin == 0x3c ? 0 : 0xff) ^ *invert;
-        if (pin < ESP32S3_GPIO_COUNT && extract32(s->mux[pin], 12, 3) == 1) {
+        if (pin < ESP32S3_GPIO_COUNT && gpio_matrix(s, pin)) {
             return pin;
         }
     } else if (!host) {
         for (int pin = sio ? 11 : 13; pin <= 37; pin += 24) {
-            if (extract32(s->mux[pin], 12, 3) != 1 &&
+            if (!gpio_matrix(s, pin) &&
                 gpio_signal(s, pin) == signal) {
                 return pin;
             }
@@ -218,11 +227,13 @@ static void gpio_route_cs(ESP32S3GPIOState *s)
             high = s->cs_level[0] & BIT(sig - 110);
         } else if (sig == 71 || sig == 72 || sig == 127) {
             high = s->cs_level[1] & BIT(sig == 127 ? 2 : sig - 71);
+        } else if (!gpio_matrix(s, pin)) {
+            /* A direct function disconnects both matrix CS and GPIO_OUT. */
+            high = true;
         } else {
             continue;
         }
-        if (extract32(s->mux[pin], 12, 3) == 1 &&
-            (s->out_sel[pin] & BIT(9))) {
+        if (gpio_matrix(s, pin) && (s->out_sel[pin] & BIT(9))) {
             high = !high;
         }
         s->cs_mask |= BIT_ULL(pin);
