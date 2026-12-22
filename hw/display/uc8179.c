@@ -471,6 +471,7 @@ static inline float ink_move(float p, float a, float sigma)
 /* Ink drifts toward mid gray; with "leak", remnant charge leaks since the last refresh. */
 static void uc8179_relax(Uc8179State *s, double now, bool leak)
 {
+    int pixels = s->visible_w * s->visible_h;
     float rf = s->remnant_fast_ms ? expf(-(now - s->t_refresh) * 1e3 / s->remnant_fast_ms) : 0;
     float rs = s->remnant_slow_ms ? expf(-(now - s->t_refresh) * 1e3 / s->remnant_slow_ms) : 0;
     bool drift = s->drift && s->drift_s && now > s->t_drift;
@@ -481,7 +482,7 @@ static void uc8179_relax(Uc8179State *s, double now, bool leak)
         return;
     }
 
-    for (int i = 0; i < s->visible_h * s->visible_w; i++) {
+    for (int i = 0; i < pixels; i++) {
         Uc8179Ink *k = &s->ink[i];
         if (leak) {
             k->qf *= rf;
@@ -515,7 +516,8 @@ static void uc8179_drift_tick(void *opaque)
 }
 
 /* Runs refresh frame f over the whole panel. */
-static void uc8179_run_frame(Uc8179State *s, int f)
+static inline QEMU_ALWAYS_INLINE void
+uc8179_run_frame(Uc8179State *s, int f, int width, int height, bool gray3)
 {
     float dt = s->anim_frame_us / 1e6f, step = 1.0f / s->swing;
     float sigma = s->rail_soft / 1000.0f, bloom = s->bloom / 1000.0f;
@@ -528,35 +530,44 @@ static void uc8179_run_frame(Uc8179State *s, int f)
     bool edges = bloom && (e[0] != e[1] || e[0] != e[2] || e[0] != e[3]);
 
     /* Gray3 uses five frames for mid-gray, then two more for light. */
-    if (s->gray3) {
+    if (gray3) {
         step *= 0.6f;
     }
-    for (int y = 0; y < s->visible_h; y++) {
+    for (int y = 0; y < height; y++) {
         const uint8_t *c = s->cls[y];
-        for (int x = 0; x < s->visible_w; x++) {
-            Uc8179Ink *k = &s->ink[y * s->visible_w + x];
+        Uc8179Ink *row = &s->ink[y * width];
+
+        if (!s->ghosting) {
+            for (int x = 0; x < width; x++) {
+                if (c[x] >= 4) {
+                    continue;
+                }
+                float d = e[c[x]];
+
+                /* Start the black dose at white, retain ink on top-ups. */
+                if (gray3 && f == 0 && c[x] == 1 && d < 0) {
+                    row[x].p = 1;
+                }
+                row[x].p = ink_move(row[x].p, d * step, 0);
+            }
+            continue;
+        }
+        for (int x = 0; x < width; x++) {
+            Uc8179Ink *k = &row[x];
             if (c[x] >= 4) {
                 continue;
             }
             float d = e[c[x]];
             bool driven = fabsf(d) >= 0.5f;
 
-            if (!s->ghosting) {
-                /* Start the black dose at white, retain ink on top-ups. */
-                if (s->gray3 && f == 0 && c[x] == 1 && d < 0) {
-                    k->p = 1;
-                }
-                k->p = ink_move(k->p, d * step, 0);
-                continue;
-            }
             if (edges && driven) {
                 float nb = 0;
                 nb += x > 0 && c[x - 1] < 4 ? e[c[x - 1]] - e[c[x]] : 0;
-                nb += x < s->visible_w - 1 && c[x + 1] < 4 ?
+                nb += x < width - 1 && c[x + 1] < 4 ?
                       e[c[x + 1]] - e[c[x]] : 0;
                 nb += y > 0 && s->cls[y - 1][x] < 4 ?
                       e[s->cls[y - 1][x]] - e[c[x]] : 0;
-                nb += y < s->visible_h - 1 && s->cls[y + 1][x] < 4 ?
+                nb += y < height - 1 && s->cls[y + 1][x] < 4 ?
                       e[s->cls[y + 1][x]] - e[c[x]] : 0;
                 d += bloom * nb;
             }
@@ -583,7 +594,12 @@ static void uc8179_run_frames(Uc8179State *s, double now)
               MIN(s->anim_n, MAX(0, (now - s->anim_t0) / dt + 1e-6));
 
     while (s->anim_f < due) {
-        uc8179_run_frame(s, s->anim_f++);
+        /* Specialize the pixel loop for each panel geometry. */
+        if (s->a4) {
+            uc8179_run_frame(s, s->anim_f++, A4_W, A4_H, s->gray3);
+        } else {
+            uc8179_run_frame(s, s->anim_f++, W, H, false);
+        }
     }
     if (s->anim_f == s->anim_n) {
         timer_del(&s->anim_timer);
@@ -668,6 +684,7 @@ static uint64_t uc8179_refresh(Uc8179State *s)
     double now = uc8179_now();
     unsigned frames;
     uint64_t us;
+    int width = s->visible_w, height = s->visible_h;
 
     /* Finish an active refresh without rewinding already-applied drift. */
     if (s->anim_f < s->anim_n) {
@@ -676,13 +693,13 @@ static uint64_t uc8179_refresh(Uc8179State *s)
     timer_del(&s->drift_timer);
     uc8179_relax(s, now, now > s->t_refresh);
     /* Apply the controller's gate-scan and source-shift directions. */
-    for (int y = 0; y < s->visible_h; y++) {
-        int r = (s->psr & PSR_UD ? s->visible_h - 1 - y : y) +
-                (s->uc8279_68 ? H_ADDR - s->visible_h : 0);
+    for (int y = 0; y < height; y++) {
+        int r = (s->psr & PSR_UD ? height - 1 - y : y) +
+                (s->uc8279_68 ? H_ADDR - height : 0);
 
         r -= s->gate_start;
-        for (int x = 0; x < s->visible_w; x++) {
-            int c = (s->psr & PSR_SHL ? x : s->visible_w - 1 - x) -
+        for (int x = 0; x < width; x++) {
+            int c = (s->psr & PSR_SHL ? x : width - 1 - x) -
                     s->source_start;
 
             if ((s->uc8279_68 || s->a4) && !uc8279_visible(s, c, r)) {
@@ -1090,6 +1107,7 @@ static bool uc8179_update_display(void *opaque)
 {
     Uc8179State *s = opaque;
     DisplaySurface *surface = qemu_console_surface(s->con);
+    int width = s->visible_w, height = s->visible_h;
 
     if (!s->redraw) {
         return true;
@@ -1097,11 +1115,11 @@ static bool uc8179_update_display(void *opaque)
     s->redraw = false;
     uint32_t *d = (uint32_t *)surface_data(surface);
     int stride = surface_stride(surface) / 4;
-    for (int y = 0; y < s->visible_h; y++) {
-        for (int x = 0; x < s->visible_w; x++) {
-            float p = MIN(1.0f, MAX(0.0f, s->ink[y * s->visible_w + x].p));
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            float p = MIN(1.0f, MAX(0.0f, s->ink[y * width + x].p));
             uint8_t g = s->shade[(int)(p * SHADES + 0.5f)];
-            int dx = s->portrait ? s->visible_h - 1 - y : x;
+            int dx = s->portrait ? height - 1 - y : x;
             int dy = s->portrait ? x : y;
 
             d[dy * stride + dx] = rgb_to_pixel32(g, g, g);
