@@ -338,13 +338,17 @@ static void gpspi_write(void *opaque, hwaddr addr, uint64_t value, unsigned int 
             gpspi_start_transfer(s);
         }
         break;
-    case R_MISC:
+    case R_MISC: {
+        uint32_t changed = s->regs[R_MISC / 4] ^ value;
+
         s->regs[R_MISC / 4] = value;
-        if (gpspi_routed(s)) {
+        /* KEEP_ACTIVE describes the end of the next transaction. */
+        if (gpspi_routed(s) && (changed & (0x3f | (0x3f << 7)))) {
             gpspi_cs(s, s->cs_active && ((value & CS_KEEP_ACTIVE) ||
                      (s->regs[R_CMD / 4] & CMD_USR)));
         }
         break;
+    }
     case R_DMA_INT_ENA: s->int_ena = value; break;
     case R_DMA_INT_CLR: s->int_raw &= ~value; break;
     case R_DMA_INT_SET: s->int_raw |= value; break;
