@@ -19,3 +19,7 @@ class StickyCommandStatus(card.StickyCard):
     def test_crc_command_before_and_after_sdio_probe(self):
         sequence = [(0, 0, 0x95), (59, 1, 0x83), (5, 0, 0x5b), (59, 1, 0x83)]
         self.assertEqual([self.send_crc(*c) for c in sequence], [1, 1, 5, 1])
+
+    def test_bad_command_crc_is_reported_once(self):
+        sequence = [(0, 0, 0x95), (59, 1, 0x83), (59, 1, 0x81), (59, 1, 0x83)]
+        self.assertEqual([self.send_crc(*c) for c in sequence], [1, 1, 9, 1])
