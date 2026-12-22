@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { deviceOf, devicesOf, selectedDevice } from '../desktop/src/devices.ts';
+import { deviceOf, devicesOf, selectedDevice, screenSize, panelFor } from '../desktop/src/devices.ts';
 
 test('shared Rust/TypeScript matrix: filename, folder and remembered-choice cases', () => {
   const cases = JSON.parse(readFileSync(new URL('./device-cases.json', import.meta.url)));
@@ -64,4 +64,13 @@ test('large S3 images suggest Sticky and explicit choices survive detection', ()
   assert.equal(deviceOf('ESP32-S3', 'image.bin', undefined, 0x1000001), 'sticky');
   assert.equal(deviceOf('ESP32-S3', 'sticky.bin', 'eego_a4', 0x2000000), 'eego_a4');
   assert.equal(selectedDevice('auto', { chip: 'ESP32-S3', name: 'dump.bin', size: 0x2000000 }), 'sticky');
+});
+
+test('portrait sizes and panel defaults survive switching between S3 boards', () => {
+  assert.deepEqual(screenSize('eego_a4'), [552, 768]);
+  assert.deepEqual(screenSize('sticky'), [480, 800]);
+  assert.equal(panelFor('sticky', 'uc8179'), 'ssd1677');
+  assert.equal(panelFor('sticky', 'ssd2677'), 'ssd2677');
+  assert.equal(panelFor('x4pro', 'ssd2677'), 'uc8279-68');
+  assert.equal(panelFor('x4pro', 'uc8179'), 'uc8179');
 });

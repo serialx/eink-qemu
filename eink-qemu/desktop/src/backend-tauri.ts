@@ -1,4 +1,3 @@
-import { screenSize, shortNames } from './devices.ts';
 /* The desktop backend: native QEMU behind the Rust commands (src-tauri/src/lib.rs).
    Files are host paths from native dialogs and window drops; the screen is a
    canvas painted from the eink display backend's records (DESIGN.md). */
@@ -10,6 +9,7 @@ import type { Backend, DropHandlers, Screen } from './backend';
 import { coordinateBridgeLaunch } from './bridge-launch';
 import type { HeapEvents } from './heap-log';
 import type { BridgeInspection, BridgeOperation, BridgePlan } from './bridge-types';
+import { screenSize, shortNames } from './devices';
 import { Panel } from './panel';
 import {
   AppError, type Attached, type CardInfo, type FileInfo, type HeapHistoryPoint, type HeapPast, type HeapSite,
