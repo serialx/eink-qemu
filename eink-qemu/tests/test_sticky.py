@@ -1,5 +1,7 @@
 """Sticky power latches, charger, ADC, card detect and button wiring."""
 from importlib import import_module
+from pathlib import Path
+import tempfile
 
 boot = import_module('eink-qemu.tests.test_x4pro_boot')
 GPIO = 0x60004000
@@ -48,3 +50,41 @@ class Sticky(boot.StockBootHarness):
         self.assertEqual(self.read(ADC1) & 0xffff, 4095)
         self.write(GPIO + 0x14, 1 << 7)
         self.assertTrue(self.read(GPIO + 0x40) & (1 << 8))
+
+
+class StickyCard(boot.StockBootHarness):
+    machine = 'sticky'
+    flash_size = 32 << 20
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        card = Path(temp.name) / 'sd.bin'
+        with card.open('wb') as f:
+            f.truncate(32 << 20)
+        self.extra_qemu_args = ['-drive', f'file={card},if=sd,format=raw']
+        super().setUp()
+        self.write(GPIO + 0x554 + 13 * 4, 101)
+        self.write(GPIO + 0x554 + 14 * 4, 103)
+        self.write(GPIO + 0x154 + 102 * 4, 0x80 | 12)
+        self.write(GPIO + 4, 1 << 10)
+        self.write(GPIO + 0x20, (1 << 10) | (1 << 8))
+
+    def send(self, cmd, arg=0):
+        spi = 0x60024000
+        payload = bytes([0x40 | cmd]) + arg.to_bytes(4, 'big') + b'\xff' * 3
+        self.write(spi + 0x10, 0x18000001)
+        self.write(spi + 0x1c, 63)
+        self.write(spi + 0x98, int.from_bytes(payload[:4], 'little'))
+        self.write(spi + 0x9c, int.from_bytes(payload[4:], 'little'))
+        self.write(spi, 1 << 24)
+        self.command('clock_step 1000000')
+        return self.read(spi + 0x9c) >> 24
+
+    def test_spi_probe(self):
+        self.assertFalse(self.read(GPIO + 0x3c) & (1 << 11))
+        self.assertEqual(self.send(0), 1)
+        self.assertEqual(self.send(5), 5)  # SDIO unsupported, still idle
+        self.assertEqual(self.send(59, 1), 1)
+        self.write(GPIO + 0x0c, 1 << 10)
+        self.assertEqual(self.send(0), 0xff)
