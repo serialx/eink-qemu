@@ -216,6 +216,13 @@ window.addEventListener('message', async ({source, origin, data}) => {
         newBoot();
         const {machine, touchMap, panel = machine === 'sticky' ? 'ssd1677' : 'uc8279-68', flash, sd, rom, wifi = true, turbo = false, ghosting = true} = data;
         machineType = machine;
+        const machineArgs = [machine];
+        if (machine === 'x4pro' || machine === 'sticky') machineArgs.push(`panel=${panel}`);
+        if (machine === 'eego_a4') {
+            for (const [key, value] of Object.entries(data.machineOptions ?? {})) {
+                machineArgs.push(`${key}=${value}`);
+            }
+        }
         const ink = {x3: 'uc8279', x4pro: 'uc8179', eego_a4: 'uc8279c-a4'}[machine];
         // Touch firmware distinguishes taps from long presses in guest time. Keep its
         // interactive clock paced even with faster peripheral timings, or an
@@ -235,7 +242,7 @@ window.addEventListener('message', async ({source, origin, data}) => {
         window.Module = {
             browserNetwork,
             canvas,
-            arguments: ['-L', '/', '-machine', ['x4pro', 'sticky'].includes(machine) ? `${machine},panel=${panel}` : machine,
+            arguments: ['-L', '/', '-machine', machineArgs.join(','),
                 '-accel', 'tcg,tb-size=64',
                 '-icount', `shift=${machine === 'picco' ? 2 : 0},sleep=${sleep}`,
                 ...(turbo ? turboProperties(machine, panel) : []),

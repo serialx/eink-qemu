@@ -222,7 +222,7 @@ test('saved settings require a matching OTA descriptor and a fully erased NVS pa
     assert.equal(page(), null);
 });
 
-test('A4 touch calibration follows the active OTA slot, including global firmware', () => {
+test('A4 profile follows the active OTA slot, including global firmware', () => {
     const china = JSON.parse(readFileSync(new URL('../../profiles/eego-china.json', import.meta.url)));
     const globalA4 = JSON.parse(readFileSync(new URL('../../profiles/eego-global.json', import.meta.url)));
     const flash = new Uint8Array(0x1000000).fill(0xff), view = new DataView(flash.buffer);
@@ -230,23 +230,25 @@ test('A4 touch calibration follows the active OTA slot, including global firmwar
     flash.set(flash.subarray(0x8040, 0x8060), 0x8060);
     flash[0x8063] = 0x11;
     view.setUint32(0x8064, 0x650000, true);
-    const match = () => FlashImage.touchMap(flash, globalA4, china);
+    const match = () => FlashImage.a4Profile(flash, globalA4, china);
     const markers = new TextEncoder().encode(china.detect.image_strings.join('\0') + '\0');
     flash.set(markers.subarray(0, -1), 0x10200);
-    assert.equal(match(), 'fitted');
+    assert.equal(match(), null);
     flash.set(markers, 0x10200);
-    assert.equal(match(), 'linear');
+    assert.equal(match(), china);
+    assert.deepEqual(match().machine_options, {gauge: 'adc'});
     view.setUint32(0xf000, 2, true);
-    assert.equal(match(), 'linear', 'bad CRC');
+    assert.equal(match(), china, 'bad CRC');
     view.setUint32(0xf01c, 0x55f63774, true);
-    assert.equal(match(), 'fitted', 'updated to the second slot');
+    assert.equal(match(), null, 'updated to the second slot');
     view.setUint32(0xf018, 3, true);
-    assert.equal(match(), 'linear', 'rollback');
+    assert.equal(match(), china, 'rollback');
     view.setUint32(0xf018, 2, true);
     flash.set(markers, 0x650200);
-    assert.equal(match(), 'linear');
+    assert.equal(match(), china);
     flash.set(new TextEncoder().encode('eegoread_firmware\0'), 0x650050);
-    assert.equal(match(), 'five-point');
+    assert.equal(match(), globalA4);
+    assert.equal(match().machine_options, undefined);
 });
 
 test('standalone app downloads need complete headers and every segment payload', () => {

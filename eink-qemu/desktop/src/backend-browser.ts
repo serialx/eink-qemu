@@ -688,8 +688,9 @@ export const browser: Backend = {
     // The flash goes over whole, so its buffer must hold nothing else.
     const bytes = flash.byteOffset === 0 && flash.byteLength === flash.buffer.byteLength ? flash : flash.slice();
     const sd = image.byteOffset === 0 && image.byteLength === image.buffer.byteLength ? image : image.slice();
+    const profile = machine === 'eego_a4' ? FlashImage.a4Profile(bytes, globalA4, china) : null;
     bootData = {
-      touchMap: machine === 'eego_a4' ? FlashImage.touchMap(bytes, globalA4, china) : undefined,
+      touchMap: profile?.touch_map, machineOptions: profile?.machine_options,
       type: 'boot', machine, panel: options.panel, flash: bytes.buffer, sd: sd.buffer, rom: rom.buffer,
       wifi: options.wifi, turbo: options.turbo, ghosting: options.ghosting,
     };
