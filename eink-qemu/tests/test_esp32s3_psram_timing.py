@@ -9,7 +9,7 @@ class PSRAMTiming(unittest.TestCase):
                      ['psram-read-tail-ns', 'psram-read-cycles', 'psram-write-cycles']]
     execute = test_xtensa_cost.XtensaCosts.execute
     def run_memory(self, size, stride=32, store=False, enabled=True, single=False,
-                   ctrl=9, padding=0, access=None):
+                   ctrl=9, padding=0, access=None, budget=False):
         setup = ['movi a3, 0x15', 'wsr a3, ATOMCTL',
                  'movi a3, -1', 'wsr a3, SCOMPARE1',
                  'movi a2, 0x600c5000', 'movi a3, 0x8000',
@@ -20,10 +20,19 @@ class PSRAMTiming(unittest.TestCase):
         op = '\n'.join(['add a6, a14, a13',
                          access or ('s32i a11, a6, 0' if store else 'l32i a11, a6, 0'),
                          f'addi a13, a13, {stride}', 'and a13, a13, a15'] + ['nop'] * padding)
-        return self.execute([op, op], setup=setup, machine='x4pro', single=single,
+        props = ['cost-stall-budget=on'] if budget else []
+        return self.execute([op, op], props, setup=setup, machine='x4pro', single=single,
                             iterations=8192, globals=self.ZERO_PIPELINE + [
                                 'driver=esp32s3.icache,property=psram-read-ns,value=' + ('400' if enabled else '0'),
                                 'driver=esp32s3.icache,property=psram-write-ns,value=400'])
+
+    def test_charging_misses_to_current_budget_preserves_timing(self):
+        for single in [False, True]:
+            with self.subTest(single=single):
+                on = self.run_memory(65536, single=single, budget=True)
+                off = self.run_memory(65536, single=single, enabled=False)
+                for a, b in zip(on, off):
+                    self.assertAlmostEqual(a - b, 8192 * 400 * .016, delta=5)
 
     def test_capacity_misses_leave_warm_hits_unchanged(self):
         for size in [4096, 65536]:

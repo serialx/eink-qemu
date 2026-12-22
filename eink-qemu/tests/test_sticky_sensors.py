@@ -64,8 +64,18 @@ class StickyTouch(Touch):
                          bytes.fromhex('4d 01 a6 02 20 00 00 00'))
         self.assertEqual(self.transfer(0x5d, [0x81, 0x46], 4),
                          bytes.fromhex('e0 01 20 03'))
+        self.transfer(0x5d, [0x80, 0x48, 0xc0, 3, 0x40, 6])
         self.transfer(0x5d, [0x81, 0, 1])
         self.assertEqual(self.transfer(0x5d, [0x81, 0], 1), bytes(1))
+
+        self.transfer(0x5d, [0x81, 0x4e, 0])
+        self.assertEqual(self.transfer(0x5d, [0x81, 0x50], 4),
+                         bytes.fromhex('9a 02 4c 05'))
+        self.command(f'set_irq_in {self.path} power 0 0')
+        self.transfer(0x5d, nack=True)
+        self.command(f'set_irq_in {self.path} power 0 1')
+        self.assertEqual(self.transfer(0x5d, [0x81, 0x50], 4),
+                         bytes.fromhex('4d 01 a6 02'))
 
     def test_reset_sleep_and_doze(self):
         def wire(name, level):
@@ -259,3 +269,32 @@ class Motion(SensorBus):
         self.transfer(0x6a, [0x12, 1])
         self.assertEqual(self.reg(0x12), b'\x04')
         self.assertEqual(self.reg(0x5b, 4), bytes(4))
+
+
+class X3Gauge(import_module('eink-qemu.tests.test_x4_boot').C3PanelFixture):
+    machine = 'x3'
+    base = 0x60013000
+    transfer = SensorBus.transfer
+    word = Gauge.word
+    send = Gauge.send
+
+    def test_legacy_word_access(self):
+        self.assertEqual(self.word(0x3a), 6)
+        self.assertEqual(self.word(0x3c), 650)
+        self.assertEqual(self.word(0x12), 650)
+        self.assertEqual(self.word(0x10), 520)
+        self.assertEqual(self.word(0x0c), 0xffb0)
+        self.assertEqual(self.word(0x08), 3900)
+        self.assertEqual(self.word(0x2c), 80)
+        for sub in (0x0414, 0x3672, 0xffff, 0xffff, 0x90):
+            self.send(0, sub)
+        self.assertEqual(self.word(0x3a), 0x402)
+        self.send(0x3e, 0x929f)
+        self.assertEqual(self.word(0x40), 0x8a02)
+        self.assertEqual(self.word(0x60) >> 8, 6)
+        self.send(0x40, 0xbc02)
+        self.send(0x60, 0x0600 | (~(0x9f + 0x92 + 2 + 0xbc) & 255))
+        self.send(0, 0x91)
+        self.send(0, 0x30)
+        self.assertEqual(self.word(0x3a), 6)
+        self.assertEqual(self.word(0x3c), 700)

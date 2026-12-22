@@ -342,10 +342,24 @@ void HELPER(memory_access)(CPUXtensaState *env, uint32_t addr,
 #ifndef CONFIG_USER_ONLY
     XtensaCPU *cpu = env_archcpu(env);
     if (icount_enabled() && cpu->memory_access_ns) {
-        icount_add_stall(CPU(cpu), cpu->memory_access_ns(
+        CPUState *cs = CPU(cpu);
+        uint64_t ns = cpu->memory_access_ns(
             cpu->memory_access_opaque, addr, size, write,
             icount_get_progress_ns(CPU(cpu)),
-            cpu->cost_cpu_hz ? cpu->cost_cpu_hz : 240000000));
+            cpu->cost_cpu_hz ? cpu->cost_cpu_hz : 240000000);
+
+        /* A short miss should not yield a whole time slice to the other CPU. */
+        if (cpu->cost_stall_budget && ns && icount_to_ns(1) == 1) {
+            if (cs->icount_extra >= (int64_t)ns) {
+                cs->icount_extra -= ns;
+                return;
+            }
+            if (cs->neg.icount_decr.u16.low > ns) {
+                cs->neg.icount_decr.u16.low -= ns;
+                return;
+            }
+        }
+        icount_add_stall(cs, ns);
     }
 #endif
 }

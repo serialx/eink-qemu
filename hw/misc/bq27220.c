@@ -11,8 +11,9 @@
  * ENTER_CFG_UPDATE (0090), EXIT_CFG_UPDATE[_REINIT] (0092/0091) and SEAL
  * (0030). The data-memory window MACControl (0x3E) / MACData (0x40) /
  * MACDataSum (0x60) handles control replies and the gas gauging profile
- * (TI SLUUBD4A chapters 2 and 6). Profile bytes are RAM, including the
+ * (TI SLUUBD4A). Profile bytes are RAM, including the
  * big-endian Learned FCC and Design Capacity. Version numbers are synthetic.
+ * The X3 retains its original word-only protocol via legacy-word-access.
  * Snooze is a flag only. No calibration, learning or battery simulation.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -73,8 +74,10 @@ struct BQ27220State {
     uint16_t mac_addr;
     uint8_t regs[0x80];
     uint8_t ptr;
-    bool ptr_next;
     bool sum_written;
+    bool legacy;
+    unsigned nwrite;
+    uint16_t word;
 };
 
 static void bq27220_put16(BQ27220State *s, uint8_t reg, uint16_t v)
@@ -131,19 +134,58 @@ static void bq27220_refresh(BQ27220State *s)
 {
     uint16_t fcc = lduw_be_p(s->dm + (DM_LEARNED_FCC - DM_BASE));
     uint16_t design = lduw_be_p(s->dm + (DM_DESIGN_CAP - DM_BASE));
-    uint16_t status = OPSTATUS_INITCOMP | (s->sec << 1);
+    uint16_t status = s->sec << 1;
 
     bq27220_put16(s, R_TEMPERATURE, 2982);     /* 25 C in 0.1 K */
     bq27220_put16(s, R_VOLTAGE, s->voltage_mv);
     bq27220_put16(s, R_CURRENT, s->current_ma);
-    bq27220_put16(s, R_AVG_CURRENT, s->current_ma);
-    bq27220_put16(s, R_BAT_STATUS, BIT(3) | (s->current_ma < 0 ? BIT(0) : 0));
     bq27220_put16(s, R_FCC, fcc);
     bq27220_put16(s, R_REMAINING, fcc * MIN(s->soc, 100) / 100);
     bq27220_put16(s, R_SOC, s->soc);
-    bq27220_put16(s, R_SOH, design ? MIN(100, fcc * 100 / design) : 0);
-    bq27220_put16(s, R_OPSTATUS, status | (s->cfgupdate ? OPSTATUS_CFGUPDATE : 0));
+    if (!s->legacy) {
+        status |= OPSTATUS_INITCOMP;
+        bq27220_put16(s, R_AVG_CURRENT, s->current_ma);
+        bq27220_put16(s, R_BAT_STATUS,
+                      BIT(3) | (s->current_ma < 0 ? BIT(0) : 0));
+        bq27220_put16(s, R_SOH, design ? MIN(100, fcc * 100 / design) : 0);
+    }
+    if (s->cfgupdate) {
+        status |= OPSTATUS_CFGUPDATE;
+    }
+    bq27220_put16(s, R_OPSTATUS, status);
     bq27220_put16(s, R_DESIGN_CAP, design);
+}
+
+static void bq27220_security(BQ27220State *s, uint16_t sub)
+{
+    switch (sub) {
+    case 0x0030:    /* SEAL */
+        if (!s->legacy) {
+            s->cfgupdate = false;
+        }
+        s->sec = SEC_SEALED;
+        break;
+    case 0x0090:    /* ENTER_CFG_UPDATE */
+        if (s->sec != SEC_SEALED) {
+            s->cfgupdate = true;
+        }
+        break;
+    case 0x0091:    /* EXIT_CFG_UPDATE_REINIT */
+    case 0x0092:    /* EXIT_CFG_UPDATE */
+        s->cfgupdate = false;
+        break;
+    case 0x3672:
+        if (s->last_key == 0x0414 && s->sec == SEC_SEALED) {
+            s->sec = SEC_UNSEALED;
+        }
+        break;
+    case 0xFFFF:
+        if (s->last_key == 0xFFFF && s->sec == SEC_UNSEALED) {
+            s->sec = SEC_FULL;
+        }
+        break;
+    }
+    s->last_key = sub;
 }
 
 static void bq27220_control(BQ27220State *s, uint16_t sub)
@@ -175,32 +217,42 @@ static void bq27220_control(BQ27220State *s, uint16_t sub)
     case 0x0014:    /* CLEAR_SNOOZE */
         s->control_status &= ~CONTROL_SNOOZE;
         break;
-    case 0x0030:    /* SEAL */
-        s->cfgupdate = false;
-        s->sec = SEC_SEALED;
+    default:
         break;
-    case 0x0090:    /* ENTER_CFG_UPDATE */
-        if (s->sec != SEC_SEALED) {
-            s->cfgupdate = true;
+    }
+    bq27220_security(s, sub);
+    bq27220_reply(s, sub, len);
+}
+
+/* Preserve the X3 model's two-byte window and whole-word writes at STOP. */
+static void bq27220_legacy_word(BQ27220State *s)
+{
+    uint8_t *data = s->regs + R_MAC_DATA;
+    uint16_t addr = s->mac_addr;
+
+    switch (s->ptr) {
+    case R_CONTROL:
+        bq27220_security(s, s->word);
+        break;
+    case R_MAC_CONTROL:
+        addr = s->word;
+        if (addr == DM_DESIGN_CAP || addr == DM_LEARNED_FCC) {
+            memcpy(data, s->dm + (addr - DM_BASE), 2);
+        } else {
+            memset(data, 0, 2);
         }
+        bq27220_reply(s, addr, 2);
         break;
-    case 0x0091:    /* EXIT_CFG_UPDATE_REINIT */
-    case 0x0092:    /* EXIT_CFG_UPDATE */
-        s->cfgupdate = false;
+    case R_MAC_DATA:
+        stw_le_p(data, s->word);
         break;
-    case 0x3672:
-        if (s->last_key == 0x0414 && s->sec == SEC_SEALED) {
-            s->sec = SEC_UNSEALED;
-        }
-        break;
-    case 0xFFFF:
-        if (s->last_key == 0xFFFF && s->sec == SEC_UNSEALED) {
-            s->sec = SEC_FULL;
+    case R_MAC_SUM:
+        if (s->cfgupdate && s->sec == SEC_FULL &&
+            (addr == DM_DESIGN_CAP || addr == DM_LEARNED_FCC)) {
+            memcpy(s->dm + (addr - DM_BASE), data, 2);
         }
         break;
     }
-    bq27220_reply(s, sub, len);
-    s->last_key = sub;
 }
 
 static int bq27220_event(I2CSlave *i2c, enum i2c_event event)
@@ -209,11 +261,16 @@ static int bq27220_event(I2CSlave *i2c, enum i2c_event event)
 
     switch (event) {
     case I2C_START_SEND:
-        s->ptr_next = true;
+        s->nwrite = 0;
         s->sum_written = false;
         break;
     case I2C_START_RECV:
         bq27220_refresh(s);
+        break;
+    case I2C_FINISH:
+        if (s->legacy && s->nwrite == 3) {
+            bq27220_legacy_word(s);
+        }
         break;
     default:
         break;
@@ -243,9 +300,16 @@ static int bq27220_send(I2CSlave *i2c, uint8_t data)
     BQ27220State *s = BQ27220(i2c);
     uint8_t reg;
 
-    if (s->ptr_next) {
+    if (!s->nwrite++) {
         s->ptr = data % sizeof(s->regs);
-        s->ptr_next = false;
+        return 0;
+    }
+    if (s->legacy) {
+        if (s->nwrite == 2) {
+            s->word = data;
+        } else if (s->nwrite == 3) {
+            s->word |= data << 8;
+        }
         return 0;
     }
 
@@ -282,7 +346,11 @@ static void bq27220_reset_hold(Object *obj, ResetType type)
     s->ptr = 0;
     s->mac_addr = 0;
     memset(s->regs, 0, sizeof(s->regs));
-
+    if (s->legacy) {
+        memcpy(s->dm + (DM_LEARNED_FCC - DM_BASE),
+               s->dm + (DM_DESIGN_CAP - DM_BASE), 2);
+        bq27220_reply(s, 0, 2);
+    }
     bq27220_refresh(s);
 }
 
@@ -295,6 +363,7 @@ static void bq27220_realize(DeviceState *dev, Error **errp)
 }
 
 static const Property bq27220_properties[] = {
+    DEFINE_PROP_BOOL("legacy-word-access", BQ27220State, legacy, false),
     DEFINE_PROP_UINT32("voltage-mv", BQ27220State, voltage_mv, 3900),
     DEFINE_PROP_INT32("current-ma", BQ27220State, current_ma, -80),
     DEFINE_PROP_UINT32("soc", BQ27220State, soc, 80),

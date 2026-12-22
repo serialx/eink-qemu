@@ -348,6 +348,7 @@ static const Property xtensa_cpu_properties[] = {
     DEFINE_PROP_UINT8("cost-call", XtensaCPU, cost_call, 0),
     DEFINE_PROP_UINT8("cost-fpu", XtensaCPU, cost_fpu, 0),
     DEFINE_PROP_UINT8("cost-fma", XtensaCPU, cost_fma, 0),
+    DEFINE_PROP_BOOL("cost-stall-budget", XtensaCPU, cost_stall_budget, false),
     DEFINE_PROP_BOOL("cost-clock-scaling", XtensaCPU, cost_clock_scaling, false),
 };
 
