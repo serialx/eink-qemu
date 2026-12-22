@@ -104,6 +104,7 @@ static Waveform ssd2677_upload(const uint8_t *lut)
 {
     Waveform wave = { { HOLD, HOLD, HOLD, HOLD } };
     unsigned driven = 0;
+    unsigned pulses[6] = { 0 };
 
     /* Six rows of eight groups: repeat, two drive bytes, eight times. */
     for (unsigned row = 0; row < 6; row++) {
@@ -122,12 +123,26 @@ static Waveform ssd2677_upload(const uint8_t *lut)
             if (duration && row >= 1 && row <= 4 &&
                 (p[1] != 0xff || p[2] != 0xff)) {
                 driven |= 1 << (4 - row);
+                for (int i = 0; i < 8; i++) {
+                    if (((p[1 + i / 4] >> (2 * (i % 4))) & 3) != 3) {
+                        pulses[row]++;
+                    }
+                }
             }
         }
         wave.frames = MAX(wave.frames, frames);
     }
-    /* Overlay masks drive only 11 (dark) and 10 (light) over a B/W base. */
-    if (driven == 0xc) {
+    /*
+     * The AA bank leaves the outside rows idle. Its two middle rows
+     * apply shorter and longer drives to dark and light masks. Unlike
+     * a differential B/W update these are not old/new transitions.
+     */
+    if (driven == 0x6 && pulses[2] < pulses[3]) {
+        /* Packed masks on the wire are 01 and 10, both over black. */
+        wave.shade[1] = DARK;
+        wave.shade[2] = LIGHT;
+    } else if (driven == 0xc) {
+        /* Alternate mask encoding with both bits set for dark. */
         wave.shade[3] = DARK;
         wave.shade[2] = LIGHT;
     } else {
