@@ -48,6 +48,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(Esp32s3BleState, ESP32S3_BLE)
 #define SAMPLE_CLOCK BIT(31)
 #define SOFT_RESET BIT(31)
 
+typedef struct BleExchange {
+    hwaddr addr;
+    int64_t end_ns;
+    uint8_t record[16];
+} BleExchange;
+
 struct Esp32s3BleState {
     SysBusDevice parent_obj;
     MemoryRegion iomem;
@@ -62,9 +68,7 @@ struct Esp32s3BleState {
     QEMUTimer slot_timer;
     QEMUTimer target_timer;
     QEMUTimer event_timer;
-    unsigned event_index;
-    hwaddr event_addr;
-    uint8_t event[16];
+    BleExchange events[16];
 };
 
 static void ble_update_irq(Esp32s3BleState *s)
@@ -122,17 +126,17 @@ static hwaddr ble_et_addr(Esp32s3BleState *s, unsigned index)
     return base + 16 * index;
 }
 
-static void ble_end(void *opaque)
+static void ble_complete(Esp32s3BleState *s, unsigned index)
 {
-    Esp32s3BleState *s = opaque;
-    hwaddr addr = ble_et_addr(s, s->event_index);
+    BleExchange *event = &s->events[index];
+    hwaddr addr = ble_et_addr(s, index);
     uint8_t record[16];
 
     /* A reprogrammed or unmapped entry no longer belongs to this event. */
-    if (addr && addr == s->event_addr &&
+    if (addr && addr == event->addr &&
         address_space_read(&address_space_memory, addr, MEMTXATTRS_UNSPECIFIED,
                            record, sizeof(record)) == MEMTX_OK &&
-        !memcmp(record, s->event, sizeof(record))) {
+        !memcmp(record, event->record, sizeof(record))) {
         /* No peer responded: mark done and signal EOF, with no RX data. */
         record[0] |= 3 << 3;
         if (address_space_write(&address_space_memory, addr,
@@ -144,23 +148,46 @@ static void ble_end(void *opaque)
     }
 }
 
+static void ble_end(void *opaque)
+{
+    Esp32s3BleState *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    for (unsigned i = 0; i < ARRAY_SIZE(s->events); i++) {
+        BleExchange *event = &s->events[i];
+
+        if (event->addr) {
+            if (event->end_ns <= now) {
+                ble_complete(s, i);
+                event->addr = 0;
+            } else {
+                timer_mod_anticipate_ns(&s->event_timer, event->end_ns);
+            }
+        }
+    }
+}
+
 static void ble_start(Esp32s3BleState *s, unsigned index)
 {
+    BleExchange *event = &s->events[index];
     hwaddr addr = ble_et_addr(s, index);
     int64_t start;
     uint16_t duration;
 
-    if (!addr || timer_pending(&s->event_timer) ||
+    if (!addr || event->addr ||
         address_space_read(&address_space_memory, addr, MEMTXATTRS_UNSPECIFIED,
-                           s->event, sizeof(s->event)) != MEMTX_OK ||
-        (s->event[0] & 0x38)) {
+                           event->record, sizeof(event->record)) != MEMTX_OK ||
+        (event->record[0] & 0x38)) {
         return;
     }
-    s->event_index = index;
-    s->event_addr = addr;
-    start = ble_deadline(ldl_le_p(s->event + 2), lduw_le_p(s->event + 6));
-    duration = lduw_le_p(s->event + 10);
-    timer_mod(&s->event_timer, start + MAX(1U, duration) * 500);
+    event->addr = addr;
+    start = ble_deadline(ldl_le_p(event->record + 2),
+                         lduw_le_p(event->record + 6));
+    /* ROM r_sch_prog_push encodes microseconds or 312.5 us half-slots. */
+    duration = lduw_le_p(event->record + 10);
+    event->end_ns = start + (duration & 0x7fff) *
+                    ((duration & BIT(15)) ? 312500LL : 1000LL);
+    timer_mod_anticipate_ns(&s->event_timer, event->end_ns);
 }
 
 static uint32_t ble_elapsed(Esp32s3BleState *s)
@@ -327,6 +354,7 @@ static void ble_reset(DeviceState *dev)
     memset(s->regs, 0, sizeof(s->regs));
     if (s->low_power) {
         s->queued = 0;
+        memset(s->events, 0, sizeof(s->events));
         memset(s->lp, 0, sizeof(s->lp));
         timer_del(&s->sleep_timer);
         timer_del(&s->slot_timer);
