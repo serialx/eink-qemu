@@ -48,9 +48,10 @@
  *    per mille, with time constant "drift-s" since it was last driven.
  * Shown lightness is linear in position (L* from black to white), which puts
  * the vendor gray LUT's levels at even steps.
- * UC8279-68 maps gates 120..599 to the visible panel and honors TRES and
- * partial RAM addressing. Register timing uses measured PLL=0x0d/0x0e/0x0f
- * profiles; other values use the 0x0e baseline. OTP has its own timing state.
+ * UC8279-68 shows RAM rows 120..599 scanning down or 479..0 scanning up.
+ * It honors TRES, GSST and partial RAM addressing. Register timing uses
+ * measured PLL=0x0d/0x0e/0x0f profiles; other values use the 0x0e baseline.
+ * OTP has its own timing state.
  * EEGOREAD A4 (UC8279C) uses the same seven-byte groups with 768 sources
  * and gates 0..551 visible. Gates 552..599 are padding. GSST and CDI
  * polarity follow UC8179c C0.6 pp31 and 28. The PLL table is inferred
@@ -693,15 +694,22 @@ static uint64_t uc8179_refresh(Uc8179State *s)
     }
     timer_del(&s->drift_timer);
     uc8179_relax(s, now, now > s->t_refresh);
-    /* Apply the controller's gate-scan and source-shift directions. */
-    for (int y = 0; y < height; y++) {
-        int r = (s->psr & PSR_UD ? height - 1 - y : y) +
-                (s->uc8279_68 ? H_ADDR - height : 0);
+    /*
+     * The UC8279-68 scans the entire TRES range starting at GSST.
+     * The glass sees G479..G0, so reversing the scan moves the padding
+     * to the opposite end of RAM (UC8179c C0.6, PSR and GSST).
+     */
+    int gate_end = s->uc8279_68 ? s->gate_start + s->height
+                                : height - s->gate_start;
+    int source_end = s->uc8279_68 ? s->source_start + s->width
+                                  : width - s->source_start;
 
-        r -= s->gate_start;
+    for (int y = 0; y < height; y++) {
+        int gate = height - 1 - y;
+        int r = s->psr & PSR_UD ? gate - s->gate_start : gate_end - 1 - gate;
+
         for (int x = 0; x < width; x++) {
-            int c = (s->psr & PSR_SHL ? x : width - 1 - x) -
-                    s->source_start;
+            int c = s->psr & PSR_SHL ? x - s->source_start : source_end - 1 - x;
 
             if ((s->uc8279_68 || s->a4) && !uc8279_visible(s, c, r)) {
                 s->cls[y][x] = 4;
@@ -843,7 +851,7 @@ static void uc8179_data(Uc8179State *s, uint8_t v)
         }
         break;
     case 0x65:  /* GSST */
-        if (s->a4 && s->pos < 4) {
+        if ((s->uc8279_68 || s->a4) && s->pos < 4) {
             s->args[s->pos++] = v;
             if (s->pos == 4) {
                 s->source_start = (s->args[0] << 8 | s->args[1]) & 0x3f8;

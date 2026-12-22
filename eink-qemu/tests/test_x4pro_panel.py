@@ -180,6 +180,21 @@ static void addressing(void)
     assert(s->ink[0].p == 1);
     free(plane); drop(s);
 }
+static void start_offset(void)
+{
+    Uc8179State *s = make(true);
+    s->animate = false;
+    command(s, 0x00, (uint8_t[]){0x1f}, 1);
+    command(s, 0x61, (uint8_t[]){0,8,0,2}, 4);
+    command(s, 0x65, (uint8_t[]){0,16,0,4}, 4);
+    command(s, 0x13, (uint8_t[]){0x7f,0xfe}, 2);
+    command(s, 0x12, NULL, 0);
+    for (int i = 0; i < W*H; i++) {
+        bool black = i == (H-5)*W+16 || i == (H-6)*W+23;
+        assert(s->ink[i].p == (black ? 0 : 1));
+    }
+    finish(s); drop(s);
+}
 static void reset(void)
 {
     Uc8179State *s = make(true);
@@ -201,8 +216,15 @@ static void orientation(void)
         for (int shl = 0; shl < 2; shl++) {
             Uc8179State *s = make(true);
             s->animate = false;
-            s->psr = 0x13 | (ud ? PSR_UD : 0) | (shl ? PSR_SHL : 0);
-            s->ram[PLANE_NEW][120][0] = 0x7f;
+            uint8_t psr = 0x13 | (ud ? PSR_UD : 0) | (shl ? PSR_SHL : 0);
+            int first = ud ? 0 : 120;
+            int last = first + H - 1;
+            command(s, 0x00, (uint8_t[]){psr, 0x48}, 2);
+            command(s, 0x61, (uint8_t[]){3,32,2,88}, 4);
+            command(s, 0x65, (uint8_t[]){0,0,0,0}, 4);
+            command(s, 0x91, NULL, 0);
+            command(s, 0x90, (uint8_t[]){0,0,3,31,0,first,last>>8,last,1}, 9);
+            command(s, 0x13, (uint8_t[]){0x7f}, 1);
             command(s, 0x12, NULL, 0);
             int black = (ud ? H - 1 : 0) * W + (shl ? 0 : W - 1);
             for (int i = 0; i < W*H; i++) assert(s->ink[i].p == (i == black ? 0 : 1));
@@ -253,6 +275,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "timing")) timing();
     else if (!strcmp(argv[1], "lut")) lut();
     else if (!strcmp(argv[1], "addressing")) addressing();
+    else if (!strcmp(argv[1], "start_offset")) start_offset();
     else if (!strcmp(argv[1], "reset")) reset();
     else if (!strcmp(argv[1], "orientation")) orientation();
     else if (!strcmp(argv[1], "turbo")) turbo();
@@ -317,6 +340,9 @@ static void drop(Uc8179State *s) { free(s->ink); free(s->frames); free(s); }
 
     def test_visible_gate_offset_and_partial_window(self):
         self.check_case('addressing')
+
+    def test_gate_and_source_start(self):
+        self.check_case('start_offset')
 
     def test_reset_cancels_busy_and_animation(self):
         self.check_case('reset')
