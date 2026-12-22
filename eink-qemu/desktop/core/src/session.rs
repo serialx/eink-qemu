@@ -145,13 +145,21 @@ pub struct StartOptions {
     pub extra: Vec<String>,
 }
 
-fn touch_args(machine: &str, image: &[u8], extra: &[String]) -> Vec<String> {
-    if machine == "eego_a4" && !extra.iter().any(|s| s.contains("gslx680") && s.contains("touch-map")) {
-        if let Some(mapping) = crate::profiles::eego_touch_map(image) {
-            return vec!["-global".into(), format!("gslx680.touch-map={mapping}")];
+fn apply_profile(args: &mut Vec<String>, machine: &str, image: &[u8], extra: &[String]) {
+    if machine != "eego_a4" {
+        return;
+    }
+    let Some(profile) = crate::profiles::eego_profile(image) else { return };
+    let index = args.iter().position(|s| s == "-machine").expect("session machine") + 1;
+    for (key, value) in &profile.machine_options {
+        let prefix = format!("{key}=");
+        if !extra.iter().flat_map(|s| s.split(',')).any(|s| s.starts_with(&prefix)) {
+            args[index].push_str(&format!(",{key}={value}"));
         }
     }
-    Vec::new()
+    if !extra.iter().any(|s| s.contains("gslx680") && s.contains("touch-map")) {
+        args.extend(["-global".into(), format!("gslx680.touch-map={}", profile.touch_map)]);
+    }
 }
 
 pub fn default_console(machine: &str) -> &'static str {
@@ -890,7 +898,7 @@ impl Session {
         let mut args = self
             .args(options, &flash_path, card, &qmp_listener.chardev(), &display_listener.address(), network)
             .map_err(failed)?;
-        args.extend(touch_args(&options.machine, &flash, &options.extra));
+        apply_profile(&mut args, &options.machine, &flash, &options.extra);
         let trace = match trace {
             Ok((plugin, elf)) => {
                 let out = dir.path().join("heaptrace.bin");
@@ -1569,18 +1577,27 @@ mod wifi_tests {
     }
 
     #[test]
-    fn touch_maps_follow_the_profile_unless_overridden() {
+    fn profile_machine_and_touch_overrides_are_independent() {
+        let launch = |machine: &str, image: &[u8], extra: &[&str]| {
+            let mut args = vec!["-machine".into(), machine.to_owned()];
+            let extra: Vec<_> = extra.iter().map(|s| s.to_string()).collect();
+            apply_profile(&mut args, machine, image, &extra);
+            args
+        };
         let markers = b"EEGOREADER-A4\0airpage.eegoread.cn\0";
-        assert_eq!(touch_args("eego_a4", markers, &[]), ["-global", "gslx680.touch-map=linear"]);
-        assert!(touch_args("sticky", markers, &[]).is_empty());
-        assert!(touch_args("eego_a4", b"EEGOREADER-A4\0", &[]).is_empty());
-        assert!(touch_args("eego_a4", markers, &["gslx680.touch-map=fitted".into()]).is_empty());
-        assert!(touch_args("eego_a4", markers, &["driver=gslx680,property=touch-map,value=fitted".into()]).is_empty());
+        assert_eq!(launch("eego_a4", markers, &[]), ["-machine", "eego_a4,gauge=adc", "-global", "gslx680.touch-map=linear"]);
+        assert_eq!(launch("sticky", markers, &[]), ["-machine", "sticky"]);
+        assert_eq!(launch("eego_a4", b"EEGOREADER-A4\0", &[]), ["-machine", "eego_a4"]);
+        assert_eq!(launch("eego_a4", markers, &["-machine", "frontlight=off,gauge=cw2015"]),
+                   ["-machine", "eego_a4", "-global", "gslx680.touch-map=linear"]);
+        for setting in ["gslx680.touch-map=fitted", "driver=gslx680,property=touch-map,value=fitted"] {
+            assert_eq!(launch("eego_a4", markers, &["-global", setting]), ["-machine", "eego_a4,gauge=adc"]);
+        }
         let mut global = vec![0; 112];
         global[80..97].copy_from_slice(b"eegoread_firmware");
         global.extend_from_slice(markers);
-        assert_eq!(touch_args("eego_a4", &global, &[]), ["-global", "gslx680.touch-map=five-point"]);
-        assert!(touch_args("eego_a4", &global, &["gslx680.touch-map=linear".into()]).is_empty());
+        assert_eq!(launch("eego_a4", &global, &[]), ["-machine", "eego_a4", "-global", "gslx680.touch-map=five-point"]);
+        assert_eq!(launch("eego_a4", &global, &["gslx680.touch-map=linear"]), ["-machine", "eego_a4"]);
     }
 
     #[tokio::test]
