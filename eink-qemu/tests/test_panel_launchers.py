@@ -255,6 +255,16 @@ with open(os.environ['RECORD'], 'w') as log:
                         self.assertEqual(hashlib.sha256(flash.read_bytes()).digest(), original)
                         self.assertFalse(flash.stat().st_mode & 0o200)
 
+            # The source can point at the only saved copy of the flash.
+            flash.unlink()
+            flash.symlink_to(work)
+            saved = hashlib.sha256(work.read_bytes()).digest()
+            for cmd in (['sh', scripts / 'run.sh', flash, sd], drive, ['bash', scripts / 'wasm/run-node.sh', flash, sd]):
+                with self.subTest(launcher=cmd[1], source='link'):
+                    result = subprocess.run(cmd, env=dict(env, NODE=str(recorder)), capture_output=True, timeout=10)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(hashlib.sha256(flash.read_bytes()).digest(), saved)
+
             for board, name, panel in [('eego_a4', 'EEGOREAD_A4_136', 'uc8279c-a4'),
                                        ('sticky', 'reterminal_sticky_1_2_0', 'ssd2677')]:
                 flash = root / (name + '.bin')

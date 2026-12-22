@@ -26,9 +26,7 @@ touch = "gslx680" if machine == "eego_a4" else "gt911"
 sock = f"/tmp/eink-qemu-{os.getpid()}.sock"
 if not os.path.exists(sd):
     subprocess.run([sys.executable, os.path.join(here, "mksd.py"), sd], check=True)
-if os.path.lexists(img + ".run"):
-    os.unlink(img + ".run")
-subprocess.run(["cp", img, img + ".run"], check=True)
+subprocess.run(["cp", "-f", img, img + ".run"], check=True)
 os.chmod(img + ".run", os.stat(img + ".run").st_mode | 0o200)
 icount_shift = 2 if machine == "picco" else 0
 machine_args, panel = machine_options(machine)

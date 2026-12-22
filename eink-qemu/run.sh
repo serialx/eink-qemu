@@ -20,8 +20,7 @@ machine_args=${settings#*:}
 machine=${machine_args%%,*}
 [ -f "$sd" ] || python3 "$here/eink-qemu/mksd.py" "$sd"
 # QEMU writes to the flash image (NVS, OTA data); run a copy to keep the source clean.
-rm -f "$img.run"
-cp "$img" "$img.run"
+cp -f "$img" "$img.run"
 chmod u+w "$img.run"
 icount_shift=0
 if [ "$machine" = x3 ] || [ "$machine" = x4 ]; then
