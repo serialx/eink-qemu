@@ -25,7 +25,6 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
 
-const FLASH_SIZE: usize = 0x100_0000;
 const MAX_FIRMWARE: u64 = 64 * 1024 * 1024;
 const MAX_SCREENSHOT: usize = 64 * 1024 * 1024;
 const MAX_GRANTS: usize = 20_000;
@@ -458,7 +457,7 @@ async fn firmware_recent(app: State<'_, App>, path: PathBuf) -> Result<Setup, Ap
 #[tauri::command]
 async fn firmware_read(app: State<'_, App>) -> Result<Response, AppError> {
     let path = app.settings.lock().unwrap().firmware.clone()
-        .ok_or_else(|| AppError::new("ENOENT", "Choose a firmware .bin, an X4 Pro .xota update, or a 16 MiB flash dump."))?;
+        .ok_or_else(|| AppError::new("ENOENT", "Choose a firmware .bin, an X4 Pro .xota update, or a 16 or 32 MiB flash dump."))?;
     check_firmware(&path)?;
     let bytes = tokio::fs::read(&path).await
         .map_err(|e| AppError::new("ENOENT", format!("Cannot read {}: {e}", path.display())))?;
@@ -468,30 +467,36 @@ async fn firmware_read(app: State<'_, App>) -> Result<Response, AppError> {
     Ok(Response::new(bytes))
 }
 
-/// Body: the composed 16 MiB flash image. Header `x-options`: StartOptions JSON.
+/// Body: the composed flash image. Header `x-options`: StartOptions JSON.
 #[tauri::command]
 async fn start(window: tauri::WebviewWindow, app: State<'_, App>, request: Request<'_>) -> Result<SessionInfo, AppError> {
     bridge::check_window(window.label()).map_err(|error| AppError::new(&error.code, error.message))?;
     let InvokeBody::Raw(flash) = request.body() else {
         return Err(AppError::new("EINVAL", "Expected the flash image as the request body."));
     };
-    if flash.len() != FLASH_SIZE {
-        return Err(AppError::new("EINVAL", "The composed flash image must be 16 MiB."));
-    }
     let mut options: StartOptions = request
         .headers()
         .get("x-options")
         .and_then(|value| value.to_str().ok())
         .and_then(|text| serde_json::from_str(text).ok())
         .ok_or_else(|| AppError::new("EINVAL", "Missing start options."))?;
-    if !["x3", "x4", "x4pro", "picco"].contains(&options.machine.as_str()) {
+    if !settings::DEVICES[1..].contains(&options.machine.as_str()) {
         return Err(AppError::new("EINVAL", format!("Unknown device: {}.", options.machine)));
     }
-    if !settings::PANELS.contains(&options.panel.as_str()) {
-        return Err(AppError::new("EINVAL", format!("Unknown X4 Pro panel: {}.", options.panel)));
+    let capacity = eink_core::flash::flash_size(&options.machine);
+    if flash.len() != capacity {
+        return Err(AppError::new("EINVAL", format!("The composed flash image must be {} MiB.", capacity >> 20)));
     }
-    // The desktop panel preference belongs to the X4 Pro.
-    if options.machine == "x4" { options.panel = "ssd1677".into(); }
+    if !settings::PANELS.contains(&options.panel.as_str()) {
+        return Err(AppError::new("EINVAL", format!("Unknown panel: {}.", options.panel)));
+    }
+    let ssd = matches!(options.panel.as_str(), "ssd1677" | "ssd2677");
+    match options.machine.as_str() {
+        "x4" => options.panel = "ssd1677".into(),
+        "sticky" if !ssd => options.panel = "ssd1677".into(),
+        "x4pro" if ssd => options.panel = "uc8279-68".into(),
+        _ => {}
+    }
     let flash = flash.clone();
     let _bridge_gate = app.bridge.gate.lock().await;
     if app.session.info().state != "idle" { return Err(AppError::busy()); }
@@ -1240,7 +1245,7 @@ mod automation_tests {
             // Both attach/setup and Start must be able to use this selection.
             assert!(check_firmware(&selected).is_ok());
             let restarted = read_image(&selected).await.unwrap();
-            assert_eq!(restarted.len(), FLASH_SIZE);
+            assert_eq!(restarted.len(), flash::FLASH_SIZE);
             assert_eq!(&restarted[0x8000..0x8000 + table.len()], &table);
             assert_eq!(&restarted[0x20000..0x20000 + image.len()], &image);
             assert_eq!(restarted, prepared.image);

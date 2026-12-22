@@ -179,7 +179,8 @@ static void esp32s3_mmu_invalidate_page(ESP32S3CacheState *s, hwaddr virt_addr, 
     memory_region_notify_iommu(&s->iommu, 0, event);
 
     /* If the page was mapped to flash, clear the content */
-    if (!is_psram && clear_mr) {
+    if (!is_psram && clear_mr && s->flash_blk &&
+        phys_addr < memory_region_size(&s->flash_mr)) {
         const uint32_t invalid_value = 0xdeadbeef;
         uint32_t* cache_word_data = (void*) ((uintptr_t) memory_region_get_ram_ptr(&s->flash_mr) + phys_addr);
 
@@ -212,7 +213,8 @@ static inline void esp32s3_write_mmu_value(ESP32S3CacheState *s, hwaddr reg_addr
         esp32s3_mmu_invalidate_page(s, virtaddr, former_physaddr, former.type == ESP32S3_MMU_TYPE_PSRAM, e.invalid);
 
         if (!e.invalid) {
-            if (e.type == ESP32S3_MMU_TYPE_FLASH && s->flash_blk != NULL) {
+            if (e.type == ESP32S3_MMU_TYPE_FLASH && s->flash_blk &&
+                physical_address < memory_region_size(&s->flash_mr)) {
                 uint8_t* cache_data = ((uint8_t*) memory_region_get_ram_ptr(&s->flash_mr)) + physical_address;
                 blk_pread(s->flash_blk, physical_address, ESP32S3_PAGE_SIZE, cache_data, 0);
 

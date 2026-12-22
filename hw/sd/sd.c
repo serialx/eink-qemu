@@ -2593,6 +2593,11 @@ send_response:
         sd->data_offset = 0;
         /* fall-through */
     case sd_illegal:
+        if (sd_is_spi(sd)) {
+            /* SPI reports command errors in this R1, not the next reply. */
+            sd_response_r1_make(sd, response);
+            sd->card_status &= ~ILLEGAL_COMMAND;
+        }
         break;
     default:
         g_assert_not_reached();

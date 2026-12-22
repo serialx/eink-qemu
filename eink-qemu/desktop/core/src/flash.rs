@@ -1,19 +1,17 @@
-//! 16 MiB flash images for the emulator, as eink-qemu/mkflash.py composes
-//! them: a release app gets the bundled bootloader and a partition table
-//! (Arduino-ESP32's 16 MB default, the Picco's stock layout, or the one
-//! given with --partitions); a PlatformIO or ESP-IDF build directory is
-//! merged from its own bootloader, table and app; a merged image keeps its
-//! own layout; a 16 MiB dump passes through. App bytes are never modified.
-//! The only firmware-specific step is CrossPoint's: its X3 build expects a
-//! cached device type in NVS, written only into images that are
-//! CrossPoint's (eink-qemu/profiles/crosspoint.json). X4 Pro .xota updates
-//! are composed by the desktop app and the browser page only.
+//! Board-sized flash images, as eink-qemu/mkflash.py composes them.
+//! Release apps use a bundled layout unless --partitions is given.
+//! Builds and merged images retain their own layout. App bytes never change.
 
 use crate::firmware::Chip;
 use sha2::Digest;
 use std::path::{Path, PathBuf};
 
 pub const FLASH_SIZE: usize = 0x100_0000;
+pub fn flash_size(machine: &str) -> usize {
+    if machine == "sticky" { 2 * FLASH_SIZE } else { FLASH_SIZE }
+}
+
+const PARTITIONS_A4: &str = include_str!("../../../boot/partitions-eego-a4.csv");
 const TABLE_OFFSET: usize = 0x8000;
 const TABLE_SIZE: usize = 0xC00;
 const ENTRY_SIZE: usize = 32;
@@ -151,16 +149,16 @@ struct Part {
 /// to 64 KiB, the rest to 4 KiB), app sizes to 4 KiB, unique labels, no
 /// overlap or entry below the table's sector, at most one OTA data
 /// partition and of 0x2000 bytes, OTA data and core dumps writable, a
-/// writable NVS of at least 0x3000 bytes; and here, everything inside 16 MiB.
-fn verify(parts: &[Part]) -> Result<(), String> {
+/// writable NVS of at least 0x3000 bytes; and here, everything inside the board flash.
+fn verify(parts: &[Part], capacity: usize) -> Result<(), String> {
     if parts.is_empty() {
         return Err("empty partition table".into());
     }
     let label = |p: &Part| String::from_utf8_lossy(&p.name).into_owned();
     for p in parts {
         let align = if p.kind == 0 { 0x10000 } else { 0x1000 };
-        if p.size == 0 || p.offset as u64 + p.size as u64 > FLASH_SIZE as u64 {
-            return Err(format!("partition '{}' ({:#x} bytes at {:#x}) lies outside 16 MiB flash", label(p), p.size, p.offset));
+        if p.size == 0 || p.offset as u64 + p.size as u64 > capacity as u64 {
+            return Err(format!("partition '{}' ({:#x} bytes at {:#x}) lies outside {} MiB flash", label(p), p.size, p.offset, capacity >> 20));
         }
         if p.offset % align != 0 {
             return Err(format!("partition '{}' offset {:#x} is not aligned to {align:#x}", label(p), p.offset));
@@ -207,6 +205,10 @@ fn verify(parts: &[Part]) -> Result<(), String> {
 /// after the previous partition (apps on 64 KiB), a negative size meaning
 /// "up to that offset", and the encrypted/readonly flags.
 pub fn partition_table(csv: &str) -> Result<Vec<u8>, String> {
+    partition_table_for(csv, FLASH_SIZE)
+}
+
+fn partition_table_for(csv: &str, capacity: usize) -> Result<Vec<u8>, String> {
     let mut parts: Vec<Part> = Vec::new();
     let mut last_end = (TABLE_OFFSET + 0x1000) as i64;
     for (number, line) in csv.lines().enumerate() {
@@ -267,7 +269,7 @@ pub fn partition_table(csv: &str) -> Result<Vec<u8>, String> {
         let fits = |v: i64| u32::try_from(v).map_err(|_| at(format!("{v:#x} does not fit the table")));
         parts.push(Part { name: name.as_bytes().to_vec(), kind, subtype, offset: fits(offset)?, size: fits(size)?, flags: bits });
     }
-    verify(&parts)?;
+    verify(&parts, capacity)?;
     let mut table = Vec::new();
     for p in &parts {
         table.extend_from_slice(&[0xAA, 0x50, p.kind, p.subtype]);
@@ -292,6 +294,10 @@ pub fn partition_table(csv: &str) -> Result<Vec<u8>, String> {
 /// A partition table file: a CSV, or ESP-IDF's binary table (0xC00 bytes,
 /// or a whole sector as some builds write it).
 pub fn read_partition_file(path: &Path) -> Result<Vec<u8>, String> {
+    read_partition_file_for(path, FLASH_SIZE)
+}
+
+fn read_partition_file_for(path: &Path, capacity: usize) -> Result<Vec<u8>, String> {
     let data = std::fs::read(path).map_err(|e| format!("--partitions {}: {e}", path.display()))?;
     let table = if data.starts_with(&[0xAA, 0x50]) {
         let mut table = data;
@@ -300,14 +306,19 @@ pub fn read_partition_file(path: &Path) -> Result<Vec<u8>, String> {
         table
     } else {
         let text = String::from_utf8(data).map_err(|_| format!("--partitions {}: neither a partition CSV nor a binary table", path.display()))?;
-        partition_table(&text)?
+        partition_table_for(&text, capacity)?
     };
-    read_partitions(&table).map_err(|e| format!("--partitions {}: {e}", path.display()))?;
+    read_partitions_for(&table, capacity).map_err(|e| format!("--partitions {}: {e}", path.display()))?;
     Ok(table)
 }
 
 /// Decode and check a binary partition table with ESP-IDF's rules.
+#[cfg(test)]
 fn read_partitions(table: &[u8]) -> Result<Vec<Entry>, String> {
+    read_partitions_for(table, FLASH_SIZE)
+}
+
+fn read_partitions_for(table: &[u8], capacity: usize) -> Result<Vec<Entry>, String> {
     if table.is_empty() || table.len() > 0x1000 || !table.len().is_multiple_of(ENTRY_SIZE) {
         return Err("invalid partition table size".into());
     }
@@ -330,7 +341,7 @@ fn read_partitions(table: &[u8]) -> Result<Vec<Entry>, String> {
         let name = record[12..28].iter().copied().take_while(|&b| b != 0).collect();
         parts.push(Part { name, kind: record[2], subtype: record[3], offset: word(4), size: word(8), flags: word(28) });
     }
-    verify(&parts)?;
+    verify(&parts, capacity)?;
     Ok(parts.iter().map(|p| (p.kind, p.subtype, p.offset, p.size)).collect())
 }
 
@@ -396,7 +407,7 @@ fn app_partition(entries: &[Entry], picco: bool) -> Option<Entry> {
     find(0x00).or_else(|| (0x10..0x20).find_map(find))
 }
 
-/// Merge a bootloader, a partition table and an app into 16 MiB, with the
+/// Merge a bootloader, a partition table and an app into flash, with the
 /// NVS entries a CrossPoint X3 build expects when the app is one.
 fn compose(app: &[u8], boot: &[u8], table: &[u8], machine: Option<&str>) -> Result<(Vec<u8>, u16, Option<String>), String> {
     let chip = detect_chip(app, machine)?;
@@ -406,7 +417,8 @@ fn compose(app: &[u8], boot: &[u8], table: &[u8], machine: Option<&str>) -> Resu
     if boot.len() > TABLE_OFFSET {
         return Err("the bootloader overlaps the partition table".into());
     }
-    let entries = read_partitions(table)?;
+    let capacity = flash_size(machine.unwrap_or_default());
+    let entries = read_partitions_for(table, capacity)?;
     let picco = machine == Some("picco");
     let Some((_, subtype, app_offset, app_size)) = app_partition(&entries, picco) else {
         return Err(format!("the partition table has no {} partition", if picco { "ota_0 app" } else { "factory or OTA app" }));
@@ -417,7 +429,7 @@ fn compose(app: &[u8], boot: &[u8], table: &[u8], machine: Option<&str>) -> Resu
             app.len()
         ));
     }
-    let mut flash = vec![0xFFu8; FLASH_SIZE];
+    let mut flash = vec![0xFFu8; capacity];
     flash[..boot.len()].copy_from_slice(boot);
     flash[TABLE_OFFSET..TABLE_OFFSET + table.len()].copy_from_slice(table);
     flash[app_offset as usize..app_offset as usize + app.len()].copy_from_slice(app);
@@ -486,7 +498,7 @@ fn build_files(dir: &Path) -> Result<(PathBuf, PathBuf, PathBuf), String> {
 }
 
 /// Compose the emulator's flash from `source`: an app or merged .bin, a
-/// build directory, or a 16 MiB image. `machine` overrides the filename
+/// build directory, or a full dump. `machine` overrides the filename
 /// hint and the chip's default board.
 pub fn make_flash(source: &Path, machine: Option<&str>) -> Result<Flash, String> {
     make_flash_with(source, machine, None)
@@ -496,17 +508,17 @@ pub fn make_flash(source: &Path, machine: Option<&str>) -> Result<Flash, String>
 /// directory instead of the bundled or the build's own.
 pub fn make_flash_with(source: &Path, machine: Option<&str>, partitions: Option<&Path>) -> Result<Flash, String> {
     let pick = |chip: u16, path: &Path| machine.unwrap_or_else(|| Chip::from_id(chip).unwrap().device(path, None)).to_string();
-    let given = partitions.map(read_partition_file).transpose()?;
+    let given = |board: &str| partitions.map(|p| read_partition_file_for(p, flash_size(board))).transpose();
     let given_name = || partitions.map(|p| format!("from {}", p.display())).unwrap_or_default();
     if source.is_dir() {
         let (app_path, boot, table_path) = build_files(source)?;
         let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
         let (app, boot) = (read(&app_path)?, read(&boot)?);
-        let (table, partitions) = match given {
+        let board = pick(detect_chip(&app, machine)?, &app_path);
+        let (table, partitions) = match given(&board)? {
             Some(table) => (table, given_name()),
             None => (read(&table_path)?, format!("the build's {}", table_path.file_name().unwrap_or_default().to_string_lossy())),
         };
-        let board = pick(detect_chip(&app, machine)?, &app_path);
         let (image, chip, nvs_seed) = compose(&app, &boot, &table, Some(&board))?;
         return Ok(Flash { image, chip, machine: board, app: Some(app_path), kind: "build", partitions, nvs_seed });
     }
@@ -514,28 +526,38 @@ pub fn make_flash_with(source: &Path, machine: Option<&str>, partitions: Option<
     if data.starts_with(b"XOTA") {
         return Err("X4 Pro .xota updates are not read here; use the release's .bin, or open the .xota in the desktop app".into());
     }
-    let whole = data.len() == FLASH_SIZE || (data.len() > TABLE_OFFSET + 2 && data[TABLE_OFFSET..TABLE_OFFSET + 2] == [0xAA, 0x50]);
-    if whole && given.is_some() {
+    let dump = data.len() == FLASH_SIZE || data.len() == 2 * FLASH_SIZE;
+    let chip = if dump && machine.is_none() {
+        detect_chip(&data, None).unwrap_or(9)
+    } else {
+        detect_chip(&data, machine)?
+    };
+    let board = if data.len() > FLASH_SIZE && machine.is_none() {
+        if chip != 9 {
+            return Err("firmware exceeds 16 MiB flash on ESP32-C3".into());
+        }
+        "sticky".to_string()
+    } else {
+        pick(chip, source)
+    };
+    let capacity = flash_size(&board);
+    if data.len() > capacity {
+        return Err(format!("firmware exceeds {} MiB flash on {board}", capacity >> 20));
+    }
+    let merged = data.get(TABLE_OFFSET..TABLE_OFFSET + 2) == Some(&[0xAA, 0x50]);
+    if (dump || merged) && partitions.is_some() {
         return Err("--partitions is for an app .bin or a build directory; a merged image or flash dump has its own table".into());
     }
-    if data.len() == FLASH_SIZE {
-        // Dumps may be encrypted or lack a boot header: every byte is kept.
-        // A named board must take the dump's chip, as mkflash.py checks.
-        let chip = match machine {
-            Some(_) => detect_chip(&data, machine)?,
-            None => detect_chip(&data, None).unwrap_or(9),
-        };
-        return Ok(Flash { image: data, chip, machine: pick(chip, source), app: None, kind: "dump", partitions: "the dump's own".into(), nvs_seed: None });
+    if dump {
+        let mut image = data;
+        image.resize(capacity, 0xFF);
+        return Ok(Flash { image, chip, machine: board, app: None, kind: "dump", partitions: "the dump's own".into(), nvs_seed: None });
     }
-    let chip = detect_chip(&data, machine)?;
-    if data.len() > TABLE_OFFSET + 2 && data[TABLE_OFFSET..TABLE_OFFSET + 2] == [0xAA, 0x50] {
-        if data.len() > FLASH_SIZE {
-            return Err("the merged firmware exceeds 16 MiB".into());
-        }
+    if merged {
         if data.len() < TABLE_OFFSET + TABLE_SIZE {
             return Err("the merged firmware's partition table is truncated".into());
         }
-        let entries = read_partitions(&data[TABLE_OFFSET..TABLE_OFFSET + TABLE_SIZE])?;
+        let entries = read_partitions_for(&data[TABLE_OFFSET..TABLE_OFFSET + TABLE_SIZE], capacity)?;
         let has_app = entries.iter().any(|&(kind, _, offset, _)| {
             let o = offset as usize;
             kind == 0 && o + 24 <= data.len() && data[o] == 0xE9 && u16::from_le_bytes([data[o + 12], data[o + 13]]) == chip
@@ -544,14 +566,14 @@ pub fn make_flash_with(source: &Path, machine: Option<&str>, partitions: Option<
             return Err("the merged firmware has no application for its chip".into());
         }
         let mut image = data;
-        image.resize(FLASH_SIZE, 0xFF);
-        return Ok(Flash { image, chip, machine: pick(chip, source), app: None, kind: "merged", partitions: "the image's own".into(), nvs_seed: None });
+        image.resize(capacity, 0xFF);
+        return Ok(Flash { image, chip, machine: board, app: None, kind: "merged", partitions: "the image's own".into(), nvs_seed: None });
     }
     validate_app(&data)?;
-    let board = pick(chip, source);
     let machine = Some(board.as_str());
     let boot = if chip == 5 { BOOT_C3 } else { BOOT_S3 };
-    let (table, partitions) = match given {
+    let (table, partitions) = match given(&board)? {
+        None if machine == Some("eego_a4") => (partition_table(PARTITIONS_A4)?, "EEGO A4 factory layout (bundled)".into()),
         Some(table) => (table, given_name()),
         None if machine == Some("picco") => (partition_table(PARTITIONS_PICCO)?, "the Picco's stock layout (bundled)".into()),
         None => (partition_table(PARTITIONS)?, "Arduino-ESP32's 16 MB default (bundled)".into()),
@@ -576,7 +598,7 @@ pub fn validate_app(bytes: &[u8]) -> Result<(), String> {
         }
         let (address, length) = (word(offset), word(offset + 4) as usize);
         offset += 8;
-        if length > FLASH_SIZE || offset + length > bytes.len() || u64::from(address) + length as u64 > 1 << 32 {
+        if length > bytes.len() - offset || u64::from(address) + length as u64 > 1 << 32 {
             return invalid("truncated or invalid segment length");
         }
         checksum = bytes[offset..offset + length].iter().fold(checksum, |c, b| c ^ b);

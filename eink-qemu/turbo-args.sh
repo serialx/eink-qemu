@@ -36,10 +36,15 @@ case "$panel_board" in
     x4|picco)
         printf '%s\n' -global ssd1677.busy-ms=1
         ;;
-    x4pro)
-        printf '%s\n' -global uc8179.frame-us=1
+    sticky)
+        printf '%s\n' -global "${2:-ssd1677}.busy-ms=1"
+        ;;
+    x4pro|eego_a4)
+        panel=uc8179
+        if [ "$1" = eego_a4 ]; then panel=uc8279c-a4; fi
+        printf '%s\n' -global "$panel.frame-us=1"
         for property in pon-ms pof-ms busy-ms; do
-            printf '%s\n' -global "uc8179.$property=1"
+            printf '%s\n' -global "$panel.$property=1"
         done
         ;;
     *) echo "unsupported machine: $1" >&2; exit 2 ;;

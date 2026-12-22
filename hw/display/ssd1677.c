@@ -1,7 +1,7 @@
 /*
  * Solomon SSD1677 e-paper controller (800x480, 1-bit RAM planes), as wired
- * on the Xteink X4 and Onyx Picco: SPI or GPIO bit banging, with a shared
- * bidirectional SDA line for panel identification. BUSY is active high.
+ * on the Xteink X4, Onyx Picco and Seeed Sticky: SPI or bit banging, with
+ * shared bidirectional SDA line for panel identification. BUSY is active high.
  *
  * Models the BW (0x24) and RED (0x26) RAM planes with the data-entry mode,
  * RAM window and address counters, auto-write fills (0x46/0x47), display
@@ -10,8 +10,8 @@
  * Waveforms are not simulated: OTP and monochrome transition LUTs show the
  * BW plane; grayscale LUTs interpret both RAM planes as four gray levels,
  * or as steps from the shown image when they leave a pixel code undriven.
- * Everything else (voltages, booster, temperature, border) is accepted and
- * ignored.
+ * The Sticky's forced temperature 0x67 selects an inverted four-gray OTP
+ * waveform. Voltages, booster, real temperature and border are ignored.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 or
@@ -27,7 +27,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "ui/console.h"
-#include "ui/pixel_ops.h"
+#include "ssd-panel.h"
 
 #define TYPE_SSD1677 "ssd1677"
 OBJECT_DECLARE_SIMPLE_TYPE(Ssd1677State, SSD1677)
@@ -68,6 +68,8 @@ struct Ssd1677State {
     uint16_t xs, xe, ys, ye, xc, yc;
     uint8_t ctrl1[2];
     uint8_t ctrl2;
+    uint8_t temperature;
+    bool otp_gray;
     bool gray_lut;
     bool gray_diff;     /* gray LUT steps the shown image by gray_step[code] */
     int8_t gray_step[4];
@@ -213,9 +215,17 @@ static bool ssd1677_lut_steps(const uint8_t *lut, size_t len, int8_t step[4])
 static void ssd1677_activate(Ssd1677State *s)
 {
     uint8_t bw_opt = s->ctrl1[0] & 0xf, red_opt = s->ctrl1[0] >> 4;
-    /* Update-control bit4 loads the controller's monochrome OTP LUT. */
+    /* Loading the internal sensor replaces the forced temperature. */
+    if (s->ctrl2 & 0x20) {
+        s->temperature = 25;
+    }
     if (s->ctrl2 & 0x10) {
+        s->otp_gray = s->temperature == 0x67 && !(s->ctrl2 & 8);
         s->gray_lut = false;
+    }
+    /* Power and LUT-only activations must preserve the base image. */
+    if (!s->refreshing) {
+        return;
     }
     bool gray = s->gray_lut && (red_opt & 0xc) != 0x4;
 
@@ -229,7 +239,10 @@ static void ssd1677_activate(Ssd1677State *s)
             uint16_t px = 0;
             for (int b = 7; b >= 0; b--) {
                 int lvl;
-                if (gray) {
+                if (s->otp_gray) {
+                    /* Seeed sends complemented MSB in BW and LSB in RED. */
+                    lvl = 3 - (2 * ((bw >> b) & 1) + ((red >> b) & 1));
+                } else if (gray) {
                     lvl = (((red >> b) & 1) << 1) | ((bw >> b) & 1);
                     if (s->gray_diff) {
                         lvl = MIN(MAX(((old >> 2 * b) & 3) + s->gray_step[lvl], 0), 3);
@@ -253,6 +266,9 @@ static void ssd1677_command_done(Ssd1677State *s)
     switch (s->cmd) {
     case 0x11:
         if (s->nargs >= 1) s->entry = a[0] & 7;
+        break;
+    case 0x1a:
+        s->temperature = a[0];
         break;
     case 0x21:
         if (s->nargs >= 1) s->ctrl1[0] = a[0];
@@ -308,11 +324,12 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
         s->xc = 0; s->yc = 0;
         s->ctrl1[0] = s->ctrl1[1] = 0;
         s->ctrl2 = 0;
+        s->temperature = 25;
+        s->otp_gray = false;
         s->gray_lut = false;
         ssd1677_set_busy(s, 2);
         break;
     case 0x20:  /* master activation */
-        ssd1677_activate(s);
         ssd1677_set_busy(s, s->busy_ms);
         /*
          * Count it as a refresh only when update control 2 includes the
@@ -321,9 +338,11 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
          * any 0x22 (the datasheet's power-on value, 0xff, includes it).
          */
         s->refreshing = s->ctrl2 == 0 || (s->ctrl2 & 0x04);
+        ssd1677_activate(s);
         s->refresh_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         break;
     case 0x32:
+        s->otp_gray = false;
         s->gray_lut = true;
         s->gray_diff = false;
         break;
@@ -332,7 +351,8 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
 
 static bool ssd1677_reading(Ssd1677State *s)
 {
-    return s->dc && !s->in_reset && !s->asleep && s->cmd == 0x2e;
+    return s->dc && !s->in_reset && !s->asleep &&
+           (s->cmd == 0x2e || s->cmd == 0x70);
 }
 
 static uint8_t ssd1677_read_byte(Ssd1677State *s)
@@ -341,7 +361,9 @@ static uint8_t ssd1677_read_byte(Ssd1677State *s)
     static const uint8_t id[] = {
         0xca, 0xfe, 0x00, 0x16, 0x77, 0x00, 0x08, 0x01, 0x00, 0x4e,
     };
-    return s->read_pos < sizeof(id) ? id[s->read_pos] : 0xff;
+    /* Unsupported SSD2677 revision probe reads the pulled-up bus. */
+    return s->cmd == 0x2e && s->read_pos < sizeof(id) ?
+           id[s->read_pos] : 0xff;
 }
 
 static uint32_t ssd1677_transfer(SSIPeripheral *dev, uint32_t data)
@@ -379,7 +401,7 @@ static uint32_t ssd1677_transfer(SSIPeripheral *dev, uint32_t data)
         }
         /* Commands apply as soon as their argument bytes are in. */
         switch (s->cmd) {
-        case 0x11: case 0x22: case 0x46: case 0x47:
+        case 0x11: case 0x1a: case 0x22: case 0x46: case 0x47:
             if (s->nargs == 1) ssd1677_command_done(s);
             break;
         case 0x21: case 0x4E: case 0x4F:
@@ -478,25 +500,11 @@ static void ssd1677_set_rst(void *opaque, int n, int level)
 static bool ssd1677_update_display(void *opaque)
 {
     Ssd1677State *s = opaque;
-    static const uint8_t shade[4] = { 0x10, 0x60, 0xa8, 0xf0 };
-    DisplaySurface *surface = qemu_console_surface(s->con);
 
-    if (!s->redraw) {
-        return true;
+    if (s->redraw) {
+        s->redraw = false;
+        ssd_panel_draw(s->con, s->portrait, &s->shown[0][0], W, H);
     }
-    s->redraw = false;
-    uint32_t *d = (uint32_t *)surface_data(surface);
-    int stride = surface_stride(surface) / 4;
-    for (int y = 0; y < H; y++) {
-        for (int x = 0; x < W; x++) {
-            uint8_t byte = s->shown[y][x / 4];
-            uint8_t g = shade[(byte >> (6 - 2 * (x % 4))) & 3];
-            int dx = s->portrait ? H - 1 - y : x, dy = s->portrait ? x : y;
-            d[dy * stride + dx] = rgb_to_pixel32(g, g, g);
-        }
-    }
-    qemu_console_update(s->con, 0, 0,
-                        surface_width(surface), surface_height(surface));
     return true;
 }
 

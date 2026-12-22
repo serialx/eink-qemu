@@ -55,6 +55,8 @@ static void read_id(void)
 {
     Ssd1677State *s = calloc(1, sizeof(*s));
     const uint8_t expected[] = {0xca,0xfe,0x00,0x16,0x77,0x00,0x08,0x01,0x00,0x4e};
+    command(s, 0x70, NULL, 0);
+    assert(ssd1677_transfer(&s->parent_obj, 0) == 0xff);
     command(s, 0x2e, NULL, 0);
     for (size_t i = 0; i < sizeof(expected); i++) {
         assert(ssd1677_transfer(&s->parent_obj, 0xff) == expected[i]);
@@ -186,6 +188,13 @@ static void lut_pixels(void)
     command(s, 0x20, NULL, 0);
     assert(s->shown[0][0] == 0x33);
     assert(s->shown[0][1] == 0x00);
+    command(s, 0x1a, (uint8_t[]){0x67, 0}, 2);
+    command(s, 0x22, (uint8_t[]){0xd7}, 1);
+    command(s, 0x20, NULL, 0);
+    assert(s->shown[0][0] == 0xd8); /* white dark light black */
+    command(s, 0x22, (uint8_t[]){0xf4}, 1);
+    command(s, 0x20, NULL, 0);
+    assert(s->shown[0][0] == 0x33);
     /* CrossPoint's anti-aliasing LUT holds code 0 over the B/W frame and
      * lightens code 3 by 5 and code 2 by 9 VSL phases; code 1 darkens. */
     const uint8_t aa[105] = {
