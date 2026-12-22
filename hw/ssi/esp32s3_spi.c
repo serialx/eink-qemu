@@ -453,21 +453,30 @@ static const MemoryRegionOps esp32s3_spi_ops = {
 static void esp32s3_spi_reset_hold(Object *obj, ResetType type)
 {
     ESP32S3SpiState *s = ESP32S3_SPI(obj);
-    memset(s->data_reg, 0, ESP32S3_SPI_BUF_WORDS * sizeof(uint32_t));
-    s->mem_ctrl1 = FIELD_DP32(s->mem_ctrl1, SPI_MEM_CTRL1, CS_HOLD_DLY_RES, 0x3ff);
-    s->mem_clock = FIELD_DP32(s->mem_clock, SPI_MEM_CLOCK, CLKCNT_N, 3);
+
+    memset(s->data_reg, 0, sizeof(s->data_reg));
+    s->mem_addr = 0;
+    s->mem_ctrl = R_SPI_MEM_CTRL_WP_REG_MASK | R_SPI_MEM_CTRL_D_POL_MASK |
+                  R_SPI_MEM_CTRL_Q_POL_MASK | R_SPI_MEM_CTRL_RESANDRES_MASK |
+                  R_SPI_MEM_CTRL_FASTRD_MODE_MASK;
+    s->mem_ctrl1 = R_SPI_MEM_CTRL1_CS_HOLD_DLY_RES_MASK;
+    s->mem_ctrl2 = 0x2c21; /* ECC and CS hold/setup defaults. */
+    s->mem_clock = FIELD_DP32(0, SPI_MEM_CLOCK, CLKCNT_N, 3);
     s->mem_clock = FIELD_DP32(s->mem_clock, SPI_MEM_CLOCK, CLKCNT_H, 1);
     s->mem_clock = FIELD_DP32(s->mem_clock, SPI_MEM_CLOCK, CLKCNT_L, 3);
-
-    s->mem_user = FIELD_DP32(s->mem_user, SPI_MEM_USER, USR_COMMAND, 1);
-
-    s->mem_user1 = FIELD_DP32(s->mem_user1, SPI_MEM_USER1, USR_ADDR_BITLEN, 23);
-    s->mem_user1 = FIELD_DP32(s->mem_user1, SPI_MEM_USER1, USR_DUMMY_CYCLELEN, 7);
-
-    s->mem_user2 = FIELD_DP32(s->mem_user2, SPI_MEM_USER2, USR_COMMAND_BITLEN, 7);
-
-    /* In case more registers are supported in the future (MEM_MISC, MEM_TX_CRC, ...)
-     * update this function with their default values */
+    s->mem_user = R_SPI_MEM_USER_USR_COMMAND_MASK;
+    s->mem_user1 = FIELD_DP32(0, SPI_MEM_USER1, USR_ADDR_BITLEN, 23);
+    s->mem_user1 = FIELD_DP32(s->mem_user1, SPI_MEM_USER1,
+                              USR_DUMMY_CYCLELEN, 7);
+    s->mem_user2 = FIELD_DP32(0, SPI_MEM_USER2, USR_COMMAND_BITLEN, 7);
+    s->mem_miso_len = 0;
+    s->mem_mosi_len = 0;
+    s->mem_rd_st = 0;
+    s->misc = R_SPI_MEM_MISC_CS1_DIS_MASK;
+    s->cache_fctrl = 0;
+    s->mem_sus_st = 0;
+    s->ddr_ctrl = 0x3020; /* RX/TX DDR masks and minimum output length. */
+    s->clock_gate = R_SPI_MEM_CLOCK_GATE_CLK_EN_MASK;
 }
 
 static void esp32s3_spi_realize(DeviceState *dev, Error **errp)
