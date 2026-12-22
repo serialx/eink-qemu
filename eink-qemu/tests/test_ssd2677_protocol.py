@@ -176,6 +176,14 @@ class StickyPanels(unittest.TestCase):
         self.assertEqual(q.pixels((479, 0), (479, 1), (0, 0)),
                          [BLACK, WHITE, BLACK])
 
+    def test_ssd1677_sleep_asserts_busy_until_reset(self):
+        q = Panel(self, 'ssd1677', props=',waveform-drive=on')
+        q.send(0x10, 3)
+        q.advance(10000000)
+        self.assertEqual(q.line, 1)
+        q.reset()
+        self.assertEqual(q.line, 0)
+
     def test_latch_gray_and_full_frame_difference(self):
         q = Panel(self, props=',frame-us=1000')
         q.power_on()
