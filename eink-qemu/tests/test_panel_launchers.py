@@ -51,6 +51,30 @@ class PanelLaunchers(unittest.TestCase):
                                 self.assertIn('uc8179.pon-ms=1', args)
                                 self.assertIn('uc8179.pof-ms=1', args)
 
+    def test_large_c3_image_is_not_a_sticky(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / 'eink-qemu'
+            (scripts / 'wasm').mkdir(parents=True)
+            for name in ('run.sh', 'drive.py', 'mkflash.py', 'mknvs.py', 'touchmap.py', 'wasm/run-node.sh'):
+                shutil.copyfile(ROOT / 'eink-qemu' / name, scripts / name)
+            shutil.copytree(ROOT / 'eink-qemu/profiles', scripts / 'profiles')
+            flash, sd = root / 'x4 dump.bin', root / 'sd.img'
+            flash.write_bytes((ROOT / 'eink-qemu/boot/bootloader-esp32c3.bin').read_bytes())
+            with flash.open('ab') as f:
+                f.truncate(32 << 20)
+            sd.touch()
+            env = {k: v for k, v in os.environ.items() if not k.startswith('X4')}
+            for command in (['sh', scripts / 'run.sh', flash, sd],
+                            ['bash', scripts / 'wasm/run-node.sh', flash, sd],
+                            ['python3', scripts / 'drive.py', flash, sd, root / 'log']):
+                with self.subTest(launcher=command[1].name):
+                    result = subprocess.run(command, env=dict(env, NODE='/bin/echo', X4NET='-nic none'),
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(Path(str(flash) + '.run').exists(), 'bad chip reached launch')
+                    self.assertRegex(result.stderr, 'C3|16 MiB|x4')
+
     def test_a4_touch_checks_the_active_slot_each_time(self):
         from importlib import import_module
         mkflash = import_module('eink-qemu.mkflash')
