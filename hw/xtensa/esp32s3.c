@@ -1655,7 +1655,7 @@ static void sticky_machine_class_init(ObjectClass *oc, const void *data)
         { "gt911", "coords-at-byte0", "true" },
         { "gt911", "invert-y", "true" },
         { "xtensa-cpu", "cost-stall-budget", "true" },
-        { "xtensa-cpu", "irq-grace-ns", "50000" },
+        { "xtensa-cpu", "irq-grace-ns", "30000" },
         { TYPE_ESP32S3_CLOCK, "cache-clock-rates", "true" },
     };
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -1821,7 +1821,7 @@ static void eego_machine_class_init(ObjectClass *oc, const void *data)
     static GlobalProperty globals[] = {
         /* About 2.54 V at GPIO10 for a 3.95 V cell and a 1.559 divider. */
         { "misc.esp32s3.sens", "adc_raw", "2780" },
-        { "xtensa-cpu", "irq-grace-ns", "50000" },
+        { "xtensa-cpu", "irq-grace-ns", "30000" },
     };
 
     reader_machine_defaults(mc);
