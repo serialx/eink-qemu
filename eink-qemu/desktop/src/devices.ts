@@ -81,12 +81,12 @@ export function machineName(machine: Machine) {
 export const panelKey = (machine: Machine | null) =>
   machine === 'sticky' ? 'stickyPanel' : machine === 'x4c' ? 'x4cPanel' : 'panel';
 
-export function linkedPanel(machine: Machine, panel: string): Partial<Pick<Settings, ReturnType<typeof panelKey>>> {
+export function linkedPanel(machine: Machine, panel: string): Partial<Pick<Settings, ReturnType<typeof panelKey>>> | null {
   const uc = panel === 'uc8179' || panel === 'uc8279-68';
   if (machine === 'x4pro' && uc) return { panel };
   if (machine === 'x4c' && (uc || panel === 'ssd1677')) return { x4cPanel: panel };
   if (machine === 'sticky' && (panel === 'ssd1677' || panel === 'ssd2677')) return { stickyPanel: panel };
-  return {};
+  return null;
 }
 
 export function panelFor(machine: Machine | null, settings: Pick<Settings, ReturnType<typeof panelKey>>) {

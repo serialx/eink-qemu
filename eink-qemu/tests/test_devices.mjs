@@ -85,7 +85,7 @@ test('a panel link changes only the reader identified from the file', () => {
   assert.deepEqual(linkedPanel(machine, 'uc8179'), { x4cPanel: 'uc8179' });
   assert.deepEqual(linkedPanel('x4pro', 'uc8179'), { panel: 'uc8179' });
   assert.deepEqual(linkedPanel('sticky', 'ssd2677'), { stickyPanel: 'ssd2677' });
-  assert.deepEqual(linkedPanel('x4pro', 'ssd1677'), {});
+  assert.equal(linkedPanel('x4pro', 'ssd1677'), null);
 });
 
 test('portrait sizes and panel defaults survive switching between S3 boards', () => {

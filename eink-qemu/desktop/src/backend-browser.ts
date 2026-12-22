@@ -73,13 +73,15 @@ function loadSettings(): Settings {
   };
 }
 let settings = loadSettings();
-// Use ?panel once, after resolving the linked or first opened firmware.
+// Use ?panel once, on the first compatible reader.
 // A saved device can belong to a different file.
 let pendingPanel = params.get('panel');
 function applyLinkedPanel(device: Settings['device']) {
   if (!pendingPanel || device === 'auto') return;
   if (device !== 'sticky' || !params.has('stickyPanel')) {
-    Object.assign(settings, linkedPanel(device, pendingPanel));
+    const choice = linkedPanel(device, pendingPanel);
+    if (!choice) return;
+    Object.assign(settings, choice);
   }
   pendingPanel = null;
 }
