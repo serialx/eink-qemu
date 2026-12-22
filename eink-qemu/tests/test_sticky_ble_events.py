@@ -58,3 +58,21 @@ class StickyBleEvents(boot.StockBootHarness):
         self.command('clock_step 4000000')
         self.assertEqual(self.read(TABLE) & 0x38, 0)
         self.assertEqual(self.read(BLE + 0x14), 0)
+
+    def test_deep_sleep_stops_exchange_before_timer_wake(self):
+        self.write(BLE + 0x0c, END)
+        self.program(0, 4, 1000)
+        self.write(RTC + 0x90, 1 << 31)
+        self.write(RTC + 4, 13600)
+        self.write(RTC + 8, 1 << 16)
+        self.write(RTC + 0x3c, 8 << 15)
+        self.write(RTC + 0x18, 1 << 31)
+        self.command('clock_step 4000000')
+        self.assertTrue(self.qmp('qom-get', path='/machine/soc/rtc_cntl',
+                                 property='deep-sleep'))
+        self.assertEqual(self.read(TABLE) & 0x38, 0)
+        self.assertEqual(self.read(BLE + 0x14), 0)
+        self.command('clock_step 100000000')
+        self.qmp('query-status')
+        self.assertEqual(self.read(RTC + 0x38) & 63, 5)
+        self.assertEqual(self.read(BLE + 0x14), 0)
