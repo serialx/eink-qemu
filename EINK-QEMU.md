@@ -1267,7 +1267,7 @@ In the SDL window use P, Up and Down. The bottom Reset pinhole resets the chip.
 - The order of Up and Down follows Seeed’s guide and firmware. We have
   not checked it on a physical unit.
 - After a swipe back to the launcher, Seeed 1.2.0 ignored the next tap
-  in 33 of 420 app launches across Turbo and Accurate modes. If a display
+  in 30 of 420 app launches across Turbo and Accurate modes. If a display
   refresh starts within about 30 ms of lifting your finger, the firmware
   can miss the release and treat the next tap as the end of the swipe.
   Tap again, and have scripts retry the tap if the screen stays the same.
