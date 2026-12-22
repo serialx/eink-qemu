@@ -42,3 +42,11 @@ class StickyPanelPower(unittest.TestCase):
                     busy = q.prop('busy')
                     q.command('clock_step 2000000000')
                     self.assertEqual((busy, q.counters()), (False, (0, 0)))
+
+    def test_glass_ignores_repeated_activation_while_busy(self):
+        q = self.start_refresh('ssd1677')
+        q.command('clock_step 150000000')
+        q.uc_command(0x20)
+        q.command('clock_step 150000000')
+        self.assertEqual(q.counters(), (1, 300000000))
+        self.assertFalse(q.prop('busy'))
