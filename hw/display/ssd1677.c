@@ -223,6 +223,10 @@ static void ssd1677_activate(Ssd1677State *s)
         s->otp_gray = s->temperature == 0x67 && !(s->ctrl2 & 8);
         s->gray_lut = false;
     }
+    /* Power and LUT-only activations must preserve the base image. */
+    if (!s->refreshing) {
+        return;
+    }
     bool gray = s->gray_lut && (red_opt & 0xc) != 0x4;
 
     /* Gates are wired in reverse on the X4: RAM row r is screen row H-1-r. */
@@ -326,7 +330,6 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
         ssd1677_set_busy(s, 2);
         break;
     case 0x20:  /* master activation */
-        ssd1677_activate(s);
         ssd1677_set_busy(s, s->busy_ms);
         /*
          * Count it as a refresh only when update control 2 includes the
@@ -335,6 +338,7 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
          * any 0x22 (the datasheet's power-on value, 0xff, includes it).
          */
         s->refreshing = s->ctrl2 == 0 || (s->ctrl2 & 0x04);
+        ssd1677_activate(s);
         s->refresh_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         break;
     case 0x32:
