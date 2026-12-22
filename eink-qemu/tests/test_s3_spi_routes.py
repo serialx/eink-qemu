@@ -83,3 +83,9 @@ class StickyRoutes(boot.StockBootHarness):
         self.write(GPIO + 0x0c, DC)
         self.exchange(MOSI, 0xfb)  # inverted on GPIO14 gives 04 (power on)
         self.assertTrue(self.qmp('qom-get', path=PANEL, property='busy'))
+
+    def test_gpio_function_zero_on_gpio13(self):
+        self.write(MUX + 4 * 14, 0x200)  # Table 6.12-1, GPIO13 functions 0 and 1
+        self.write(GPIO + 0x0c, DC)
+        self.exchange(MOSI, 4)
+        self.assertTrue(self.qmp('qom-get', path=PANEL, property='busy'))
