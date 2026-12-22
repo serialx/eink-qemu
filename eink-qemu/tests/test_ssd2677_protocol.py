@@ -138,6 +138,15 @@ class StickyPanels(unittest.TestCase):
                 q.pin('ssi-gpio-cs', 0)
                 self.assertEqual(q.spi(b'\0', read=True), revision[0])
 
+    def test_ssd2677_psr_soft_reset_clears_power(self):
+        q = Panel(self, props=',busy-ms=3')
+        q.power_on()
+        q.send(0, 0x2e, 9)  # RST_N clear
+        q.advance(10000000)
+        q.send(0x12)
+        q.advance(5000000)
+        self.assertEqual(q.counters(), (0, 0))
+
     def test_portrait_matches_ssd1677(self):
         q = Panel(self, 'ssd1677')
         self.assertEqual(q.line, 0)
