@@ -1121,6 +1121,10 @@ static void esp32s3_machine_init(MachineState *machine)
                                      &error_abort);
             qdev_prop_set_bit(spi, "spi3", i);
             sysbus_realize_and_unref(sbd, &error_fatal);
+            qdev_connect_gpio_out_named(DEVICE(&ss->clock), "spi-gate", i,
+                                        qdev_get_gpio_in_named(spi, "gate", 0));
+            qdev_connect_gpio_out_named(DEVICE(&ss->clock), "spi-reset", i,
+                                        qdev_get_gpio_in_named(spi, "reset", 0));
             memory_region_add_subregion_overlap(sys_mem, base,
                                                 sysbus_mmio_get_region(sbd, 0), 1);
             sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(intmatrix_dev, irq));

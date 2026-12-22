@@ -7,7 +7,7 @@
  * reported on "pin-out" lines (1 while not enabled), and the levels of the
  * RTC pads GPIO0..21 on "rtc-pad" lines for the RTC controller's deep-sleep
  * wake. The matrix and IO_MUX route GPSPI clock, data and chip selects on
- * boards that register SPI pad groups. Other functions use GPIO levels.
+ * boards that register SPI pad groups. Unmodelled IO_MUX outputs float high.
  *
  * Copyright (c) 2023 Espressif Systems (Shanghai) Co. Ltd.
  *
@@ -67,7 +67,18 @@ void esp32s3_gpio_add_spi_bus(ESP32S3GPIOState *s, struct SSIBus *bus,
                               int clk, int mosi, int miso)
 {
     assert(s->num_spi < ARRAY_SIZE(s->spi));
-    s->spi[s->num_spi++] = (Esp32s3SpiBus) { bus, clk, mosi, miso };
+    s->spi[s->num_spi++] = (Esp32s3SpiBus) {
+        .bus = bus, .clk = clk, .mosi = mosi, .miso = miso,
+    };
+}
+
+/* IO_MUX table 6.12-1: function zero also selects GPIO on these pads. */
+static bool gpio_matrix(ESP32S3GPIOState *s, int pin)
+{
+    int func = extract32(s->mux[pin], 12, 3);
+
+    return func == 1 || (func == 0 && (pin <= 21 || (pin >= 33 && pin <= 38) ||
+                                       pin == 45 || pin == 46));
 }
 
 /* Return the matrix signal number also for direct FSPI functions. */
@@ -76,7 +87,7 @@ static int gpio_signal(ESP32S3GPIOState *s, int pin)
     int func = extract32(s->mux[pin], 12, 3);
     static const int fspi[] = { 110, 103, 101, 102 };
 
-    if (func == 1) {
+    if (gpio_matrix(s, pin)) {
         return s->out_sel[pin] & 0x1ff;
     }
     if (func == 4 && pin >= 10 && pin <= 13) {
@@ -88,15 +99,28 @@ static int gpio_signal(ESP32S3GPIOState *s, int pin)
     return -1;
 }
 
+static bool gpio_spi_enabled(ESP32S3GPIOState *s, int pin)
+{
+    uint32_t sel = s->out_sel[pin];
+
+    if (!gpio_matrix(s, pin)) {
+        return true;
+    }
+    bool enable = !(sel & BIT(10)) || (s->enable & BIT_ULL(pin));
+
+    return enable != !!(sel & BIT(11));
+}
+
 bool esp32s3_gpio_spi_output(ESP32S3GPIOState *s, int host, Esp32s3SpiBus *bus,
                              uint8_t *invert)
 {
     int clk = host ? 66 : 101;
 
-    *invert = extract32(s->mux[bus->mosi], 12, 3) == 1 &&
+    *invert = gpio_matrix(s, bus->mosi) &&
               (s->out_sel[bus->mosi] & BIT(9)) ? 0xff : 0;
-    return gpio_signal(s, bus->clk) == clk &&
-           gpio_signal(s, bus->mosi) == clk + 2;
+    return gpio_signal(s, bus->clk) == clk && gpio_spi_enabled(s, bus->clk) &&
+           gpio_signal(s, bus->mosi) == clk + 2 &&
+           gpio_spi_enabled(s, bus->mosi);
 }
 
 /* A constant source has no matching pad. Unconnected SPI inputs float high. */
@@ -113,12 +137,12 @@ int esp32s3_gpio_spi_input(ESP32S3GPIOState *s, int host, bool sio,
 
         *invert = sel & BIT(6) ? 0xff : 0;
         *idle = (pin == 0x3c ? 0 : 0xff) ^ *invert;
-        if (pin < ESP32S3_GPIO_COUNT && extract32(s->mux[pin], 12, 3) == 1) {
+        if (pin < ESP32S3_GPIO_COUNT && gpio_matrix(s, pin)) {
             return pin;
         }
     } else if (!host) {
         for (int pin = sio ? 11 : 13; pin <= 37; pin += 24) {
-            if (extract32(s->mux[pin], 12, 3) != 1 &&
+            if (!gpio_matrix(s, pin) &&
                 gpio_signal(s, pin) == signal) {
                 return pin;
             }
@@ -218,15 +242,17 @@ static void gpio_route_cs(ESP32S3GPIOState *s)
             high = s->cs_level[0] & BIT(sig - 110);
         } else if (sig == 71 || sig == 72 || sig == 127) {
             high = s->cs_level[1] & BIT(sig == 127 ? 2 : sig - 71);
+        } else if (!gpio_matrix(s, pin)) {
+            /* A direct function disconnects both matrix CS and GPIO_OUT. */
+            high = true;
         } else {
             continue;
         }
-        if (extract32(s->mux[pin], 12, 3) == 1 &&
-            (s->out_sel[pin] & BIT(9))) {
+        if (gpio_matrix(s, pin) && (s->out_sel[pin] & BIT(9))) {
             high = !high;
         }
         s->cs_mask |= BIT_ULL(pin);
-        if (high) {
+        if (high || !gpio_spi_enabled(s, pin)) {
             s->cs_out |= BIT_ULL(pin);
         }
     }
@@ -238,6 +264,17 @@ void esp32s3_gpio_spi_cs(ESP32S3GPIOState *s, int host, uint8_t levels)
     if (s->cs_level[host] != levels) {
         s->cs_level[host] = levels;
         gpio_route_cs(s);
+    }
+}
+
+static void gpio_spi_reconfigured(ESP32S3GPIOState *s, uint64_t changed)
+{
+    for (int i = 0; i < s->num_spi; i++) {
+        Esp32s3SpiBus *pins = &s->spi[i];
+
+        if (changed & (BIT_ULL(pins->clk) | BIT_ULL(pins->mosi))) {
+            pins->route_version++;
+        }
     }
 }
 
@@ -253,7 +290,12 @@ static void mux_write(void *opaque, hwaddr addr, uint64_t value, unsigned int si
     ESP32S3GPIOState *s = opaque;
 
     if (s->num_spi && addr >= 4 && addr < 4 + sizeof(s->mux)) {
-        s->mux[addr / 4 - 1] = value;
+        int pin = addr / 4 - 1;
+
+        if ((s->mux[pin] ^ value) & (7 << 12)) {
+            gpio_spi_reconfigured(s, BIT_ULL(pin));
+        }
+        s->mux[pin] = value;
         gpio_route_cs(s);
     }
 }
@@ -303,9 +345,15 @@ static void gpio_write(void *opaque, hwaddr addr, uint64_t value, unsigned int s
 {
     ESP32S3GPIOState *s = opaque;
     uint64_t v = (uint32_t)value;
+    uint64_t old_enable = s->enable;
 
     if (s->num_spi && addr >= R_OUT_SEL && addr < R_OUT_SEL + sizeof(s->out_sel)) {
-        s->out_sel[(addr - R_OUT_SEL) / 4] = value;
+        int pin = (addr - R_OUT_SEL) / 4;
+
+        if (s->out_sel[pin] != value) {
+            gpio_spi_reconfigured(s, BIT_ULL(pin));
+        }
+        s->out_sel[pin] = value;
         gpio_route_cs(s);
         return;
     }
@@ -340,7 +388,21 @@ static void gpio_write(void *opaque, hwaddr addr, uint64_t value, unsigned int s
     default:
         return;
     }
-    gpio_update(s);
+    if (s->num_spi && old_enable != s->enable) {
+        uint64_t changed = (old_enable ^ s->enable) & PIN_MASK;
+
+        while (changed) {
+            int pin = ctz64(changed);
+
+            if (gpio_matrix(s, pin) && (s->out_sel[pin] & BIT(10))) {
+                gpio_spi_reconfigured(s, BIT_ULL(pin));
+            }
+            changed &= changed - 1;
+        }
+        gpio_route_cs(s);
+    } else {
+        gpio_update(s);
+    }
 }
 
 static const MemoryRegionOps gpio_ops = {

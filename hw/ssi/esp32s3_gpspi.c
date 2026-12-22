@@ -11,7 +11,8 @@
  * the guest driver's existing instruction time included in the measurement.
  * CMD.UPDATE self-clears. Routed boards support hardware CS,
  * command/address/dummy and full or half duplex, single-lane, MSB first.
- * SSI exchanges whole bytes at completion. Sub-byte framing, CS edge timing,
+ * SSI exchanges whole bytes at completion. A remapped bus loses the partial
+ * transaction. Sub-byte framing, CS edge timing,
  * slave mode, DDR, segmented transfers and multi-lane modes are omitted.
  * Legacy boards retain their fixed bus and data-only timing.
  *
@@ -78,6 +79,11 @@ struct Esp32s3GpspiState {
     ESP32S3GPIOState *gpio;
     bool spi3;
     bool cs_active;
+    bool gated;
+    bool in_reset;
+    int64_t remaining_ns;
+    uint32_t route_version[2];
+    uint32_t selected[2];
     uint32_t regs[REGS_SIZE / 4];
     uint32_t int_raw;
     uint32_t int_ena;
@@ -117,8 +123,9 @@ static bool gpspi_half_duplex(uint32_t user)
 }
 
 /* SSI returns zero on an idle bus. The board pulls floating MISO high. */
-static bool gpspi_selected(SSIBus *bus)
+static uint32_t gpspi_selected(SSIBus *bus)
 {
+    uint32_t selected = 0;
     BusChild *child;
 
     QTAILQ_FOREACH(child, &BUS(bus)->children, sibling) {
@@ -126,10 +133,10 @@ static bool gpspi_selected(SSIBus *bus)
         SSICSMode polarity = p->spc->cs_polarity;
 
         if (polarity == SSI_CS_NONE || p->cs == (polarity == SSI_CS_HIGH)) {
-            return true;
+            selected |= BIT(p->cs_index % 32);
         }
     }
-    return false;
+    return selected;
 }
 
 static void gpspi_shift(Esp32s3GpspiState *s)
@@ -151,8 +158,9 @@ static void gpspi_shift(Esp32s3GpspiState *s)
 
         uint8_t out_xor;
 
-        if (!esp32s3_gpio_spi_output(s->gpio, s->spi3, pins, &out_xor) ||
-            !gpspi_selected(bus)) {
+        if (s->route_version[n] != pins->route_version ||
+            !s->selected[n] || s->selected[n] != gpspi_selected(bus) ||
+            !esp32s3_gpio_spi_output(s->gpio, s->spi3, pins, &out_xor)) {
             continue;
         }
         if (user & USER_COMMAND) {
@@ -275,6 +283,12 @@ static void gpspi_start_transfer(Esp32s3GpspiState *s)
             bits += extract32(u1, 22, 5) + 1;
         }
         gpspi_cs(s, true);
+        for (int n = 0; n < s->gpio->num_spi; n++) {
+            Esp32s3SpiBus *pins = &s->gpio->spi[n];
+
+            s->route_version[n] = pins->route_version;
+            s->selected[n] = gpspi_selected(pins->bus);
+        }
     }
     /* clkcnt_h/l set the duty cycle; clkcnt_n sets the complete period. */
     int64_t duration_ns = DIV_ROUND_UP(((uint64_t)bits + s->transaction_overhead_clocks) * divider *
@@ -324,6 +338,9 @@ static void gpspi_write(void *opaque, hwaddr addr, uint64_t value, unsigned int 
     Esp32s3GpspiState *s = opaque;
 
     BQL_LOCK_GUARD();
+    if (s->in_reset || s->gated) {
+        return;
+    }
     switch (addr) {
     case R_CMD:
         if (qatomic_read(&s->regs[R_CMD / 4]) & CMD_USR) {
@@ -338,13 +355,17 @@ static void gpspi_write(void *opaque, hwaddr addr, uint64_t value, unsigned int 
             gpspi_start_transfer(s);
         }
         break;
-    case R_MISC:
+    case R_MISC: {
+        uint32_t changed = s->regs[R_MISC / 4] ^ value;
+
         s->regs[R_MISC / 4] = value;
-        if (gpspi_routed(s)) {
+        /* KEEP_ACTIVE describes the end of the next transaction. */
+        if (gpspi_routed(s) && (changed & (0x3f | (0x3f << 7)))) {
             gpspi_cs(s, s->cs_active && ((value & CS_KEEP_ACTIVE) ||
                      (s->regs[R_CMD / 4] & CMD_USR)));
         }
         break;
+    }
     case R_DMA_INT_ENA: s->int_ena = value; break;
     case R_DMA_INT_CLR: s->int_raw &= ~value; break;
     case R_DMA_INT_SET: s->int_raw |= value; break;
@@ -363,6 +384,33 @@ static const MemoryRegionOps gpspi_ops = {
     .valid.max_access_size = 4,
 };
 
+static void gpspi_reset(DeviceState *dev);
+
+static void gpspi_module_reset(void *opaque, int pin, int level)
+{
+    Esp32s3GpspiState *s = opaque;
+
+    if (level && !s->in_reset) {
+        gpspi_reset(DEVICE(s));
+    }
+    s->in_reset = level;
+}
+
+static void gpspi_gate(void *opaque, int pin, int level)
+{
+    Esp32s3GpspiState *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (level && timer_pending(s->transfer_timer)) {
+        s->remaining_ns = MAX(1, timer_expire_time_ns(s->transfer_timer) - now);
+        timer_del(s->transfer_timer);
+    } else if (!level && s->remaining_ns) {
+        timer_mod(s->transfer_timer, now + s->remaining_ns);
+        s->remaining_ns = 0;
+    }
+    s->gated = level;
+}
+
 static void gpspi_init(Object *obj)
 {
     Esp32s3GpspiState *s = ESP32S3_GPSPI(obj);
@@ -377,6 +425,8 @@ static void gpspi_init(Object *obj)
     memory_region_set_readonly_word(&s->iomem, R_CMD, &s->regs[R_CMD / 4]);
     sysbus_init_mmio(sbd, &s->iomem);
     sysbus_init_irq(sbd, &s->irq);
+    qdev_init_gpio_in_named(DEVICE(obj), gpspi_gate, "gate", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), gpspi_module_reset, "reset", 1);
     s->bus = ssi_create_bus(DEVICE(obj), "spi");
     s->transfer_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gpspi_transfer, s);
 }
@@ -395,8 +445,15 @@ static void gpspi_reset(DeviceState *dev)
     timer_del(s->transfer_timer);
     qatomic_set(&s->regs[R_CMD / 4], 0);
     memset(&s->regs[1], 0, sizeof(s->regs) - sizeof(s->regs[0]));
+    s->remaining_ns = 0;
+    if (s->spi3 || gpspi_routed(s)) {
+        s->regs[R_MISC / 4] = s->spi3 ? 0x06 : 0x3e;
+        s->regs[R_CLOCK / 4] = BIT(31) | (3 << 12) | (1 << 6) | 3;
+        s->regs[R_USER / 4] = USER_COMMAND | BIT(7) | BIT(6);
+        s->regs[R_USER1 / 4] = (23u << 27) | BIT(22) | BIT(16) | 7;
+        s->regs[R_USER2 / 4] = (7 << 28) | BIT(27);
+    }
     if (gpspi_routed(s)) {
-        s->regs[R_MISC / 4] = 0x3e;
         gpspi_cs(s, false);
     }
     s->int_raw = 0;
