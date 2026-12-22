@@ -123,3 +123,11 @@ class StickyRoutes(boot.StockBootHarness):
         self.write(SPI3, 1 << 24)
         self.command('clock_step 100000')
         self.assertFalse(self.read(SPI3 + 0x3c) & (1 << 12))
+
+    def test_digital_pad_hold(self):
+        self.write(GPIO + 0x14, 3 << 13)
+        self.write(GPIO + 0x30, 3 << 13)
+        self.write(0x600080dc, 3 << 24)  # hold GPIO45 and GPIO46 high
+        self.write(GPIO + 0x18, 3 << 13)
+        self.command('clock_step 2000000')
+        self.assertTrue(self.qmp('qom-get', path='/machine', property='powered'))
