@@ -1,3 +1,4 @@
+system_ss.add(when: 'CONFIG_LM3630A', if_true: files('lm3630a.c'))
 system_ss.add(when: 'CONFIG_SGM41562', if_true: files('sgm41562.c'))
 system_ss.add(when: 'CONFIG_APPLESMC', if_true: files('applesmc.c'))
 system_ss.add(when: 'CONFIG_CW2015', if_true: files('cw2015.c'))
