@@ -17,6 +17,8 @@ class PanelLaunchers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for relative in ('eink-qemu/run.sh', 'eink-qemu/turbo-args.sh',
+                             'eink-qemu/touchmap.py', 'eink-qemu/mkflash.py', 'eink-qemu/mknvs.py',
+                             'eink-qemu/profiles/crosspoint.json', 'eink-qemu/profiles/seeed.json',
                              'eink-qemu/wasm/run-node.sh'):
                 target = root / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -58,12 +60,12 @@ class PanelLaunchers(unittest.TestCase):
             root = Path(directory)
             app, flash = root / 'fork x4.bin', root / 'flash.bin'
             app.write_bytes(app_image(5, b'cphw\0dev_det\0'.ljust(16, b'\0')))
-            result = subprocess.run(['python3', ROOT / 'eink-qemu/mkflash.py', app, flash],
+            subprocess.run(['python3', ROOT / 'eink-qemu/mkflash.py', app, flash],
                                     check=True, capture_output=True, text=True, timeout=5)
-            # The output name drops the hint. An X3 launch needs the cached type.
+            # The persisted choice replaces a reminder to set X4MACHINE.
             data = flash.read_bytes()
-            if b'dev_det' not in data[0x9000:0xe000]:
-                self.assertIn('X4MACHINE=x4', result.stdout + result.stderr)
+            self.assertNotIn(b'dev_det', data[0x9000:0xe000])
+            self.assertEqual(data[0x8c00:0x8c40], b'eink-qemu machine=x4\n'.ljust(64, b'\xff'))
 
     def test_large_c3_image_is_not_a_sticky(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -139,9 +141,34 @@ with open(os.environ['RECORD'], 'w') as log:
             print(line.strip(), file=log, flush=True)
 """)
             recorder.chmod(0o755)
+            shutil.copy(recorder, root / 'build/qemu-system-riscv32')
             sd = root / 'sd.img'
             sd.touch()
             record = root / 'record'
+            flash = root / 'flash.bin'
+            env = {k: v for k, v in os.environ.items() if not k.startswith('X4') and k != 'QEMU_EXTRA'}
+            env['RECORD'] = str(record)
+            for board, chip in [('x4', 5), ('picco', 9), ('eego_a4', 9), ('sticky', 9)]:
+                with flash.open('wb') as stream:
+                    stream.write(b'\xe9' + bytes(11) + bytes([chip]))
+                    stream.seek(0x8c00)
+                    stream.write(f'eink-qemu future=1 machine={board} offline=1\n'.encode())
+                    stream.truncate((32 if board == 'sticky' else 16) << 20)
+                for cmd in [['sh', scripts / 'run.sh', flash, sd],
+                            ['python3', scripts / 'drive.py', flash, sd, root / 'log']]:
+                    result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=10, check=True)
+                    self.assertIn('Wi-Fi stays off', result.stderr)
+                    args = json.loads(record.read_text().splitlines()[0])
+                    self.assertEqual(args[args.index('-machine') + 1], board)
+                    self.assertEqual(args[args.index('-nic') + 1], 'none')
+                    if board == 'sticky':
+                        record.unlink()
+                        for request in ({'X4WIFI_MODE': 'nat'}, {'X4BR': 'br0'}):
+                            result = subprocess.run(cmd, env=dict(env, **request), capture_output=True, text=True, timeout=10)
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn('Wi-Fi stays off', result.stderr)
+                            self.assertFalse(record.exists())
+
             for board, name, panel in [('eego_a4', 'EEGOREAD_A4_136', 'uc8279c-a4'),
                                        ('sticky', 'reterminal_sticky_1_2_0', 'ssd2677')]:
                 flash = root / (name + '.bin')

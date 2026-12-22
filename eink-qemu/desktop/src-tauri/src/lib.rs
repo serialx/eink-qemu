@@ -375,18 +375,20 @@ async fn setup(app: &App, detect: bool) -> Result<Setup, AppError> {
 }
 
 /// Make `path` the firmware. Its device is the one it ran on before, else
-/// its filename hint or chip default; its ELF is the one beside it that
+/// its image record, filename hint or chip default. Its ELF is the one beside it that
 /// built it, else the one chosen for it before.
 async fn choose_firmware(app: &App, path: PathBuf) -> Result<Setup, AppError> {
     let image = read_image(&path).await?;
     let chip = firmware::chip(&path, &image);
+    let record = eink_core::flash::image_record(&image);
     let (found, skipped) = find_elf(&path, &image).await;
     let found_path = found.as_ref().map(|(p, _)| p.clone());
     let settings = app.update(|settings| {
         let before = settings.recent.iter().find(|r| r.firmware == path).cloned();
         let remembered = before.as_ref().map(|r| r.device.as_str());
         if let Some(chip) = chip {
-            settings.device = chip.device(&path, remembered, image.len()).to_string();
+            let explicit = remembered.filter(|d| chip.devices().contains(d));
+            settings.device = chip.device(&path, explicit.or(record.machine), image.len()).to_string();
         } else if let Some(device) = remembered.filter(|&d| d != "auto") {
             settings.device = device.to_string();
         }
@@ -502,6 +504,7 @@ async fn start(window: tauri::WebviewWindow, app: State<'_, App>, request: Reque
         .and_then(|text| serde_json::from_str(text).ok())
         .ok_or_else(|| AppError::new("EINVAL", "Missing start options."))?;
     validate_start(&mut options, flash.len())?;
+    options.wifi = session::image_wifi(flash, options.wifi, false).map_err(|e| AppError::new("EINVAL", e))?;
     let flash = flash.clone();
     let _bridge_gate = app.bridge.gate.lock().await;
     if app.session.info().state != "idle" { return Err(AppError::busy()); }

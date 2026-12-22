@@ -354,7 +354,9 @@ pub fn warn_machine(firmware: &Path, machine: Option<&str>, flash: &Flash) {
     let Some(machine) = machine else { return };
     let path = flash.app.as_deref().unwrap_or(firmware);
     let chip = eink_core::firmware::Chip::from_id(flash.chip).unwrap();
-    if let Some(hint) = chip.filename_device(path).filter(|&hint| hint != machine) {
+    let record = flash::image_record(&flash.image);
+    let hint = record.machine.filter(|&m| m != machine).or_else(|| chip.filename_device(path));
+    if let Some(hint) = hint.filter(|&hint| hint != machine) {
         eprintln!("warning: {} suggests {hint}, using --machine {machine}", path.display());
     }
 }
@@ -366,6 +368,10 @@ pub fn prepare(args: &RunArgs, firmware: &Path, dir: PathBuf) -> Result<Prepared
     let flash = flash::make_flash_seeded(firmware, args.machine.as_deref(), args.partitions.as_deref(), !args.no_seed)
         .map_err(|e| format!("{}: {e}", firmware.display()))?;
     warn_machine(firmware, args.machine.as_deref(), &flash);
+    let wifi = eink_core::session::image_wifi(&flash.image, args.wifi, true)?;
+    if flash::image_record(&flash.image).offline {
+        eprintln!("{}", eink_core::session::OFFLINE_NOTICE);
+    }
     let panel = match (flash.machine.as_str(), args.panel.as_deref()) {
         ("sticky", None) => "ssd1677",
         ("sticky", Some(panel @ ("ssd1677" | "ssd2677"))) => panel,
@@ -418,7 +424,7 @@ pub fn prepare(args: &RunArgs, firmware: &Path, dir: PathBuf) -> Result<Prepared
     let options = StartOptions {
         machine: flash.machine.clone(),
         panel: panel.into(),
-        wifi: args.wifi,
+        wifi,
         wifi_mode: args.wifi_mode,
         turbo: args.turbo,
         ghosting: args.ghosting,

@@ -221,7 +221,7 @@ pub struct RunArgs {
     /// Leave Seeed NVS erased to show the first-run guide.
     #[arg(long)]
     pub no_seed: bool,
-    /// Hold Power pressed this long at a cold boot, in guest ms (board default 1500). Firmware that turns itself
+    /// Hold Power pressed this long at a cold boot, in guest ms (default 3000 on Sticky, 1500 elsewhere). Firmware that turns itself
     /// off unless Power is still held when its app starts needs more (stock Xteink firmware: 3000).
     #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u32).range(0..=60_000))]
     pub power_hold: Option<u32>,

@@ -124,8 +124,17 @@ Other inputs:
   for a 16 MiB board. Use `esptool.py --chip esp32s3 read_flash 0 0x2000000 flash.bin`
   for Sticky. These commands require unencrypted flash.
 
-`mkflash.sh` remains a compatibility wrapper. `run.sh` and `drive.py` select
-the board from flash size, chip and filename. Set `X4MACHINE` to override it.
+`mkflash.sh` remains a compatibility wrapper. When the chip and flash size
+alone cannot identify the selected board, `mkflash.py` records it in the
+64 erased bytes at `0x8c00` just after the partition table. For example,
+`eink-qemu machine=x4` followed by a newline keeps `flash.bin` on the X4
+after a rename. For `run.sh` and `drive.py`, `X4MACHINE` takes priority over
+the record, which takes priority over the filename.
+
+Prefilling Seeed settings also records `machine=sticky offline=1`.
+Wi-Fi stays off when the image is reopened. To use Wi-Fi, compose the
+original download again with `--no-seed`. An occupied record area is left
+alone and prevents prefill.
 
 CrossDink example: `pio run -e x4-pro-debug` in a CrossDink checkout, then:
 
@@ -966,7 +975,7 @@ Notes:
   `endTransmission` keeps the Wire lock, so the IMU init blocks forever. A device
   that has booted once has `cphw/dev_det` in NVS and skips the probe, which is why
   nobody sees it. `mkflash.py` seeds exactly that key (`mknvs.py`, from
-  `profiles/crosspoint.json`) into C3 images that carry CrossPoint's strings.
+  `profiles/crosspoint.json`) only for X3 apps that carry CrossPoint's strings.
 - `mksd.py` needs `mkfs.vfat` and `mcopy` (`brew install dosfstools mtools`; the
   build needs `brew install libslirp` too).
 - Serial control (CrossPoint's `scripts/debugging_monitor.py` / `device_control.py`
