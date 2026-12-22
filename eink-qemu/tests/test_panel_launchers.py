@@ -63,16 +63,16 @@ class PanelLaunchers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'flash.bin'
             path.write_bytes(image)
-            self.assertTrue(touchmap.full_range(path, []))
-            self.assertFalse(touchmap.full_range(path, ['-global', 'gslx680.full-range=off']))
+            self.assertEqual(touchmap.touch_map(path, []), 'linear')
+            self.assertFalse(touchmap.touch_map(path, ['-global', 'gslx680.touch-map=fitted']))
             struct.pack_into('<I', image, 0xf000, 2)
             struct.pack_into('<I', image, 0xf01c, zlib.crc32(image[0xf000:0xf004], 0xffffffff))
             path.write_bytes(image)
-            self.assertFalse(touchmap.full_range(path, []))
+            self.assertFalse(touchmap.touch_map(path, []))
             image[0x780000:0x780000 + len(markers)] = markers
             image[0x780050:0x780070] = b'eegoread_firmware'.ljust(32, b'\0')
             path.write_bytes(image)
-            self.assertFalse(touchmap.full_range(path, []))
+            self.assertEqual(touchmap.touch_map(path, []), 'five-point')
 
     def test_a4_and_sticky_native_launchers(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -125,7 +125,7 @@ with open(os.environ['RECORD'], 'w') as log:
                         self.assertEqual(args[args.index('-machine') + 1], machine)
                         self.assertEqual(args[args.index('-serial') + 1], 'chardev:cdc' if board == 'sticky' else 'null')
                         self.assertIn('shift=0,sleep=off', args)
-                        self.assertEqual('gslx680.full-range=on' in args, board == 'eego_a4')
+                        self.assertEqual('gslx680.touch-map=linear' in args, board == 'eego_a4')
                         self.assertIn('ssi-sd.read-access-us=0', args)
                         self.assertIn(panel + '.busy-ms=1', args)
                         self.assertNotIn('dwc_sdmmc.timing=off', args)

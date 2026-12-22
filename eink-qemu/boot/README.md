@@ -106,10 +106,11 @@ release app and CrossPoint. The composer initializes both OTA sectors as in
 the factory image (Arduino `boot_app0.bin`). With both sectors erased, the
 1.3.6 app failed its flash initialization assertion in QEMU.
 
-At launch, the native tools check the active app for both strings in
-`profiles/eego-china.json`. Chinese builds use linear touch mapping.
-The global app and CrossPoint use five-point calibration. Pass
-`-global gslx680.full-range=off` or `on` to override the automatic selection.
+At launch, the native tools check the active app for the global project
+name in `profiles/eego-global.json`, then both Chinese markers in
+`profiles/eego-china.json`. Global firmware uses five-point calibration,
+Chinese firmware uses linear mapping and CrossPoint uses the fitted default.
+Pass `-global gslx680.touch-map=fitted|linear|five-point` to override it.
 
 The [international installer](https://flash.eegoread.com/) serves
 [V1.2.0 as gzip](https://flash.eegoread.com/firmware-b63e78b9afd2ab99088e0614f4ae5ced848708332a6f3d929f580b7387d51e61.bin.gz).

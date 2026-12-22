@@ -196,22 +196,31 @@ impl CrossPoint {
     }
 }
 
-pub(crate) fn eego_china(image: &[u8]) -> bool {
+pub(crate) fn eego_touch_map(image: &[u8]) -> Option<&'static str> {
     #[derive(Deserialize)]
-    struct Profile {
-        detect: China,
+    struct Profile<D> {
+        detect: D,
+        touch_map: String,
     }
     #[derive(Deserialize)]
-    struct China {
-        image_strings: Vec<String>,
-        exclude_project: String,
+    struct Global {
+        project: String,
     }
-    static PROFILE: LazyLock<Profile> = LazyLock::new(|| {
+    static GLOBAL: LazyLock<Profile<Global>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../profiles/eego-global.json")).expect("profiles/eego-global.json")
+    });
+    static CHINA: LazyLock<Profile<Detect>> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../../../profiles/eego-china.json")).expect("profiles/eego-china.json")
     });
     let app = crate::flash::boot_app(image);
     let project = app.get(80..112).and_then(|s| s.split(|&b| b == 0).next());
-    project != Some(PROFILE.detect.exclude_project.as_bytes()) && has_strings(app, &PROFILE.detect.image_strings)
+    if project == Some(GLOBAL.detect.project.as_bytes()) {
+        Some(&GLOBAL.touch_map)
+    } else if has_strings(app, &CHINA.detect.image_strings) {
+        Some(&CHINA.touch_map)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

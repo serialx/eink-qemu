@@ -35,15 +35,18 @@ def boot_app(image):
     return image[target[2]:target[2] + target[3]] if target else b""
 
 
-def full_range(path, extra):
-    if any("gslx680" in arg and "full-range" in arg for arg in extra):
-        return False
-    detect = json.loads((HERE / "profiles/eego-china.json").read_text())["detect"]
+def touch_map(path, extra):
+    if any("gslx680" in arg and "touch-map" in arg for arg in extra):
+        return None
     app = boot_app(Path(path).read_bytes())
-    if app[80:112].split(b"\0")[0] == detect["exclude_project"].encode():
-        return False
-    return all(s.encode() + b"\0" in app for s in detect["image_strings"])
+    international = json.loads((HERE / "profiles/eego-global.json").read_text())
+    if app[80:112].split(b"\0")[0] == international["detect"]["project"].encode():
+        return international["touch_map"]
+    china = json.loads((HERE / "profiles/eego-china.json").read_text())
+    if all(s.encode() + b"\0" in app for s in china["detect"]["image_strings"]):
+        return china["touch_map"]
+    return None
 
 
 if __name__ == "__main__":
-    sys.exit(0 if full_range(sys.argv[1], sys.argv[2:]) else 1)
+    print(touch_map(sys.argv[1], sys.argv[2:]) or "")

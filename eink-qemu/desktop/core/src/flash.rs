@@ -717,13 +717,13 @@ mod tests {
         image[TABLE_OFFSET..TABLE_OFFSET + TABLE_SIZE].copy_from_slice(&table);
         let markers = b"EEGOREADER-A4\0airpage.eegoread.cn\0";
         image[0x10000..0x10000 + markers.len()].copy_from_slice(markers);
-        assert!(crate::profiles::eego_china(&image));
+        assert_eq!(crate::profiles::eego_touch_map(&image), Some("linear"));
         image[0xf000..0xf004].copy_from_slice(&2u32.to_le_bytes());
-        assert!(crate::profiles::eego_china(&image)); // Invalid sequence CRC.
+        assert_eq!(crate::profiles::eego_touch_map(&image), Some("linear")); // Invalid sequence CRC.
         image[0xf01c..0xf020].copy_from_slice(&crc32(u32::MAX, &2u32.to_le_bytes()).to_le_bytes());
-        assert!(!crate::profiles::eego_china(&image));
+        assert_eq!(crate::profiles::eego_touch_map(&image), None);
         image[0xf018..0xf01c].copy_from_slice(&3u32.to_le_bytes()); // Rolled back.
-        assert!(crate::profiles::eego_china(&image));
+        assert_eq!(crate::profiles::eego_touch_map(&image), Some("linear"));
     }
 
     #[test]
