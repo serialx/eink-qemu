@@ -147,7 +147,7 @@ eink-qemu/drive.py flash.bin sd.img log.txt wait:30 shot:home.png   # headless
 `run.sh`/`drive.py` create a 2050 MiB MBR+FAT32 `sd.img` with 32 KiB clusters
 if it doesn't exist. `eink-qemu/mksd.py sd.img 2050 books/` creates an image
 populated from a folder. This matches the measured stock X3 card's cluster size;
-see [SD image geometry](README.md#sd-image-geometry) before timing comparisons.
+see [SD image geometry](README.md#comparing-timing-with-a-real-device) before timing comparisons.
 
 ### Native Wi-Fi
 
@@ -1121,9 +1121,8 @@ and both OTA selection sectors initialized. The GPIO matrix routes the
 panel and card by pin so firmware can swap SPI hosts.
 
 The launchers check the active app in flash on each start and select the
-board variant and touch calibration automatically. EEGOREAD China 1.3.2 and
-1.3.6 expect the older ADC board. They leave the card unpowered on the
-CW2015 board and ask you to insert a card even when one is present.
+board variant and touch calibration automatically. On the CW2015 board,
+both China versions leave the card unpowered and ask you to insert one.
 
 | Firmware | Machine | Touch option |
 | --- | --- | --- |
@@ -1131,14 +1130,25 @@ CW2015 board and ask you to insert a card even when one is present.
 | EEGOREAD global 1.2.0 | `eego_a4,gauge=cw2015` (default) | `-global gslx680.touch-map=five-point` |
 | CrossPoint 2.1.0 | `eego_a4,gauge=cw2015` (default) | fitted (default) |
 
-The A4 has a front light and the A4 Lite has none, so use
-`frontlight=off` to omit the light controller for the Lite.
+The A4 has a front light. For the A4 Lite, add `frontlight=off` to the
+machine options to omit the light controller. All four firmware versions
+start and hide their light controls. EEGOREAD global identifies the
+device as A4 Lite.
 
 The Home pad has a separate report. For example, send
 `qom-set /machine/gslx680 home true`, then set it to `false` to release.
 In the desktop app and browser, Esc, H and Home do the same. CrossPoint
 2.1.0 defaults to Home on tap and the reader menu on a 700 ms hold.
 Power + Down takes a screenshot.
+
+Only Power wakes the reader from automatic sleep. By default, EEGOREAD
+global sleeps after 5 minutes without input. EEGOREAD China and CrossPoint
+sleep after 10 minutes.
+
+Both China versions also switch off after 30 minutes asleep by default.
+The firmware leaves the timer running, so the emulated reader starts
+again on its own after another 30 minutes. Changing the power-off delay
+changes both intervals.
 
 ### Limits
 
@@ -1183,6 +1193,10 @@ byte `UserCfg/bind_state=1` to reach the launcher offline. The application
 bytes stay unchanged. Full dumps retain their settings. This creates no
 account or credentials. Keep the image offline.
 
+Seeed 1.2.0 takes about 18 seconds of device time to start. The firmware
+spends most of that time loading resources and walking the heap. If your
+computer runs the emulator slower than real time, startup takes longer.
+
 To see the original guide, pass `--no-seed` to `mkflash.py`, select **Show
 Seeed’s first-run guide** in the firmware card, or open the browser with
 `?device=sticky&seed=0&wifi=off`.
@@ -1192,27 +1206,32 @@ The default is SSD1677. Both respond to the firmware's 0x70 probe. In
 the browser use `?device=sticky&panel=ssd2677&wifi=off`. The panels model
 the resulting pixels and BUSY intervals.
 
-The [Seeed guide](https://www.seeedstudio.com/sticky/docs/en/quick-start/)
-describes the side buttons. Hold AI / Power for three seconds to start.
-The emulator supplies this hold at power-on.
-When online, tap it for Home or hold for one second for voice input.
-Up and Down turn pages. Hold both for one second to turn off. CrossPoint
-uses AI / Power for Confirm on tap and sleep on hold. In the desktop app
-and browser, P and Enter both press AI / Power. In the SDL window use P,
-Up and Down. The bottom Reset pinhole resets the chip.
+The emulator holds AI / Power for three seconds at startup.
+In the desktop app and browser, P and Enter both press AI / Power.
+In the SDL window use P, Up and Down. The bottom Reset pinhole resets the chip.
+
+- As the [Seeed guide](https://www.seeedstudio.com/sticky/docs/en/quick-start/)
+  explains, tap AI / Power for Home or hold it for one second for voice
+  input when online. Up and Down turn pages. Hold both for one second to
+  turn off. After 2 minutes without input, the device sleeps and turns
+  off touch. Any of the three keys wakes it.
+- In CrossPoint, tap AI / Power to confirm or hold it to sleep. By default
+  the device sleeps after 10 minutes without input. Only AI / Power wakes it.
 
 ### Limits
 
-- Seeed firmware sleeps after two minutes without input and turns off
-  touch. Press AI / Power, Up or Down to wake it. Tapping does nothing.
 - Phone pairing and cloud features are unavailable, so Seeed’s first-run
   guide stops at the QR code. The microphone is silent and the buzzer
   makes no sound.
 - Reloading the browser page discards settings that Seeed firmware or
   CrossPoint saved in flash. The browser keeps the card.
-- Neither panel shows refresh flashes or ghosting. The SSD2677 uses
-  substitute waveforms because its built-in waveforms are unpublished.
-  Panel timing has not been calibrated on real devices.
+- Neither panel simulates refresh flashes or ghosting. Panel timing has
+  not been calibrated on real devices. The SSD2677 uses substitute
+  waveforms because its built-in waveforms are unpublished.
+- On the SSD2677, turning back to a cover in CrossPoint 2.1.0 can leave
+  faint traces of text. The firmware’s fast refresh preserves some gray
+  text pixels under the cover’s gray overlay. This does not occur on the
+  SSD1677.
 - The order of Up and Down follows Seeed’s guide and firmware. We have
   not checked it on a physical unit.
 - Touch reports one contact. Simulated sensors omit thermal drift,
