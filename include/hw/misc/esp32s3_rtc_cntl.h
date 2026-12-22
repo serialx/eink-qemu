@@ -132,6 +132,7 @@ typedef struct Esp32s3RtcCntlState {
 #define ESP32S3_RTC_BOOT_POWER_ON 0
 #define ESP32S3_RTC_BOOT_PAD_WAKE 1
 
+void esp32s3_rtc_cntl_power_loss(Esp32s3RtcCntlState *s);
 void esp32s3_rtc_cntl_boot(Esp32s3RtcCntlState *s, bool power_on, bool digital);
 
 REG32(RTC_CNTL_OPTIONS0, 0x00)
