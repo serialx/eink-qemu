@@ -26,6 +26,7 @@ TABLE_SIZE = 0xC00
 HERE = Path(__file__).resolve().parent
 BOOT_DIR = HERE / "boot"
 CROSSPOINT = json.loads((HERE / "profiles" / "crosspoint.json").read_text())
+SEEED = json.loads((HERE / "profiles" / "seeed.json").read_text())
 CHIPS = {5: ("x3", "esp32c3"), 9: ("x4pro", "esp32s3")}
 ENTRY = struct.Struct("<2sBBII16sI")
 FLAGS = {"encrypted": 1, "readonly": 2}
@@ -267,7 +268,7 @@ def compose(app, boot, table, machine=None):
     board = machine or CHIPS[chip][0]
     nvs = next((p for p in entries if p[0] == 1 and p[1] == 2), None)
     if board in seed["machines"] and is_crosspoint(app) and nvs:
-        flash[nvs[2]:nvs[2] + nvs[3]] = mknvs.image(nvs[3], seed["namespace"], seed["u8"])
+        flash[nvs[2]:nvs[2] + nvs[3]] = mknvs.from_seed(nvs[3], seed)
     return bytes(flash)
 
 
@@ -289,7 +290,29 @@ def build_files(directory):
     return app, boot.read_bytes(), table.read_bytes()
 
 
-def make_flash(source, machine=None, partitions=None):
+def seed_seeed(image, board, entries):
+    seed = SEEED["nvs_seed"]
+    if board not in seed["machines"]:
+        return image
+    detect = SEEED["detect"]
+    # Check the ESP app descriptor, not the name of the downloaded file.
+    app = next((offset for kind, subtype, offset, _ in entries if (kind, subtype) == (0, 0x10)), None)
+    nvs = next(((offset, size) for kind, subtype, offset, size in entries if (kind, subtype) == (1, 2)), None)
+    if not app or not nvs or image[app] != 0xe9 or image[app + 12:app + 14] != b"\x09\x00":
+        return image
+    desc = image[app + 32:app + 112]
+    if (desc[:4] != b"\x32\x54\xcd\xab" or desc[16:48].split(b"\0")[0] != detect["version"].encode()
+            or desc[48:80].split(b"\0")[0] != detect["project"].encode()):
+        return image
+    offset, size = nvs
+    if image[offset:offset + size] != b"\xff" * size:
+        return image
+    result = bytearray(image)
+    result[offset:offset + size] = mknvs.from_seed(size, seed)
+    return bytes(result)
+
+
+def make_flash(source, machine=None, partitions=None, seed=True):
     source = Path(source)
     if source.is_dir():
         path, boot, own = build_files(source)
@@ -328,8 +351,9 @@ def make_flash(source, machine=None, partitions=None):
                 and struct.unpack_from('<H', data, offset + 12)[0] == chip]
         if not apps:
             raise ValueError('merged firmware has no matching application image')
-        # Preserve the bundled bootloader, partition layout, and all app/data bytes.
-        return data.ljust(capacity, b'\xff')
+        # Preserve the merged layout. Only erased Seeed settings may be initialized.
+        image = data.ljust(capacity, b'\xff')
+        return seed_seeed(image, board, entries) if seed else image
     boot = (BOOT_DIR / f"bootloader-{CHIPS[chip][1]}.bin").read_bytes()
     if table is None:
         layout = {"picco": "partitions-picco.csv", "eego_a4": "partitions-eego-a4.csv"}
@@ -346,9 +370,10 @@ def main():
     parser.add_argument("--partitions", type=Path, metavar="CSV|BIN",
                         help="partition table for an app or build directory (default: "
                              "the bundled layout for this board)")
+    parser.add_argument("--no-seed", action="store_true", help="leave Seeed NVS erased to show its first-run guide")
     args = parser.parse_args()
     try:
-        image = make_flash(args.source, args.machine, args.partitions)
+        image = make_flash(args.source, args.machine, args.partitions, seed=not args.no_seed)
         args.output.write_bytes(image)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"mkflash: {exc}\n")

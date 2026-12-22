@@ -3,9 +3,7 @@
 
 usage: mknvs.py out.bin SIZE namespace key=value [key=value...]
 Entries go in one NVS page (version 2 format, CRC32 seeded with 0xffffffff like the IDF generator);
-the remaining pages are left erased. Used to seed CrossPoint's cached device
-type (cphw/dev_det) on an X3 flash image, which the firmware would write
-itself on its first boot."""
+the remaining pages are left erased. Used by the CrossPoint X3 and Seeed Sticky profiles."""
 import struct, sys, zlib
 
 ENTRY = 32
@@ -47,6 +45,11 @@ def image(size, namespace, values):
     entries = [entry(0, namespace, 1)]
     entries.extend(entry(1, key, value) for key, value in values.items())
     return page(entries) + b"\xff" * (size - 4096)
+
+
+def from_seed(size, seed):
+    """Encode profile keys in the same order as the Rust composer's BTreeMap."""
+    return image(size, seed["namespace"], dict(sorted(seed["u8"].items())))
 
 
 if __name__ == "__main__":

@@ -395,6 +395,33 @@ pub fn nvs_image(size: usize, namespace: &str, values: &[(&str, u8)]) -> Vec<u8>
     page
 }
 
+fn seed_seeed(image: &mut [u8], board: &str, parts: &[Entry]) -> Option<String> {
+    let profile = &*crate::profiles::SEEED;
+    let seed = &profile.nvs_seed;
+    if !seed.machines.iter().any(|m| m == board) {
+        return None;
+    }
+    let &(_, _, app, _) = parts.iter().find(|p| (p.0, p.1) == (0, 0x10))?;
+    let &(_, _, offset, size) = parts.iter().find(|p| (p.0, p.1) == (1, 2))?;
+    if detect_chip(&image[app as usize..], Some(board)).is_err() {
+        return None;
+    }
+    let desc = image.get(app as usize + 32..app as usize + 112)?;
+    if desc[..4] != 0xABCD_5432u32.to_le_bytes()
+        || desc[16..48].split(|&b| b == 0).next()? != profile.detect.version.as_bytes()
+        || desc[48..80].split(|&b| b == 0).next()? != profile.detect.project.as_bytes()
+    {
+        return None;
+    }
+    let nvs = &mut image[offset as usize..(offset + size) as usize];
+    if !nvs.iter().all(|&b| b == 0xFF) {
+        return None;
+    }
+    let values: Vec<_> = seed.values.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    nvs.copy_from_slice(&nvs_image(size as usize, &seed.namespace, &values));
+    Some("Seeed first-run settings".into())
+}
+
 /// The partition an app goes to, as ESP-IDF's boot default picks it
 /// (parttool's PARTITION_BOOT_DEFAULT): the factory app, else the lowest
 /// OTA slot. The Picco's stock layout keeps its factory slot for recovery,
@@ -515,6 +542,10 @@ pub fn make_flash(source: &Path, machine: Option<&str>) -> Result<Flash, String>
 /// `make_flash` with a partition table (CSV or binary) for an app or build
 /// directory instead of the bundled or the build's own.
 pub fn make_flash_with(source: &Path, machine: Option<&str>, partitions: Option<&Path>) -> Result<Flash, String> {
+    make_flash_seeded(source, machine, partitions, true)
+}
+
+pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Option<&Path>, seed: bool) -> Result<Flash, String> {
     let pick = |chip: u16, path: &Path| machine.unwrap_or_else(|| Chip::from_id(chip).unwrap().device(path, None)).to_string();
     let given = |board: &str| partitions.map(|p| read_partition_file_for(p, flash_size(board))).transpose();
     let given_name = || partitions.map(|p| format!("from {}", p.display())).unwrap_or_default();
@@ -575,7 +606,8 @@ pub fn make_flash_with(source: &Path, machine: Option<&str>, partitions: Option<
         }
         let mut image = data;
         image.resize(capacity, 0xFF);
-        return Ok(Flash { image, chip, machine: board, app: None, kind: "merged", partitions: "the image's own".into(), nvs_seed: None });
+        let nvs_seed = if seed { seed_seeed(&mut image, &board, &entries) } else { None };
+        return Ok(Flash { image, chip, machine: board, app: None, kind: "merged", partitions: "the image's own".into(), nvs_seed });
     }
     validate_app(&data)?;
     let machine = Some(board.as_str());

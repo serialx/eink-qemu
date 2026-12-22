@@ -56,11 +56,35 @@ pub struct CrossPoint {
 }
 
 /// An NVS entry the firmware expects (u8 values in one namespace).
+#[derive(Deserialize)]
+#[serde(from = "SeedFile")]
 pub struct NvsSeed {
     pub machines: Vec<String>,
     pub namespace: String,
     pub values: Vec<(String, u8)>,
 }
+
+impl From<SeedFile> for NvsSeed {
+    fn from(file: SeedFile) -> Self {
+        Self { machines: file.machines, namespace: file.namespace, values: file.u8.into_iter().collect() }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Seeed {
+    pub detect: AppDescriptor,
+    pub nvs_seed: NvsSeed,
+}
+
+#[derive(Deserialize)]
+pub struct AppDescriptor {
+    pub project: String,
+    pub version: String,
+}
+
+pub static SEEED: LazyLock<Seeed> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../profiles/seeed.json")).expect("profiles/seeed.json")
+});
 
 /// Xteink's stock firmware.
 pub struct XteinkStock {
@@ -73,7 +97,7 @@ struct CrossPointFile {
     detect: Detect,
     ready: CrossPointReady,
     metrics: BTreeMap<String, String>,
-    nvs_seed: SeedFile,
+    nvs_seed: NvsSeed,
     trace: TraceFile,
 }
 
@@ -148,11 +172,7 @@ pub static CROSSPOINT: LazyLock<CrossPoint> = LazyLock::new(|| {
         cold_start: metric("cold_start"),
         mem: metric("mem"),
         rendered: metric("rendered"),
-        nvs_seed: NvsSeed {
-            machines: file.nvs_seed.machines.clone(),
-            namespace: file.nvs_seed.namespace.clone(),
-            values: file.nvs_seed.u8.iter().map(|(k, &v)| (k.clone(), v)).collect(),
-        },
+        nvs_seed: file.nvs_seed,
         allocation_wrappers: file.trace.allocation_wrappers.iter().map(|p| regex(p)).collect(),
     }
 });
