@@ -52,5 +52,6 @@ config XTENSA_ESP32S3
     select GSLX680
     select GT911
     select QMI8658
+    select LM3630A
     select SGM41562
     select TMA525C

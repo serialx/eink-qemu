@@ -253,3 +253,56 @@ class CW2015(I2CDevice):
         self.assertFalse(self.get(6)[0] & 128)
         self.set_prop('soc', 9)
         self.assertTrue(self.get(6)[0] & 128)
+
+
+class LM3630A(I2CDevice):
+    device = 'lm3630a'
+    address = 0x36
+
+    def check_defaults(self):
+        self.assertEqual(self.get(0, 16),
+                         bytes.fromhex('c01838 0000 1f1f') + bytes(9))
+        self.assertEqual(self.get(0x1f), b'\x02')
+        self.assertEqual(self.get(0x50), b'\0')
+
+    def test_enable_and_reset(self):
+        self.transfer([], nack=True)
+        self.line('enable', True)
+        self.check_defaults()
+        self.put(0x1f, 0)
+        self.assertEqual(self.get(0x1f), b'\x02')
+        self.put(0x50, 3)
+        self.assertEqual(self.get(0x50), b'\x03')
+        self.put(0x0f, 1)
+        self.check_defaults()
+        self.put(0, 6)
+        self.put(3, 42, 87)
+        self.line('enable', False)
+        self.transfer([], nack=True)
+        self.assertFalse(self.get_prop('bank-a-on'))
+        self.assertFalse(self.get_prop('bank-b-on'))
+        self.line('enable', True)
+        self.check_defaults()
+
+    def test_banks_and_sleep(self):
+        self.line('enable', True)
+        self.put(0x50, 3)
+        self.put(1, 0x18, 0x38)
+        self.put(5, 16, 16)
+        self.put(3, 50, 150)
+        self.assertEqual(self.get(3, 2), bytes(2))
+        self.put(0, self.get(0)[0] & ~0x80)
+        self.assertEqual(self.get(0)[0], 0)
+        self.put(3, 50, 150)
+        self.assertEqual(self.get(3, 4), bytes([50, 150, 16, 16]))
+        self.assertEqual(self.get_prop('bank-a'), 50)
+        self.assertEqual(self.get_prop('bank-b'), 150)
+        for ctrl, a, b in [(0, False, False), (4, True, False),
+                           (2, False, True), (6, True, True),
+                           (7, True, False), (0x86, False, False)]:
+            self.put(0, ctrl)
+            self.assertEqual(self.get_prop('bank-a-on'), a)
+            self.assertEqual(self.get_prop('bank-b-on'), b)
+        self.assertEqual(self.get(0)[0], 0xc6)
+        self.put(3, 0, 0)
+        self.assertEqual(self.get(3, 2), bytes([50, 150]))
