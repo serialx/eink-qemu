@@ -57,6 +57,10 @@ pub struct Readiness {
     pub power_wait: bool,
     boot_failure: Option<String>,
     verdict: Option<Verdict>,
+    /// A startup splash can remain unchanged longer than the quiet period.
+    before_draw: Option<&'static crate::profiles::ScreenReady>,
+    skip_first_draw: bool,
+    draw_after: Option<f64>,
     /// After a reset: ignore lines until the ROM banner of the new boot.
     await_rom: bool,
 }
@@ -109,6 +113,20 @@ impl Readiness {
             self.power_wait = false;
             self.verdict = None;
             self.last_rom = Some(now);
+            self.before_draw = None;
+            self.draw_after = None;
+            self.skip_first_draw = false;
+        }
+        if let Some((_, project)) = line.split_once("app_init: Project name:") {
+            self.before_draw = crate::profiles::first_screen_marker(project.trim());
+        }
+        if let Some(marker) = self.before_draw {
+            // The unbound Seeed guide draws one last progress bar after "UI ready".
+            self.skip_first_draw |= marker.skip_first_draw_if.as_ref().is_some_and(|s| line.contains(s));
+            if line.contains(&marker.before_draw) {
+                self.before_draw = None;
+                self.draw_after = Some(now);
+            }
         }
         if let Some(m) = BOOT_FAILURE.find(line) {
             self.boot_failure.get_or_insert_with(|| format!("the ROM cannot boot the image: {} ({})", m.as_str(), line.trim()));
@@ -181,12 +199,20 @@ impl Readiness {
         }
     }
 
+    /// For callers observing a single screen update. The guide needs both updates.
+    pub fn verdict(&mut self, screen_quiet: Option<f64>, quiet_needed: f64, now: f64) -> Verdict {
+        self.verdict_with_previous(screen_quiet, None, quiet_needed, now)
+    }
+
     /// The verdict so far. `screen_quiet` is how long the screen has been
     /// unchanged since an update that belongs to this boot (None before
     /// one); `now` is host seconds since the run started.
     /// A CrossPoint verdict, once reached, stays: later lines (another
     /// screen) do not change the boot that finished.
-    pub fn verdict(&mut self, screen_quiet: Option<f64>, quiet_needed: f64, now: f64) -> Verdict {
+    /// `previous_update` is the host time of the display event before the last.
+    pub fn verdict_with_previous(
+        &mut self, screen_quiet: Option<f64>, previous_update: Option<f64>, quiet_needed: f64, now: f64,
+    ) -> Verdict {
         if let Some(failure) = &self.boot_failure {
             return Verdict::Failed(failure.clone());
         }
@@ -217,7 +243,11 @@ impl Readiness {
         // After a reset, nothing counts until the new boot's ROM banner.
         // The stock firmware's power gate turned the device off: its quiet
         // screen is not a finished boot.
-        if !self.crosspoint && !self.await_rom && !self.power_wait && rom_quiet && screen_quiet.is_some_and(|q| q >= quiet_needed) {
+        let settled = screen_quiet.is_some_and(|q| {
+            let first = if self.skip_first_draw { previous_update } else { Some(now - q) };
+            q >= quiet_needed && self.draw_after.is_none_or(|t| first.is_some_and(|draw| draw > t))
+        });
+        if !self.crosspoint && !self.await_rom && !self.power_wait && rom_quiet && self.before_draw.is_none() && settled {
             return Verdict::Ready("screen-quiet");
         }
         Verdict::Waiting
@@ -232,6 +262,9 @@ impl Readiness {
         }
         if self.restarts > 2 {
             return format!("the guest rebooted {} times (a boot loop?); see log.txt", self.restarts);
+        }
+        if let Some(marker) = self.before_draw {
+            return format!("waiting for the firmware to start drawing its UI ({})", marker.before_draw);
         }
         if self.crosspoint && self.in_reader {
             let screen = self.screen.as_deref().unwrap_or("a reader");
@@ -249,6 +282,54 @@ impl Readiness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_splash_cannot_finish_boot_before_the_first_ui_draw() {
+        for (project, marker) in [
+            ("I (836) app_init: Project name:     reterminal_template", "I (21721) boot: UI ready (launcher/guide flow done)"),
+            ("I (16933) app_init: Project name:     eegoread_firmware", "I (19658) a4_main: EPD refresh (ui) mode=DU rect=48,56,704,440"),
+        ] {
+            let mut r = Readiness::new();
+            r.feed("ESP-ROM:esp32s3-20210327", 0.0);
+            r.feed(project, 1.0);
+            assert_eq!(r.verdict(Some(33.0), 5.0, 35.0), Verdict::Waiting);
+            r.feed(marker, 35.0);
+            assert_eq!(r.verdict(Some(41.0), 5.0, 43.0), Verdict::Waiting);
+            assert_eq!(r.verdict(None, 5.0, 49.0), Verdict::Waiting);
+            assert_eq!(r.verdict(Some(4.9), 5.0, 53.9), Verdict::Waiting);
+            assert_eq!(r.verdict(Some(5.0), 5.0, 54.0), Verdict::Ready("screen-quiet"));
+            r.feed("ESP-ROM:esp32s3-20210327", 55.0);
+            r.feed(project, 56.0);
+            assert_eq!(r.verdict(Some(6.0), 5.0, 63.0), Verdict::Waiting);
+            r.feed("ESP-ROM:esp32s3-20210327", 64.0);
+            r.feed("I (836) app_init: Project name:     another_project", 65.0);
+            assert_eq!(r.verdict(Some(6.0), 5.0, 72.0), Verdict::Ready("screen-quiet"));
+        }
+    }
+
+    #[test]
+    fn guide_waits_past_the_last_progress_bar() {
+        let mut r = Readiness::new();
+        r.feed("I (835) app_init: Project name:     reterminal_template", 0.5);
+        r.feed("I (20768) app_main: Device bound status: false", 39.0);
+        r.feed("I (20772) boot: UI ready (launcher/guide flow done)", 39.1);
+        assert_eq!(r.verdict_with_previous(Some(6.0), Some(34.0), 5.0, 45.2), Verdict::Waiting);
+        assert_eq!(r.verdict_with_previous(Some(5.0), Some(39.2), 5.0, 53.0), Verdict::Ready("screen-quiet"));
+    }
+
+    #[test]
+    fn a4_counts_refreshes_but_not_power_transitions() {
+        let mut r = Readiness::new();
+        r.feed("[782]   Wait complete:  A4 power-on (10 ms)", 0.7);
+        r.feed("[803]   Wait complete:  A4 refresh (9 ms)", 0.8);
+        r.feed("[819]   Wait complete:  A4 refresh (9 ms)", 1.0);
+        assert_eq!(r.home_at, None);
+        r.feed("[844]   Wait complete:  A4 refresh (10 ms)", 1.5);
+        r.feed("[1361]   Wait complete:  A4 power-off (9 ms)", 1.7);
+        r.feed("[10020] [INF] [MEM] Free: 178596 bytes", 2.0);
+        assert_eq!(r.verdict(None, 5.0, 2.0), Verdict::Ready("home"));
+        assert_eq!(r.home_at, Some(1.5));
+    }
 
     #[test]
     fn home_then_report() {

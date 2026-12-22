@@ -12,6 +12,8 @@
    console lines and screen updates and app.ts ticks it;
    tests/test_readiness.mjs drives it with a fake clock. */
 import crosspoint from '../../profiles/crosspoint.json' with { type: 'json' };
+import seeed from '../../profiles/seeed.json' with { type: 'json' };
+import globalA4 from '../../profiles/eego-global.json' with { type: 'json' };
 import stock from '../../profiles/xteink-stock.json' with { type: 'json' };
 
 const refreshDone = new RegExp(crosspoint.ready.refresh_done);
@@ -46,6 +48,9 @@ export class Readiness {
   private lastRomAt: number | null = null;
   /** The last screen update of this boot. */
   private lastScreenAt: number | null = null;
+  /** A static splash can outlast QUIET_MS. Ignore it until the UI starts drawing. */
+  private beforeDraw: { before_draw: string; skip_first_draw_if?: string } | null = null;
+  private skipFirstDraw = false;
   /** After a reset: nothing counts until the new boot's ROM banner. */
   private awaitRom = false;
   private restarts = 0;
@@ -103,6 +108,8 @@ export class Readiness {
     this.bootSeconds = null;
     this.sdFailed = false;
     this.lastScreenAt = null;
+    this.beforeDraw = null;
+    this.skipFirstDraw = false;
     this.powerWait = false;
     this.decided = false;
     this.settled = false;
@@ -137,6 +144,18 @@ export class Readiness {
           if (!this.failed) this.status(`${this.prefix()} · Restarting…${loop}`);
         }
         this.lastRomAt = this.now();
+      }
+      const project = line.split('app_init: Project name:', 2)[1]?.trim();
+      if (project) {
+        this.beforeDraw = [seeed, globalA4].find(p => p.detect.project === project)?.ready ?? null;
+      }
+      // On the unbound Seeed the first update after "UI ready" still draws the progress bar.
+      if (this.beforeDraw?.skip_first_draw_if && line.includes(this.beforeDraw.skip_first_draw_if)) {
+        this.skipFirstDraw = true;
+      }
+      if (this.beforeDraw && line.includes(this.beforeDraw.before_draw)) {
+        this.beforeDraw = null;
+        this.lastScreenAt = null;
       }
       const refused = bootFailure.exec(line);
       if (refused && !this.failed) {
@@ -219,7 +238,9 @@ export class Readiness {
   screen(blank = false) {
     // A blank panel (before the firmware draws, mid-flash) is not a finished
     // boot: it drops the quiet-screen candidate until something is drawn.
-    if (!this.awaitRom) this.lastScreenAt = blank ? null : this.now();
+    if (this.awaitRom || this.beforeDraw) return;
+    this.lastScreenAt = blank || this.skipFirstDraw ? null : this.now();
+    this.skipFirstDraw = false;
   }
 
   /** Called every second or so: decides a quiet screen, which no event marks. */
@@ -243,7 +264,7 @@ export class Readiness {
       }
       return;
     }
-    if (this.lastScreenAt === null) return;
+    if (this.beforeDraw || this.lastScreenAt === null) return;
     if (now - this.lastScreenAt < QUIET_MS || (this.lastRomAt !== null && now - this.lastRomAt < QUIET_MS)) return;
     this.decided = true;
     this.bootSeconds = Math.max(0, this.lastScreenAt - this.startedAt) / 1000;

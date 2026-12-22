@@ -1,5 +1,9 @@
 {
   "name": "Seeed reTerminal Sticky",
+  "ready": {
+    "before_draw": "boot: UI ready (launcher/guide flow done)",
+    "skip_first_draw_if": "app_main: Device bound status: false"
+  },
   "detect": { "project": "reterminal_template", "version": "1.2.0" },
   "nvs_seed": {
     "machines": ["sticky"],
