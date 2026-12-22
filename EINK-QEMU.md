@@ -1270,9 +1270,10 @@ Both cores run at once on the chip, but switching cores in QEMU just
 as Espressif’s I²C driver signals completion can let the other core read
 the buffer before the driver copies the received bytes.
 On A4 and Sticky, a core handling an interrupt or masking interrupts
-can extend its turn by up to 30 µs (`irq-grace-ns=30000`), after which
-the active cores alternate in 2 µs turns until both leave their critical
-sections. X4 Pro and Picco keep the original turns (`irq-grace-ns=0`).
+can extend its turn by up to 30 µs (`irq-grace-ns=30000`). If the extension
+runs out, the active cores alternate in 2 µs turns until both leave their
+critical sections or about 1 ms of guest time elapses, whichever comes first.
+X4 Pro and Picco keep the original turns (`irq-grace-ns=0`).
 
 ## Hardware to model (X4 Pro pin map, from freeink-sdk BoardConfig.h `XTEINK_X4_PRO`)
 
