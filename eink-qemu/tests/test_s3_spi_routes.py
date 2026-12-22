@@ -157,3 +157,10 @@ class StickyRoutes(boot.StockBootHarness):
         before = self.read(GPIO + 0x3c) & CS
         self.write(GPIO + 8, CS)
         self.assertEqual(self.read(GPIO + 0x3c) & CS, before)
+
+    def test_strap_pad_reset_configuration(self):
+        # TRM Table 6.12-1, reset code 2 on both strapping pads.
+        for pin in (45, 46):
+            with self.subTest(pin=pin):
+                mux = self.read(MUX + 4 * (pin + 1))
+                self.assertEqual(mux & 0x380, 0x280)  # IE and WPD, no WPU
