@@ -1304,7 +1304,7 @@ typedef struct XteinkPins {
     int key_pins[7]; /* Up, Down, Power, Back, Confirm, Left, Right */
 } XteinkPins;
 
-/* Both S3 Xteinks use GPSPI2 and bit-bang the ID read on MOSI. */
+/* Firmware reads the panel ID on MOSI through GPSPI2 or by bit-banging. */
 static void xteink_board_init(Esp32s3SocState *ss, DeviceState *spi2)
 {
     static const XteinkPins pro = {
@@ -1321,6 +1321,7 @@ static void xteink_board_init(Esp32s3SocState *ss, DeviceState *spi2)
     DeviceState *panel = qdev_new(machine->x4_panel);
     bool ultrachip = strcmp(machine->x4_panel, "ssd1677") != 0;
     qemu_irq busy = qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, pins->busy);
+    qemu_irq sda = qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 11);
     DeviceState *keys = qdev_new(pins->keys);
     DeviceState *i2c0 = DEVICE(object_resolve_path_component(OBJECT(ss), "i2c0"));
     I2CBus *i2c = I2C_BUS(qdev_get_child_bus(i2c0, "i2c"));
@@ -1338,16 +1339,12 @@ static void xteink_board_init(Esp32s3SocState *ss, DeviceState *spi2)
                                 qdev_get_gpio_in_named(panel, "rst", 0));
     qdev_connect_gpio_out_named(panel, "busy", 0, busy);
     qemu_set_irq(busy, ultrachip);
-    if (ultrachip) {
-        qemu_irq sda = qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 11);
-
-        qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 12,
-                                    qdev_get_gpio_in_named(panel, "sclk", 0));
-        qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 11,
-                                    qdev_get_gpio_in_named(panel, "sda", 0));
-        qdev_connect_gpio_out_named(panel, "sda-out", 0, sda);
-        qemu_irq_raise(sda);
-    }
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 12,
+                                qdev_get_gpio_in_named(panel, "sclk", 0));
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 11,
+                                qdev_get_gpio_in_named(panel, "sda", 0));
+    qdev_connect_gpio_out_named(panel, "sda-out", 0, sda);
+    qemu_irq_raise(sda);
 
     object_property_add_child(qdev_get_machine(), pins->keys, OBJECT(keys));
     for (int k = 0; k < pins->num_keys; k++) {

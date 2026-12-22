@@ -5,6 +5,8 @@ import unittest
 
 boot = import_module('eink-qemu.tests.test_x4pro_boot')
 GPIO = 0x60004000
+SPI2 = 0x60024000
+CS, DC, CLK, SDA, RST, BUSY = (1 << pin for pin in (13, 14, 12, 11, 10, 18))
 RTC = 0x60008000
 I2C = 0x60013000
 PINS = dict(up=0, down=7, back=9, confirm=8, left=5, right=2, power=3)
@@ -138,28 +140,78 @@ class Panel(boot.StockBootHarness):
     model = 'uc8279-68'
     version = 0x000f680100
 
-    def test_probe(self):
-        panel = '/machine/peripheral/panel'
-        self.assertEqual(self.qmp('qom-get', path=panel, property='type'), self.model)
-        self.assertFalse(self.qmp('qom-get', path=panel, property='busy'))
-        cs, dc, clk, sda = 1 << 13, 1 << 14, 1 << 12, 1 << 11
-        self.write(GPIO + 4, cs | dc)
-        self.write(GPIO + 0x20, cs | dc | clk | sda)
-        self.assertEqual(bool(self.read(GPIO + 0x3c) & (1 << 18)),
-                         self.model != 'ssd1677')
-        self.write(GPIO + 12, cs | dc)
+    def setUp(self):
+        super().setUp()
+        self.write(GPIO + 4, CS | DC | RST)
+        self.write(GPIO + 0x20, CS | DC | RST | CLK)
+        self.write(GPIO + 12, CS | DC)
+
+    def prop(self, name):
+        return self.qmp('qom-get', path='/machine/peripheral/panel', property=name)
+
+    def check_busy(self, active):
+        self.assertEqual(self.prop('busy'), active)
+        level = active if self.model == 'ssd1677' else not active
+        self.assertEqual(bool(self.read(GPIO + 0x3c) & BUSY), level)
+
+    def gpio_command(self, command):
+        self.write(GPIO + 0x24, SDA)
         for bit in range(7, -1, -1):
-            self.write(GPIO + (8 if 0x70 & (1 << bit) else 12), sda)
-            self.write(GPIO + 8, clk)
-            self.write(GPIO + 12, clk)
-        self.write(GPIO + 8, dc)
-        self.write(GPIO + 0x28, sda)  # release MOSI
+            self.write(GPIO + (8 if command & (1 << bit) else 12), SDA)
+            self.write(GPIO + 8, CLK)
+            self.write(GPIO + 12, CLK)
+        self.write(GPIO + 8, DC)
+        self.write(GPIO + 0x28, SDA)  # release MOSI
+
+    def gpio_read(self, command, size):
+        self.gpio_command(command)
         value = 0
-        for _ in range(40):
-            self.write(GPIO + 8, clk)
-            value = (value << 1) | bool(self.read(GPIO + 0x3c) & sda)
-            self.write(GPIO + 12, clk)
-        self.assertEqual(value, self.version)
+        for _ in range(size * 8):
+            self.write(GPIO + 8, CLK)
+            value = (value << 1) | bool(self.read(GPIO + 0x3c) & SDA)
+            self.write(GPIO + 12, CLK)
+        return value
+
+    def test_probe(self):
+        self.assertEqual(self.prop('type'), self.model)
+        self.check_busy(False)
+        self.assertEqual(self.gpio_read(0x70, 5), self.version)
+
+    def spi(self, value, size=1, read=False):
+        self.write(SPI2 + 0x0c, 39 << 12)  # 80 MHz / 40
+        self.write(SPI2 + 0x10, (1 << 17) | (1 << (28 if read else 27)))  # SIO
+        self.write(SPI2 + 0x98, value)
+        self.write(SPI2 + 0x1c, size * 8 - 1)
+        self.write(SPI2, 1 << 24)  # CMD.USR
+        # 4 us per byte, two extra clocks and 650 ns transaction overhead.
+        self.command(f'clock_step {4000 * size + 1649}')
+        self.assertTrue(self.read(SPI2) & (1 << 24))
+        self.command('clock_step 1')
+        self.assertFalse(self.read(SPI2) & (1 << 24))
+        if read:
+            return self.read(SPI2 + 0x98).to_bytes(4, 'little')[:size]
+
+    def test_gpspi2_probe(self):
+        self.spi(0x70)
+        self.write(GPIO + 8, DC)
+        self.assertEqual(self.spi(0, 3, read=True), self.version.to_bytes(5, 'big')[:3])
+
+    def test_reset(self):
+        if self.model == 'ssd1677':
+            self.gpio_command(0x12)  # SWRESET
+            self.check_busy(True)
+            self.command('clock_step 1999999')
+            self.check_busy(True)
+            self.command('clock_step 1')
+        else:
+            self.spi(0x12)  # DRF
+            self.check_busy(True)
+            self.write(GPIO + 12, RST)
+            self.check_busy(False)
+            self.write(GPIO + 8, RST)
+            self.command('clock_step 3000000000')
+        self.check_busy(False)
+        self.assertEqual(self.prop('refreshes'), 0)
 
 
 class UC8179(Panel):
@@ -176,6 +228,10 @@ class SSD1677(Panel):
     machine = 'x4c,panel=ssd1677'
     model = 'ssd1677'
     version = 0xffffffffff
+
+    def test_gpio_id(self):
+        # Unlike 0x70, this read distinguishes a driven bus from a pull-up.
+        self.assertEqual(self.gpio_read(0x2e, 5), 0xcafe001677)
 
 
 @unittest.skipUnless(boot.QEMU.exists(), 'build Xtensa QEMU first')
