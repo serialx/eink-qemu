@@ -48,3 +48,17 @@ class StickyBackupRegisters(boot.StockBootHarness):
         pending(1)
         self.write(BASE + 0x28, 1)
         pending(0)
+
+    def test_config_reset_and_read_only_fields(self):
+        # S3 peri_backup_reg.h specifies a timeout of 50 and burst limit 8.
+        expected = (50 << 9) | (8 << 4)
+        with self.subTest('reset'):
+            self.assertEqual(self.read(BASE), expected)
+        with self.subTest('flow error'):
+            self.write(BASE, 7)
+            self.assertEqual(self.read(BASE) & 7, 0)
+        with self.subTest('masked status'):
+            self.write(BASE + 0x20, 3)
+            self.assertEqual(self.read(BASE + 0x20), 0)
+        with self.subTest('date'):
+            self.assertEqual(self.read(BASE + 0xfc) & 0xfffffff, 0x2012300)
