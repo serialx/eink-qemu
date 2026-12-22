@@ -88,28 +88,43 @@ static int gpio_signal(ESP32S3GPIOState *s, int pin)
     return -1;
 }
 
-bool esp32s3_gpio_spi_output(ESP32S3GPIOState *s, int host, Esp32s3SpiBus *bus)
+bool esp32s3_gpio_spi_output(ESP32S3GPIOState *s, int host, Esp32s3SpiBus *bus,
+                             uint8_t *invert)
 {
     int clk = host ? 66 : 101;
 
+    *invert = extract32(s->mux[bus->mosi], 12, 3) == 1 &&
+              (s->out_sel[bus->mosi] & BIT(9)) ? 0xff : 0;
     return gpio_signal(s, bus->clk) == clk &&
            gpio_signal(s, bus->mosi) == clk + 2;
 }
 
-bool esp32s3_gpio_spi_input(ESP32S3GPIOState *s, int host, int pin,
-                            bool sio)
+/* A constant source has no matching pad. Unconnected SPI inputs float high. */
+int esp32s3_gpio_spi_input(ESP32S3GPIOState *s, int host, bool sio,
+                           uint8_t *idle, uint8_t *invert)
 {
     int signal = (host ? 67 : 102) + sio;
     uint32_t sel = s->in_sel[signal];
 
-    if (pin < 0) {
-        return false;
-    }
+    *idle = 0xff;
+    *invert = 0;
     if (sel & BIT(7)) {
-        return (sel & 63) == pin && extract32(s->mux[pin], 12, 3) == 1;
+        int pin = sel & 63;
+
+        *invert = sel & BIT(6) ? 0xff : 0;
+        *idle = (pin == 0x3c ? 0 : 0xff) ^ *invert;
+        if (pin < ESP32S3_GPIO_COUNT && extract32(s->mux[pin], 12, 3) == 1) {
+            return pin;
+        }
+    } else if (!host) {
+        for (int pin = sio ? 11 : 13; pin <= 37; pin += 24) {
+            if (extract32(s->mux[pin], 12, 3) != 1 &&
+                gpio_signal(s, pin) == signal) {
+                return pin;
+            }
+        }
     }
-    return !host && gpio_signal(s, pin) == signal &&
-           extract32(s->mux[pin], 12, 3) != 1;
+    return -1;
 }
 
 static uint64_t gpio_output(ESP32S3GPIOState *s)

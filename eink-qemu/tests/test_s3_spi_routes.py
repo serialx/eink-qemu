@@ -58,6 +58,11 @@ class StickyRoutes(boot.StockBootHarness):
         self.exchange(MOSI | SIO, 0x70)
         self.write(GPIO + 8, DC)
         self.assertEqual(self.exchange(MISO | SIO), 7)
+        self.write(GPIO + 0x0c, DC)
+        self.exchange(MOSI | SIO, 0x70)
+        self.write(GPIO + 8, DC)
+        self.input(103, 14 | 64)
+        self.assertEqual(self.exchange(MISO | SIO), 7 ^ 255)
 
     def test_released_miso_reads_high(self):
         self.input(102, 12)

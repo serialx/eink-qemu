@@ -138,55 +138,56 @@ static void gpspi_shift(Esp32s3GpspiState *s)
     uint32_t u1 = s->regs[R_USER1 / 4];
     uint32_t u2 = s->regs[R_USER2 / 4];
     uint32_t addr = s->regs[R_ADDR / 4];
-    bool received = false;
+    bool sio = (user & USER_SIO) && !(user & USER_DOUTDIN);
     uint8_t *rx = s->rx_buf;
+    uint8_t idle, in_xor;
+    int source = esp32s3_gpio_spi_input(s->gpio, s->spi3, sio, &idle, &in_xor);
+
+    memset(rx, idle, s->transfer_bytes);
 
     for (int n = 0; n < s->gpio->num_spi; n++) {
         Esp32s3SpiBus *pins = &s->gpio->spi[n];
         SSIBus *bus = pins->bus;
 
-        if (!esp32s3_gpio_spi_output(s->gpio, s->spi3, pins) ||
+        uint8_t out_xor;
+
+        if (!esp32s3_gpio_spi_output(s->gpio, s->spi3, pins, &out_xor) ||
             !gpspi_selected(bus)) {
             continue;
         }
         if (user & USER_COMMAND) {
             for (int b = 0; b <= (u2 >> 28); b += 8) {
-                ssi_transfer(bus, (u2 >> b) & 0xff);
+                ssi_transfer(bus, ((u2 >> b) & 0xff) ^ out_xor);
             }
         }
         if (user & USER_ADDR) {
             for (int b = 0; b <= (u1 >> 27); b += 8) {
-                ssi_transfer(bus, (addr >> (24 - b)) & 0xff);
+                ssi_transfer(bus, ((addr >> (24 - b)) & 0xff) ^ out_xor);
             }
         }
         if (user & USER_DUMMY) {
             for (int b = 0; b < ((u1 & 255) + 1) / 8; b++) {
-                ssi_transfer(bus, 0xff);
+                ssi_transfer(bus, 0xff ^ out_xor);
             }
         }
         if (gpspi_half_duplex(user)) {
             for (int i = 0; i < s->transfer_bytes; i++) {
-                ssi_transfer(bus, s->transfer_buf[i]);
+                ssi_transfer(bus, s->transfer_buf[i] ^ out_xor);
             }
         }
-        bool sio = (user & USER_SIO) && !(user & USER_DOUTDIN);
-        int pin = sio ? pins->mosi : pins->miso;
-        bool input = esp32s3_gpio_spi_input(s->gpio, s->spi3, pin, sio);
+        bool input = source >= 0 && source == (sio ? pins->mosi : pins->miso);
         bool tx = (user & USER_MOSI) && !gpspi_half_duplex(user);
 
         for (int i = 0; i < s->transfer_bytes; i++) {
-            uint8_t byte = ssi_transfer(bus, tx ? s->transfer_buf[i] : 0xff);
+            uint8_t byte = tx ? s->transfer_buf[i] : 0xff;
+            uint8_t data = ssi_transfer(bus, byte ^ out_xor);
+
             if (input) {
-                rx[i] = byte;
+                rx[i] = data ^ in_xor;
             }
         }
-        received |= input;
     }
-    if (received) {
-        memcpy(s->transfer_buf, rx, s->transfer_bytes);
-    } else {
-        memset(s->transfer_buf, 0xff, s->transfer_bytes);
-    }
+    memcpy(s->transfer_buf, rx, s->transfer_bytes);
     gpspi_cs(s, s->regs[R_MISC / 4] & CS_KEEP_ACTIVE);
 }
 
