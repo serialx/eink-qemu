@@ -15,6 +15,22 @@ use std::sync::LazyLock;
 /// A later release may rename its UI marker. Fall back only after this long without a draw.
 const MISSING_MARKER_QUIET_S: f64 = 120.0;
 
+/// Clock redraws on EEGOREAD China can defeat the normal host-time wait.
+/// Count consecutive guest time on the same nonblank screen instead.
+#[derive(Default)]
+pub(super) struct GuestQuiet(Option<(u64, i64)>);
+
+impl GuestQuiet {
+    pub(super) fn settled(&mut self, updates: u64, now_ms: i64, limit_s: f64) -> bool {
+        let (last, start) = *self.0.get_or_insert((updates, now_ms));
+        if last != updates || now_ms < start {
+            self.0 = Some((updates, now_ms));
+            return false;
+        }
+        (now_ms - start) as f64 >= limit_s * 1000.0
+    }
+}
+
 /// The ESP ROM or second-stage bootloader refusing the image.
 static BOOT_FAILURE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"No bootable app partitions|invalid segment length|Image hash failed|Failed to verify app image|invalid magic byte|Checksum failure|ota data partition invalid and no factory").unwrap()
@@ -251,7 +267,11 @@ impl Readiness {
                 return q >= quiet_needed.max(MISSING_MARKER_QUIET_S);
             }
             let first = if self.skip_first_draw { previous_update } else { Some(now - q) };
-            q >= quiet_needed && self.draw_after.is_none_or(|t| first.is_some_and(|draw| draw > t))
+            // The progress frame can precede the marker. Allow one persistent
+            // post-marker frame in case it is already the language page.
+            q >= quiet_needed && self.draw_after.is_none_or(|t| {
+                first.is_some_and(|draw| draw > t) || (self.skip_first_draw && now - q > t && q >= 20.0)
+            })
         });
         if !self.crosspoint && !self.await_rom && !self.power_wait && rom_quiet && settled {
             return Verdict::Ready("screen-quiet");
@@ -324,6 +344,26 @@ mod tests {
             assert_eq!(r.verdict(Some(120.0), 150.0, 260.01), Verdict::Waiting);
             assert_eq!(r.verdict(Some(120.0), 5.0, 260.01), Verdict::Ready("screen-quiet"));
         }
+    }
+
+    #[test]
+    fn library_settles_before_the_next_clock_redraw() {
+        let mut quiet = GuestQuiet::default();
+        assert!(!quiet.settled(1, 0, 20.0));
+        assert!(!quiet.settled(2, 12000, 20.0));
+        assert!(!quiet.settled(2, 31999, 20.0));
+        assert!(quiet.settled(2, 32000, 20.0));
+        assert!(!quiet.settled(3, 60000, 20.0));
+    }
+
+    #[test]
+    fn guide_progress_can_precede_marker() {
+        let mut r = Readiness::new();
+        r.feed("app_init: Project name: reterminal_template", 0.5);
+        r.feed("app_main: Device bound status: false", 38.9);
+        r.feed("boot: UI ready (launcher/guide flow done)", 39.005);
+        assert_eq!(r.verdict_with_previous(Some(19.99), Some(39.0), 5.0, 63.99), Verdict::Waiting);
+        assert_eq!(r.verdict_with_previous(Some(20.0), Some(39.0), 5.0, 64.0), Verdict::Ready("screen-quiet"));
     }
 
     #[test]

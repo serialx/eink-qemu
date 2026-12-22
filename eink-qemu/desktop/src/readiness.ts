@@ -53,6 +53,7 @@ export class Readiness {
   /** A static splash can outlast QUIET_MS. Ignore it until the UI starts drawing. */
   private beforeDraw: { before_draw: string; skip_first_draw_if?: string } | null = null;
   private skipFirstDraw = false;
+  private possibleGuide = false;
   /** After a reset: nothing counts until the new boot's ROM banner. */
   private awaitRom = false;
   private restarts = 0;
@@ -112,6 +113,7 @@ export class Readiness {
     this.lastScreenAt = null;
     this.beforeDraw = null;
     this.skipFirstDraw = false;
+    this.possibleGuide = false;
     this.powerWait = false;
     this.decided = false;
     this.settled = false;
@@ -241,10 +243,10 @@ export class Readiness {
     // A blank panel (before the firmware draws, mid-flash) is not a finished
     // boot: it drops the quiet-screen candidate until something is drawn.
     if (this.awaitRom) return;
-    if (!this.beforeDraw && this.skipFirstDraw) {
-      this.skipFirstDraw = false;
-      return;
-    }
+    // The final progress frame can arrive just before the UI marker.
+    // In that case the first frame after it is already the language page.
+    this.possibleGuide = !this.beforeDraw && this.skipFirstDraw;
+    if (this.possibleGuide) this.skipFirstDraw = false;
     this.lastScreenAt = blank ? null : this.now();
   }
 
@@ -270,7 +272,7 @@ export class Readiness {
       return;
     }
     if (this.lastScreenAt === null) return;
-    const quietNeeded = this.beforeDraw ? MISSING_MARKER_QUIET_MS : QUIET_MS;
+    const quietNeeded = this.beforeDraw ? MISSING_MARKER_QUIET_MS : this.possibleGuide ? 20_000 : QUIET_MS;
     if (now - this.lastScreenAt < quietNeeded || (this.lastRomAt !== null && now - this.lastRomAt < QUIET_MS)) return;
     this.decided = true;
     this.bootSeconds = Math.max(0, this.lastScreenAt - this.startedAt) / 1000;

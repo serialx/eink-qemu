@@ -1126,6 +1126,8 @@ impl Runner {
         match &step.kind {
             Kind::Ready { timeout } => {
                 let limit = timeout.unwrap_or(self.opts.ready_timeout);
+                let guest_limit = self.session.guest_quiet_s();
+                let mut guest_quiet = readiness::GuestQuiet::default();
                 let started = Instant::now();
                 loop {
                     let readiness = &mut self.readiness;
@@ -1148,7 +1150,17 @@ impl Runner {
                     // A device in deep sleep is not ready, whatever its last boot
                     // decided: it is ready again after its next boot.
                     let previous = screen.previous_update.map(|t| t.duration_since(self.events.started).as_secs_f64());
-                    let verdict = match self.readiness.verdict_with_previous(quiet, previous, self.opts.ready_quiet, now) {
+                    let mut needed = self.opts.ready_quiet;
+                    if let Some(limit) = guest_limit {
+                        if quiet.is_none() {
+                            guest_quiet = readiness::GuestQuiet::default();
+                        } else if let Some(ms) = self.clock.now_ms().await {
+                            if guest_quiet.settled(screen.updates, ms, limit) {
+                                needed = 0.0;
+                            }
+                        }
+                    }
+                    let verdict = match self.readiness.verdict_with_previous(quiet, previous, needed, now) {
                         Verdict::Ready(_) if asleep => Verdict::Waiting,
                         verdict => verdict,
                     };

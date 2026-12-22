@@ -200,6 +200,7 @@ impl CrossPoint {
 #[derive(Deserialize)]
 pub(crate) struct LaunchProfile {
     pub touch_map: String,
+    pub guest_quiet_s: Option<f64>,
     #[serde(default)]
     pub machine_options: BTreeMap<String, String>,
 }
