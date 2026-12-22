@@ -54,8 +54,18 @@ class StickyTouch(Touch):
                          bytes.fromhex('4d 01 a6 02 20 00 00 00'))
         self.assertEqual(self.transfer(0x5d, [0x81, 0x46], 4),
                          bytes.fromhex('e0 01 20 03'))
+        self.transfer(0x5d, [0x80, 0x48, 0xc0, 3, 0x40, 6])
         self.transfer(0x5d, [0x81, 0, 1])
         self.assertEqual(self.transfer(0x5d, [0x81, 0], 1), bytes(1))
+
+        self.transfer(0x5d, [0x81, 0x4e, 0])
+        self.assertEqual(self.transfer(0x5d, [0x81, 0x50], 4),
+                         bytes.fromhex('9a 02 4c 05'))
+        self.command(f'set_irq_in {self.path} power 0 0')
+        self.transfer(0x5d, nack=True)
+        self.command(f'set_irq_in {self.path} power 0 1')
+        self.assertEqual(self.transfer(0x5d, [0x81, 0x50], 4),
+                         bytes.fromhex('4d 01 a6 02'))
 
     def test_reset_sleep_and_doze(self):
         def wire(name, level):
