@@ -60,6 +60,7 @@ static vaddr xtensa_cpu_get_pc(CPUState *cs)
 static TCGTBCPUState xtensa_get_tb_cpu_state(CPUState *cs)
 {
     CPUXtensaState *env = cpu_env(cs);
+    XtensaCPU *cpu = env_archcpu(env);
     uint32_t flags = 0;
     uint64_t cs_base = 0;
 
@@ -122,6 +123,10 @@ static TCGTBCPUState xtensa_get_tb_cpu_state(CPUState *cs)
     }
     if (env->yield_needed) {
         flags |= XTENSA_TBFLAG_YIELD;
+    }
+    /* Keep a translation for each clock rate used by dynamic scaling. */
+    if (cpu->cost_clock_scaling) {
+        cs_base |= (uint64_t)cpu->cost_cpu_hz << XTENSA_CSBASE_COST_HZ_SHIFT;
     }
 
     return (TCGTBCPUState){
