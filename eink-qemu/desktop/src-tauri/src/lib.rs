@@ -386,7 +386,7 @@ async fn choose_firmware(app: &App, path: PathBuf) -> Result<Setup, AppError> {
         let before = settings.recent.iter().find(|r| r.firmware == path).cloned();
         let remembered = before.as_ref().map(|r| r.device.as_str());
         if let Some(chip) = chip {
-            settings.device = chip.device(&path, remembered).to_string();
+            settings.device = chip.device(&path, remembered, image.len()).to_string();
         } else if let Some(device) = remembered.filter(|&d| d != "auto") {
             settings.device = device.to_string();
         }

@@ -27,11 +27,14 @@ impl Chip {
         }
     }
 
-    /// A saved choice wins; otherwise only the filename can hint at a board.
-    pub fn device(self, path: &Path, remembered: Option<&str>) -> &'static str {
+    /// A saved choice wins, followed by flash capacity and filename hints.
+    pub fn device(self, path: &Path, remembered: Option<&str>, size: usize) -> &'static str {
         let devices = self.devices();
         if let Some(device) = devices.iter().find(|&&d| Some(d) == remembered) {
             return device;
+        }
+        if self == Self::S3 && size > crate::flash::FLASH_SIZE {
+            return "sticky";
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let tokens: Vec<_> = name.split(|c: char| !c.is_ascii_alphanumeric()).collect();
@@ -177,8 +180,16 @@ mod tests {
             (Chip::C3, "x4.bin", Some("picco"), "x4"),
             (Chip::C3, "x4.bin", Some("auto"), "x4"),
         ] {
-            assert_eq!(chip.device(Path::new(path), remembered), expected, "{chip:?} {path} {remembered:?}");
+            assert_eq!(chip.device(Path::new(path), remembered, 0), expected, "{chip:?} {path} {remembered:?}");
         }
+    }
+
+    #[test]
+    fn large_s3_image_takes_precedence_over_filename() {
+        let path = Path::new("picco.bin");
+        assert_eq!(Chip::S3.device(path, None, 16 << 20), "picco");
+        assert_eq!(Chip::S3.device(path, None, (16 << 20) + 1), "sticky");
+        assert_eq!(Chip::S3.device(path, Some("x4pro"), 32 << 20), "x4pro");
     }
 
     #[test]
@@ -197,7 +208,7 @@ mod tests {
                         let path = format!("{prefix}{}.bin", row[0]);
                         let remembered = remembered.as_deref();
                         let expected = remembered.filter(|d| chip.devices().contains(d)).unwrap_or(&row[index + 1]);
-                        assert_eq!(chip.device(Path::new(&path), remembered), expected, "{chip:?} {path} {remembered:?}");
+                        assert_eq!(chip.device(Path::new(&path), remembered, 0), expected, "{chip:?} {path} {remembered:?}");
                     }
                 }
             }

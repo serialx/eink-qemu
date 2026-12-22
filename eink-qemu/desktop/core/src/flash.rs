@@ -507,14 +507,16 @@ pub fn make_flash(source: &Path, machine: Option<&str>) -> Result<Flash, String>
 /// `make_flash` with a partition table (CSV or binary) for an app or build
 /// directory instead of the bundled or the build's own.
 pub fn make_flash_with(source: &Path, machine: Option<&str>, partitions: Option<&Path>) -> Result<Flash, String> {
-    let pick = |chip: u16, path: &Path| machine.unwrap_or_else(|| Chip::from_id(chip).unwrap().device(path, None)).to_string();
+    let pick = |chip: u16, path: &Path, size: usize| {
+        machine.unwrap_or_else(|| Chip::from_id(chip).unwrap().device(path, None, size)).to_string()
+    };
     let given = |board: &str| partitions.map(|p| read_partition_file_for(p, flash_size(board))).transpose();
     let given_name = || partitions.map(|p| format!("from {}", p.display())).unwrap_or_default();
     if source.is_dir() {
         let (app_path, boot, table_path) = build_files(source)?;
         let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
         let (app, boot) = (read(&app_path)?, read(&boot)?);
-        let board = pick(detect_chip(&app, machine)?, &app_path);
+        let board = pick(detect_chip(&app, machine)?, &app_path, app.len());
         let (table, partitions) = match given(&board)? {
             Some(table) => (table, given_name()),
             None => (read(&table_path)?, format!("the build's {}", table_path.file_name().unwrap_or_default().to_string_lossy())),
@@ -532,14 +534,7 @@ pub fn make_flash_with(source: &Path, machine: Option<&str>, partitions: Option<
     } else {
         detect_chip(&data, machine)?
     };
-    let board = if data.len() > FLASH_SIZE && machine.is_none() {
-        if chip != 9 {
-            return Err("firmware exceeds 16 MiB flash on ESP32-C3".into());
-        }
-        "sticky".to_string()
-    } else {
-        pick(chip, source)
-    };
+    let board = pick(chip, source, data.len());
     let capacity = flash_size(&board);
     if data.len() > capacity {
         return Err(format!("firmware exceeds {} MiB flash on {board}", capacity >> 20));
