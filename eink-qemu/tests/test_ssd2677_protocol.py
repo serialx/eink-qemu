@@ -118,6 +118,13 @@ class Panel(Qtest):
 
 @unittest.skipUnless(XTENSA.exists(), 'build qemu-system-xtensa first')
 class StickyPanels(unittest.TestCase):
+    def test_ssd2677_psr_shutdown_disables_power_on(self):
+        q = Panel(self)
+        q.send(0, 0x2d, 9)  # SHD_N clear
+        q.advance(2000000)
+        q.send(4)
+        self.assertFalse(q.prop('busy'))
+
     def test_identity_gpio_and_spi(self):
         for model, revision in [('ssd1677', [255]), ('ssd2677', [7, 1, 1])]:
             with self.subTest(model=model):
