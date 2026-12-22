@@ -11,7 +11,7 @@ import globalA4 from '../../profiles/eego-global.json' with { type: 'json' };
 import china from '../../profiles/eego-china.json' with { type: 'json' };
 import type { AttachHandlers, Backend, DropHandlers, FileRef, Screen } from './backend';
 import { firmwareStore, type KeptFirmware } from './firmware-store';
-import { deviceOf, machines as MACHINES, screenSize, shortNames } from './devices';
+import { devicesOf, selectedDevice, machines as MACHINES, screenSize, shortNames } from './devices';
 import { forwardKeyboard } from './keyboard';
 import {
   AppError, type CardInfo, type FirmwareInfo, type MadeCard, type SdListing, type SessionInfo,
@@ -176,8 +176,8 @@ async function useFile(file: File, keep = true): Promise<Setup> {
   const head = new Uint8Array(await file.slice(0, HEAD).arrayBuffer());
   const info = { ...describeFirmware(file.name, file.size, head, file.lastModified || null), path: keptId(file) };
   const remembered = recent.find((r) => r.id === info.path)?.device;
-  const selected = remembered && remembered !== 'auto' ? remembered : FlashImage.imageRecord(head).machine ?? undefined;
-  settings.device = deviceOverride ?? deviceOf(info.chip, file.name, selected, file.size) ?? 'auto';
+  const saved = remembered && remembered !== 'auto' && devicesOf(info.chip).includes(remembered) ? remembered : 'auto';
+  settings.device = selectedDevice(deviceOverride ?? saved, info, head) ?? 'auto';
   firmware = { source: { kind: 'file', file }, info, bytes: null };
   if (keep) {
     // The list changes now; the copy is kept in the background.
@@ -615,7 +615,7 @@ export const browser: Backend = {
         const bytes = await fetchBytes(flash);
         const name = flash.split('/').pop() || flash;
         firmware = { source: { kind: 'url', url: flash }, info: describeFirmware(name, bytes.length, bytes.subarray(0, HEAD), null), bytes };
-        settings.device = deviceOverride ?? deviceOf(firmware.info.chip, name, FlashImage.imageRecord(bytes).machine ?? undefined, bytes.length) ?? 'auto';
+        settings.device = selectedDevice(deviceOverride ?? 'auto', firmware.info, bytes) ?? 'auto';
       } catch (error) { problems.push(`Firmware: ${errorMessage(error)}`); }
     } else if (recent.length) {
       // The firmware last chosen in this browser, ready for Start.
