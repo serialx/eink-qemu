@@ -288,3 +288,24 @@ class X3Gauge(import_module('eink-qemu.tests.test_x4_boot').C3PanelFixture):
         self.send(0, 0x30)
         self.assertEqual(self.word(0x3a), 6)
         self.assertEqual(self.word(0x3c), 700)
+
+
+class StickyGauge(SensorBus):
+    machine = 'sticky'
+    flash_size = 32 << 20
+
+    def test_charge_current(self):
+        def current():
+            data = self.transfer(0x55, [0x0c], 2)
+            return int.from_bytes(data, 'little', signed=True)
+
+        self.write(0x6000402c, 1 << 7)  # GPIO39, active-low charger enable
+        self.assertLess(current(), 0)
+        self.qmp('qom-set', path='/machine', property='external-power', value=True)
+        self.assertGreater(current(), 0)
+        self.write(0x60004014, 1 << 7)
+        self.assertLess(current(), 0)
+        self.write(0x60004018, 1 << 7)
+        self.assertGreater(current(), 0)
+        self.qmp('qom-set', path='/machine', property='external-power', value=False)
+        self.assertLess(current(), 0)
