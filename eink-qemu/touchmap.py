@@ -21,8 +21,11 @@ def inspect_flash(path):
     chip = 5 if header[12:13] == b"\x05" else 9
     if size > 16 << 20 and chip == 5 and header[:1] == b"\xe9":
         sys.exit("ESP32-C3 flash cannot exceed 16 MiB.")
-    recorded, offline = image_record(header)
     explicit = os.environ.get("X4MACHINE")
+    try:
+        recorded, offline = image_record(header, check_chip=not explicit)
+    except ValueError as exc:
+        sys.exit(str(exc))
     machine = explicit or recorded or device(path, chip, size)
     if explicit and recorded and recorded != explicit:
         print(f"warning: image suggests {recorded}, using X4MACHINE={explicit}", file=sys.stderr)

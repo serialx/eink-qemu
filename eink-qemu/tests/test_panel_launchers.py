@@ -91,6 +91,29 @@ class PanelLaunchers(unittest.TestCase):
                     self.assertFalse(Path(str(flash) + '.run').exists(), 'bad chip reached launch')
                     self.assertRegex(result.stderr, 'C3|16 MiB|x4')
 
+    def test_wrong_chip_record_stops_launch_before_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            flash, sd = root / 'flash.bin', root / 'sd.img'
+            sd.touch()
+            env = {k: v for k, v in os.environ.items() if not k.startswith('X4')}
+            scripts = ROOT / 'eink-qemu'
+            for chip, board, name in [(5, 'x4pro', 'ESP32-C3'), (9, 'x4', 'ESP32-S3')]:
+                with flash.open('wb') as f:
+                    f.write(b'\xe9' + bytes(11) + bytes([chip]))
+                    f.seek(0x8c00)
+                    f.write(f'eink-qemu machine={board}\n'.encode())
+                    f.truncate(16 << 20)
+                for cmd in (['sh', scripts / 'run.sh', flash, sd],
+                            ['bash', scripts / 'wasm/run-node.sh', flash, sd],
+                            ['python3', scripts / 'drive.py', flash, sd, root / 'log']):
+                    with self.subTest(machine=board, launcher=cmd[1].name):
+                        result = subprocess.run(cmd, env=dict(env, NODE='/bin/echo', X4NET='-nic none'),
+                                                capture_output=True, text=True, timeout=5)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(result.stderr.strip(), f'{board} does not take an {name} image')
+                        self.assertFalse(Path(str(flash) + '.run').exists())
+
     def test_a4_touch_checks_the_active_slot_each_time(self):
         from importlib import import_module
         mkflash = import_module('eink-qemu.mkflash')

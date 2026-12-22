@@ -158,8 +158,13 @@ class MkflashTest(unittest.TestCase):
         image = bytearray(mkflash.make_flash(self.write('app.bin', self.app(5))))
         record = b'eink-qemu machine=x4pro\n'
         image[0x8c00:0x8c00 + len(record)] = record
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, 'x4pro does not take an ESP32-C3 image'):
             mkflash.make_flash(self.write('flash.bin', image))
+        self.assertEqual(mkflash.make_flash(self.write('flash.bin', image), 'x4'), image)
+        for magic, chip in [(0, 5), (0xe9, 0x105)]:
+            image[0] = magic
+            struct.pack_into('<H', image, 12, chip)
+            self.assertEqual(mkflash.make_flash(self.write('flash.bin', image)), image)
 
     def test_pass_through(self):
         data = bytes(range(256)) * (mkflash.FLASH_SIZE // 256)

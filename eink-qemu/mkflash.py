@@ -34,10 +34,10 @@ FLAGS = {"encrypted": 1, "readonly": 2}
 
 RECORD = TABLE_OFFSET + TABLE_SIZE
 RECORD_END = RECORD + 64
-BOARDS = ("x3", "x4", "x4pro", "picco", "eego_a4", "sticky")
+BOARDS = {"x3": 5, "x4": 5, "x4pro": 9, "picco": 9, "eego_a4": 9, "sticky": 9}
 
 
-def image_record(image):
+def image_record(image, *, check_chip=False):
     line, newline, _ = image[RECORD:RECORD_END].partition(b"\n")
     machine, offline = None, False
     if newline and line.startswith(b"eink-qemu "):
@@ -48,6 +48,12 @@ def image_record(image):
                 board = word[8:].decode("ascii")
                 if board in BOARDS:
                     machine = board
+    # A dump may be encrypted. Only a recognizable ESP header can contradict the record.
+    if check_chip and machine and image[0] == 0xE9:
+        chip = struct.unpack_from("<H", image, 12)[0]
+        if chip in CHIPS and BOARDS[machine] != chip:
+            name = "ESP32-C3" if chip == 5 else "ESP32-S3"
+            raise ValueError(f"{machine} does not take an {name} image")
     return machine, offline
 
 
@@ -89,7 +95,7 @@ def detect_chip(data, machine=None):
     chip = struct.unpack_from("<H", data, 12)[0]
     if chip not in CHIPS:
         raise ValueError(f"unsupported ESP chip ID {chip}; expected 5 (C3) or 9 (S3)")
-    if machine and {"x3": 5, "x4": 5, "x4pro": 9, "picco": 9, "eego_a4": 9, "sticky": 9}.get(machine) != chip:
+    if machine and BOARDS.get(machine) != chip:
         raise ValueError(f"--machine {machine} conflicts with {CHIPS[chip][1]} image")
     return chip
 
@@ -400,7 +406,7 @@ def make_flash(source, machine=None, partitions=None, seed=True):
     else:
         chip = detect_chip(data, machine)
     merged = data[TABLE_OFFSET:TABLE_OFFSET + 2] == b'\xaa\x50'
-    recorded = image_record(data)[0] if dump or merged else None
+    recorded = image_record(data, check_chip=True)[0] if not machine and (dump or merged) else None
     board = machine or recorded or device(source, chip, len(data))
     capacity = flash_size(board)
     if len(data) > capacity:
