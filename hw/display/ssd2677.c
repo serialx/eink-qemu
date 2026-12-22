@@ -188,6 +188,8 @@ static void ssd2677_finish_frame(Ssd2677State *s)
     s->redraw = true;
 }
 
+static void ssd2677_present(Ssd2677State *s, bool cs);
+
 static void ssd2677_busy_done(void *opaque)
 {
     Ssd2677State *s = opaque;
@@ -199,6 +201,8 @@ static void ssd2677_busy_done(void *opaque)
         s->refresh_ns += qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) -
                          s->refresh_start_ns;
     }
+    /* CS and D/C may already be selecting the temperature result. */
+    ssd2677_present(s, s->parent_obj.cs);
     qemu_set_irq(s->busy_n, 1);
 }
 
@@ -386,7 +390,7 @@ static uint32_t ssd2677_transfer(SSIPeripheral *dev, uint32_t data)
 
 static void ssd2677_present(Ssd2677State *s, bool cs)
 {
-    int level = cs || !ssd2677_reading(s) ? 1 :
+    int level = cs || timer_pending(&s->busy_timer) || !ssd2677_reading(s) ? 1 :
                 (ssd2677_read(s) >> (7 - s->bits)) & 1;
 
     qemu_set_irq(s->sda_out, level);
@@ -401,6 +405,9 @@ static void ssd2677_set_sclk(void *opaque, int n, int level)
     }
     s->sclk = level;
     if (s->parent_obj.cs || s->in_reset || s->asleep) {
+        return;
+    }
+    if (timer_pending(&s->busy_timer)) {
         return;
     }
     if (ssd2677_reading(s)) {

@@ -183,9 +183,13 @@ class StickyPanels(unittest.TestCase):
         q = Panel(self, irq='sda-out')
         q.send(0x40)
         self.assertTrue(q.prop('busy'))
-        q.read_gpio()  # No valid response yet. Do not consume the result.
+        self.assertEqual(q.read_gpio(), 255)  # SDA released during conversion
+        q.pin('sclk', 1)
+        q.pin('sclk', 0)
         q.advance(2000000)
+        self.assertEqual(q.line, 0)  # First bit ready without toggling D/C
         self.assertEqual(q.read_gpio(), 25)
+        self.assertEqual(q.read_gpio(), 0)
 
     def test_complete_stream_and_scan_direction(self):
         q = Panel(self, props=',busy-ms=1')
