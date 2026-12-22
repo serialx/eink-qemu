@@ -359,3 +359,24 @@ test('the unbound Seeed still draws a progress bar after UI ready', () => {
   r.tick();
   assert.match(seen.at(-1), /Ready .*48\.00 s/);
 });
+
+test('a missing UI marker falls back after two minutes since the last draw', () => {
+  for (const project of ['reterminal_template', 'eegoread_firmware']) {
+    let now = 0;
+    const { r, seen } = fresh(() => now);
+    r.restart();
+    r.feed(['I (835) app_init: Project name:     ' + project]);
+    if (project === 'reterminal_template') r.feed(['I (20768) app_main: Device bound status: false']);
+    now = 2000;
+    r.screen();
+    now = 90000;
+    r.screen();
+    now += 119999;
+    r.tick();
+    assert.equal(r.bootSeconds, null);
+    now++;
+    r.tick();
+    assert.equal(r.bootSeconds, 90);
+    assert.match(seen.at(-1), /Ready .*90\.00 s/);
+  }
+});
