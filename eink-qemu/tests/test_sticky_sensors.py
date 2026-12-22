@@ -249,3 +249,32 @@ class Motion(SensorBus):
         self.transfer(0x6a, [0x12, 1])
         self.assertEqual(self.reg(0x12), b'\x04')
         self.assertEqual(self.reg(0x5b, 4), bytes(4))
+
+
+class X3Gauge(import_module('eink-qemu.tests.test_x4_boot').C3PanelFixture):
+    machine = 'x3'
+    base = 0x60013000
+    transfer = SensorBus.transfer
+    word = Gauge.word
+    send = Gauge.send
+
+    def test_legacy_word_access(self):
+        self.assertEqual(self.word(0x3a), 6)
+        self.assertEqual(self.word(0x3c), 650)
+        self.assertEqual(self.word(0x12), 650)
+        self.assertEqual(self.word(0x10), 520)
+        self.assertEqual(self.word(0x0c), 0xffb0)
+        self.assertEqual(self.word(0x08), 3900)
+        self.assertEqual(self.word(0x2c), 80)
+        for sub in (0x0414, 0x3672, 0xffff, 0xffff, 0x90):
+            self.send(0, sub)
+        self.assertEqual(self.word(0x3a), 0x402)
+        self.send(0x3e, 0x929f)
+        self.assertEqual(self.word(0x40), 0x8a02)
+        self.assertEqual(self.word(0x60) >> 8, 6)
+        self.send(0x40, 0xbc02)
+        self.send(0x60, 0x0600 | (~(0x9f + 0x92 + 2 + 0xbc) & 255))
+        self.send(0, 0x91)
+        self.send(0, 0x30)
+        self.assertEqual(self.word(0x3a), 6)
+        self.assertEqual(self.word(0x3c), 700)
