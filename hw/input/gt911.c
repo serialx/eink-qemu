@@ -386,6 +386,10 @@ static void gt911_reset_hold(Object *obj, ResetType type)
 {
     GT911State *s = GT911(obj);
 
+    /* On Sticky only the digitizer's own power and RST lines reset it. */
+    if (s->coords_at_byte0) {
+        return;
+    }
     gt911_load_regs(s);
     s->touch = false;
     s->key = false;
@@ -402,6 +406,7 @@ static void gt911_realize(DeviceState *dev, Error **errp)
 {
     GT911State *s = GT911(dev);
 
+    gt911_load_regs(s);
     s->tap_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, gt911_tap_end, s);
     s->input = qemu_input_handler_register(dev, &gt911_input_handler);
     qemu_input_handler_activate(s->input);
