@@ -88,3 +88,15 @@ class StickyCard(boot.StockBootHarness):
         self.assertEqual(self.send(59, 1), 1)
         self.write(GPIO + 0x0c, 1 << 10)
         self.assertEqual(self.send(0), 0xff)
+
+
+class StickyPowerOn(boot.StockBootHarness):
+    machine = 'sticky'
+    flash_size = 32 << 20
+
+    def test_power_hold(self):
+        self.assertFalse(self.read(GPIO + 0x3c) & (1 << 4))
+        self.command('clock_step 2999000000')
+        self.assertFalse(self.read(GPIO + 0x3c) & (1 << 4))
+        self.command('clock_step 1000000')
+        self.assertTrue(self.read(GPIO + 0x3c) & (1 << 4))
