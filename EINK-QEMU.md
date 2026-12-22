@@ -1051,6 +1051,52 @@ BUSY. Refresh timing is simplified and ghosting is not modeled. The console
 uses the device's 480x800 portrait orientation; TRMNL draws its setup interface
 in landscape.
 
+## Xteink X4 Classic
+
+The X4 Classic (X4C, X4 V2) is a button-only ESP32-S3 reader. It has no
+touch controller or frontlight. Use `-machine x4c` for the default UC8279
+revision 0x68, or select `-machine x4c,panel=uc8179` or
+`-machine x4c,panel=ssd1677`. The display is 480×800 in portrait mode.
+
+Start with the [CrossPoint 2.1.0 X4C app](https://github.com/crosspoint-reader/crosspoint-reader/releases/download/2.1.0/crosspoint-2.1.0-x4c.bin)
+(SHA-256 `ec3eeadc15388c5eaf456c2ec2ebdeea0f16116c0286db70e77b9aee8ceec461`).
+
+```sh
+python3 eink-qemu/mkflash.py crosspoint-2.1.0-x4c.bin flash-x4c.bin
+python3 eink-qemu/mksd.py sd.img
+build/qemu-system-xtensa -machine x4c -icount shift=0,sleep=on \
+  -drive file=flash-x4c.bin,if=mtd,format=raw -drive file=sd.img,if=sd,format=raw \
+  -serial null -chardev stdio,id=cdc \
+  -global driver=misc.esp32s3.usb_serial_jtag,property=chardev,value=cdc
+```
+
+The [FreeInk board notes](https://github.com/Free-Ink/freeink-sdk/blob/f588436f25c226d4d9e9de53ab042d1871a885ac/docs/xteink-x4c-support.md)
+give the pin assignments. Numbers below are GPIOs.
+
+| Hardware | Pins | Model |
+| --- | --- | --- |
+| ESP32-S3R8 | USB 19/20 | 16 MiB flash, 8 MiB octal PSRAM, USB console |
+| GPSPI2 display | SCLK 12, MOSI 11, CS 13, DC 14, reset 10, BUSY 18 | 800×480, half-duplex reads on MOSI, no MISO |
+| Side keys | Up 0, Down 7, Power 3 | Active low. GPIO0 keeps the flash boot strap as on X4 Pro. |
+| Front keys | Back 9, Confirm 8, Left 5, Right 2 | Independent active-low inputs |
+| SDMMC slot 1 | CLK 41, CMD 42, D0 40, enable 6 | One-bit bus. The active-low card power gate has no effect. |
+| I2C0 | SDA 39, SCL 38 | BM8563 clock at 0x51, CW2017 gauge at 0x63, QMI8658 IMU at 0x6B without an interrupt line |
+| Other | Main rail 1, charge status 21, input 4 | Rail assumed on. Charge status stays low (discharging). GPIO4 has no known function and floats high in the model. |
+
+Use the arrow keys, Esc or Backspace, Enter and P. The monitor accepts
+`qom-set /machine/x4c-keys confirm true` and `false` for press and release.
+Each key is an RTC pad and can wake light or deep sleep when armed.
+The panel retains its image. A cold boot or a Power wake from deep sleep
+holds Power for 1500 ms by default (`-global x4c-keys.power-boot-ms=1500`).
+
+The UC8279 and UC8179 idle with BUSY high. Command `0x70` returns
+`00 0F 68` or `00 00 01` in the first three bytes. The SSD1677 idles low
+and leaves MOSI pulled high (`FF FF FF`). [CrossPoint 2.1.0's probe](https://github.com/Free-Ink/freeink-sdk/blob/f588436f25c226d4d9e9de53ab042d1871a885ac/libs/hardware/XteinkDetect/src/XteinkDetect.cpp#L466-L523)
+needs the factory NVS entry `hw_calib/screenType` (u8, value 3) to select
+SSD1677 on that response. It defaults to UC8279 if the entry is absent.
+The machine never writes this entry. Panel timing uses the existing controller
+models and has not been measured on an X4 Classic.
+
 ## BOOX Picco (`-machine picco`, ESP32-S3)
 
 ESP32-S3 chip detection alone defaults to the X4 Pro. The shell launchers,
