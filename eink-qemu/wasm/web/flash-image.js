@@ -1,12 +1,13 @@
 /* Compose board-specific app images and preserve merged ESP flash images.
    App images go into a bundled partition table: Arduino-ESP32's 16 MB
-   default (boot/partitions.csv) or the stock BOOX Picco layout. An NVS image
+   default (boot/partitions.csv) or the stock Picco or A4 layout. An NVS image
    is written only when the caller passes one (CrossPoint's, firmware.ts). */
 'use strict';
 globalThis.FlashImage = (() => {
+    const chips = {x3: 5, x4: 5, x4pro: 9, picco: 9, eego_a4: 9, sticky: 9};
+    const flashSize = machine => machine === 'sticky' ? 0x2000000 : 0x1000000;
     function selectMachine(chip, selected = 'auto') {
         if (chip !== 5 && chip !== 9) throw new Error(`Unsupported ESP chip ID ${chip}.`);
-        const chips = {x3: 5, x4: 5, x4pro: 9, picco: 9};
         if (selected === 'auto') {
             return chip === 5 ? 'x3' : 'x4pro';
         }
@@ -15,26 +16,26 @@ globalThis.FlashImage = (() => {
         return selected;
     }
     function appLayout(machine) {
-        if (!['x3', 'x4', 'x4pro', 'picco'].includes(machine)) {
+        if (!Object.hasOwn(chips, machine)) {
             throw new Error(`Unknown device: ${machine}.`);
         }
-        const picco = machine === 'picco', c3 = machine === 'x3' || machine === 'x4';
+        const picco = machine === 'picco', a4 = machine === 'eego_a4', c3 = machine === 'x3' || machine === 'x4';
         return Object.freeze({
             appOffset: picco ? 0xe0000 : 0x10000,
-            appSize: picco ? 0xe70000 : 0x640000,
+            appSize: picco ? 0xe70000 : a4 ? 0x770000 : 0x640000,
             otaOffset: picco ? 0x15000 : 0xe000,
             bootAsset: `bootloader-${c3 ? 'esp32c3' : 'esp32s3'}.bin`,
-            partitionAsset: picco ? 'partitions-picco.bin' : 'partitions.bin',
-            partitionTable: picco ? 'the stock BOOX Picco partition table' : 'the Arduino-ESP32 16 MB partition table'
+            partitionAsset: picco ? 'partitions-picco.bin' : a4 ? 'partitions-eego-a4.bin' : 'partitions.bin',
+            partitionTable: a4 ? 'the EEGO A4 partition table' : picco ? 'the stock BOOX Picco partition table' : 'the Arduino-ESP32 16 MB partition table'
         });
     }
-    function readPartitions(bytes, offset = 0) {
+    function readPartitions(bytes, capacity, offset = 0) {
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), partitions = [];
         for (let pos = offset; pos < offset + 0xc00; pos += 32) {
             const magic = view.getUint16(pos, true);
             if (magic === 0xffff || magic === 0xebeb) break;
             const address = view.getUint32(pos + 4, true), size = view.getUint32(pos + 8, true);
-            if (magic !== 0x50aa || !size || address < 0x9000 || address + size > 0x1000000 ||
+            if (magic !== 0x50aa || !size || address < 0x9000 || address + size > capacity ||
                 partitions.some(p => address < p.offset + p.size && p.offset < address + size)) {
                 throw new Error('Invalid firmware partition table.');
             }
@@ -55,7 +56,7 @@ globalThis.FlashImage = (() => {
             (boot[12] | boot[13] << 8) !== chip || partitions.length !== 0xc00) {
             throw new Error('Invalid bundled boot assets. Run package-web.sh to regenerate the distribution.');
         }
-        const entries = readPartitions(partitions);
+        const entries = readPartitions(partitions, flashSize(machine));
         const nvsPartition = entries.find(p => p.type === 1 && p.subtype === 2);
         if (!entries.some(p => p.type === 0 && p.subtype === 0x10 &&
                 p.offset === layout.appOffset && p.size === layout.appSize) ||
@@ -63,7 +64,7 @@ globalThis.FlashImage = (() => {
             (nvs && nvsPartition?.size !== nvs.length)) {
             throw new Error(`Bundled partition table does not match ${machine}.`);
         }
-        const flash = new Uint8Array(0x1000000).fill(0xff);
+        const flash = new Uint8Array(flashSize(machine)).fill(0xff);
         flash.set(boot, 0);
         flash.set(partitions, 0x8000);
         if (nvs) flash.set(nvs, nvsPartition.offset);
@@ -77,19 +78,22 @@ globalThis.FlashImage = (() => {
         flash.set(bytes, layout.appOffset);
         return flash;
     }
-    function expandMerged(bytes) {
+    function expandMerged(bytes, selected = 'auto') {
         if (bytes.length < 0x8002 || bytes[0] !== 0xe9 ||
             bytes[0x8000] !== 0xaa || bytes[0x8001] !== 0x50) return null;
-        if (bytes.length > 0x1000000) throw new Error('Merged firmware exceeds 16 MiB flash.');
         if (bytes.length < 0x8c00) throw new Error('Truncated merged firmware partition table.');
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const chip = view.getUint16(12, true);
         if (chip !== 5 && chip !== 9) throw new Error('Unsupported chip in merged firmware.');
-        const partitions = readPartitions(bytes, 0x8000);
+        const machine = selectMachine(chip, selected === 'auto' && bytes.length > 0x1000000 ? 'sticky' : selected);
+        const capacity = flashSize(machine);
+        if (bytes.length > capacity) throw new Error(`Merged firmware exceeds ${capacity >> 20} MiB flash on ${machine}.`);
+        const partitions = readPartitions(bytes, capacity, 0x8000);
         const app = partitions.some(p => p.type === 0 && p.offset + 24 <= bytes.length &&
             bytes[p.offset] === 0xe9 && view.getUint16(p.offset + 12, true) === chip);
         if (!app) throw new Error('Merged firmware has no matching application image.');
-        const flash = new Uint8Array(0x1000000).fill(0xff);
+        if (bytes.length === capacity) return bytes;
+        const flash = new Uint8Array(capacity).fill(0xff);
         flash.set(bytes);
         return flash;
     }
@@ -106,5 +110,5 @@ globalThis.FlashImage = (() => {
             return false;
         });
     }
-    return Object.freeze({expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
+    return Object.freeze({flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
 })();

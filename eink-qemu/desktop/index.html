@@ -49,7 +49,7 @@
           <h1 class="brand"><button id="about-button" class="brand-button" type="button" aria-expanded="false" aria-controls="about"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">eink-<span>qemu</span></span></button></h1>
           <div id="about" class="tip about-tip" aria-label="About eink-qemu">
             <strong>eink-qemu</strong>
-            <p>An emulator for ESP32 e-ink readers: the Xteink X4 Pro, X3 and X4, and the BOOX Picco.
+            <p>An emulator for ESP32 e-ink readers: the Xteink X4 Pro, X3 and X4, BOOX Picco, EEGO Reader A4 and Seeed Studio reTerminal Sticky.
               It runs their unmodified firmware, stock or any fork, with the screen, SD card, keys
               and Wi-Fi behaving like the real board. <span data-only="tauri">This app runs native QEMU.</span><span data-only="browser">Everything runs here in your browser.</span></p>
             <p class="fine">Built on QEMU. Started as a fork of
@@ -125,6 +125,8 @@
               <div class="segmented" role="radiogroup" aria-labelledby="setup-panel-label">
                 <button type="button" role="radio" data-panel="uc8279-68">UC8279 <span class="setup-note">0x68, default</span></button>
                 <button type="button" role="radio" data-panel="uc8179">UC8179</button>
+                <button type="button" role="radio" data-panel="ssd1677" hidden>SSD1677 <span class="setup-note">default</span></button>
+                <button type="button" role="radio" data-panel="ssd2677" hidden>SSD2677</button>
               </div>
             </details>
             <section id="setup-recent-section" class="setup-section setup-recent">
@@ -153,7 +155,7 @@
             <button id="ghosting" class="toggle" type="button" aria-pressed="true" aria-label="Ghosting" aria-describedby="ghosting-help"><svg class="icon"><use href="#i-ghost"/></svg></button>
             <div id="ghosting-help" class="tip" role="tooltip">
               <strong>E-ink ghosting <span class="tip-state"></span></strong>
-              <p>Available on X3 and X4 Pro. X4 and Picco show completed frames without ghosting.</p>
+              <p>Available on X3, X4 Pro and EEGO A4. X4, Picco and Sticky show completed frames without ghosting.</p>
               <p>Simulates faint traces of previous images and gradual fading, like a real e-ink panel.
                 Turn it off for clean, stable pixels when comparing screenshots.</p>
               <p class="fine">Applies when the emulator starts. <span data-only="browser"><code>?ghosting=0</code> opens the page with it off.</span></p>
@@ -244,12 +246,11 @@
           <div id="screen">
             <div class="intro">
               <h2>Choose firmware to begin</h2>
-              <p>Pick an ESP32-C3 or ESP32-S3 firmware: an app <code>.bin</code> (it goes into the Arduino-ESP32 16 MB
-                partition table), a merged <code>.bin</code>, a 16 MiB flash dump, or an official X4 Pro <code>.xota</code> update.
+              <p>Pick an ESP32-C3 or ESP32-S3 firmware: an app <code>.bin</code>, a merged <code>.bin</code>, a 16 or 32 MiB flash dump, or an official X4 Pro <code>.xota</code> update.
                 For example, <code>crosspoint-&lt;ver&gt;-x3-x4.bin</code> or <code>-x4pro.bin</code> from the
                 <a href="https://github.com/crosspoint-reader/crosspoint-reader/releases" target="_blank" rel="noopener">CrossPoint Reader releases</a>.
                 New firmware defaults to X3 for C3 and X4 Pro for S3. An <code>x4</code> filename token without
-                <code>x3</code> selects X4; <code>picco</code> selects Picco on S3. Change the device in the
+                <code>x3</code> selects X4; S3 names can include <code>picco</code>, <code>eego</code>, <code>eegoread</code> or <code>sticky</code>. Change the device in the
                 firmware card. Drop the file here or choose it; loading it starts the emulator.</p>
               <button class="button" type="button" data-for="flash"><svg class="icon"><use href="#i-chip"/></svg>Choose firmware…</button>
               <p class="fine" data-only="tauri">The SD card is an image file on disk. A blank 16 GiB FAT32 card is created on first run; it takes a few MiB until files are written.</p>
@@ -258,7 +259,7 @@
           </div>
         </div>
       </div>
-      <div id="keys" aria-label="Device keys"></div>
+      <div id="keys" role="group" aria-label="Device keys"></div>
     </main>
 
     <section class="output" aria-label="Firmware output" data-pane="console">

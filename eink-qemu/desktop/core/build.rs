@@ -15,6 +15,9 @@ fn main() {
         ("x4-uc", "x4", "uc8179"),
         ("x4pro", "x4pro", ""),
         ("picco", "picco", ""),
+        ("eego_a4", "eego_a4", ""),
+        ("sticky", "sticky", ""),
+        ("sticky-2677", "sticky", "ssd2677"),
     ] {
         // Windows hosts have Git's sh or bash on PATH in CI.
         let output = Command::new("sh")

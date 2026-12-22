@@ -20,7 +20,7 @@ pub struct Automation {
     pub dir: PathBuf,
     pub firmware: PathBuf,
     pub machine: String,
-    /// The composed 16 MiB flash image.
+    /// The composed flash image.
     pub flash: PathBuf,
     pub card: PathBuf,
     pub elf: Option<PathBuf>,

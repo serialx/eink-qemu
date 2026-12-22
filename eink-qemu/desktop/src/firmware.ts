@@ -1,6 +1,5 @@
 /* The browser page's prepareFlash: release apps and X4 Pro .xota updates are
-   composed into 16 MiB with the bundled boot assets (the Arduino-ESP32 16 MB
-   partition table, or the Picco's); merged images and full dumps pass
+   composed with the board's bundled boot assets; merged images and full dumps pass
    through. Images are validated before QEMU sees them. CrossPoint's NVS entry
    (its profile, eink-qemu/profiles/crosspoint.json) goes only into apps that
    carry its strings, on the boards it names. */
@@ -35,32 +34,30 @@ export async function prepareFlash(input: Uint8Array, device: string, progress: 
     progress('Reading and verifying XOTA firmware…');
     bytes = await XOTA.decode(bytes);
   }
-  if (bytes.length === 0x1000000) {
-    // The shared check covers boot magic, overlapping partitions and an
-    // application for the boot chip; then every application is verified.
-    if (!FlashImage.expandMerged(bytes)) throw new Error('This 16 MiB file is not an ESP flash image: no bootloader or partition table.');
-    await validateFlash(bytes);
-    return { flash: bytes, machine: FlashImage.selectMachine(chipOf(bytes), device), composed: false, composition: null };
-  }
-  const merged = !xota && FlashImage.expandMerged(bytes);
+  if (device === 'auto' && bytes.length > 0x1000000) device = 'sticky';
+  const merged = !xota && FlashImage.expandMerged(bytes, device);
   if (merged) {
     await validateFlash(merged);
     return { flash: merged, machine: FlashImage.selectMachine(chipOf(merged), device), composed: false, composition: null };
   }
+  if (bytes.length === 0x1000000 || bytes.length === 0x2000000) {
+    throw new Error('This file is not an ESP flash image: no bootloader or partition table.');
+  }
   if (bytes.length < 24 || bytes[0] !== 0xe9) {
-    throw new Error('Choose a firmware .bin, an X4 Pro .xota update, or a 16 MiB flash dump (16777216 bytes).');
+    throw new Error('Choose a firmware .bin, an X4 Pro .xota update, or a 16 or 32 MiB flash dump.');
   }
   await validateApp(bytes);
   const chip = chipOf(bytes);
   if (chip !== 5 && chip !== 9) throw new Error(`Unsupported ESP chip ID ${chip}; expected ESP32-C3 (5) or ESP32-S3 (9).`);
   const machine = FlashImage.selectMachine(chip, device);
   const layout = FlashImage.appLayout(machine);
-  progress('Composing 16 MiB flash image…');
+  const capacity = FlashImage.flashSize(machine) >> 20;
+  progress(`Composing ${capacity} MiB flash image…`);
   const seed = crosspoint.nvs_seed.machines.includes(machine) && FlashImage.hasCStrings(bytes, crosspoint.detect.image_strings);
   const [boot, partitions, nvs] = await Promise.all([
     bootAsset(layout.bootAsset), bootAsset(layout.partitionAsset), seed ? bootAsset('nvs-crosspoint.bin') : null,
   ]);
-  const composition = `Composed 16 MiB flash from the ${xota ? 'XOTA update' : 'app'} with ${layout.partitionTable}` +
+  const composition = `Composed ${capacity} MiB flash from the ${xota ? 'XOTA update' : 'app'} with ${layout.partitionTable}` +
     (seed ? ` and ${crosspoint.title}'s NVS entry` : '');
   return { flash: FlashImage.composeApp(bytes, { machine, boot, partitions, nvs, selectOta: xota }), machine, composed: true, composition };
 }

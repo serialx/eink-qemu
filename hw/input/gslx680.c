@@ -35,11 +35,17 @@ OBJECT_DECLARE_SIMPLE_TYPE(GSLX680State, GSLX680)
 #define GSL_WIDTH    552
 #define GSL_HEIGHT   768
 
+typedef struct GSLButton {
+    bool down;
+    QEMUTimer *hold;
+} GSLButton;
+
 struct GSLX680State {
     I2CSlave parent_obj;
     uint8_t ram[256][128];
     uint8_t regs[256];
     uint8_t ptr;
+    uint8_t word_bytes;
     bool ptr_next;
     bool uploaded;
     bool rst;
@@ -57,12 +63,11 @@ struct GSLX680State {
     QEMUTimer *home_timer;
     QemuInputHandlerState *input;
     unsigned host_x, host_y;
-    bool host_down;
-    bool host_home;
+    GSLButton left;
+    GSLButton right;
+    bool host_pressed;
     bool host_changed;
-    int64_t host_deadline;
     uint32_t host_touch_ms;
-    QEMUTimer *host_timer;
 };
 
 /* Invert the A4 factory calibration fan around screen point (276,306). */
@@ -97,9 +102,9 @@ static void gsl_raw(GSLX680State *s, int *rx, int *ry)
            b * corner[j][0] + scale / 2) / scale;
     *ry = ((scale - a - b) * 337 + a * corner[i][1] +
            b * corner[j][1] + scale / 2) / scale;
-    /* Some extrapolated pixels are outside the sensor. X >= 920 is bezel. */
-    *rx = CLAMP(*rx, 0, 919);
-    *ry = CLAMP(*ry, 0, 680);
+    /* At the glass edges use the full sensor extent. X >= 920 is bezel. */
+    *rx = s->y == 0 ? 919 : s->y == GSL_HEIGHT - 1 ? 0 : CLAMP(*rx, 0, 919);
+    *ry = s->x == 0 ? 0 : s->x == GSL_WIDTH - 1 ? 680 : CLAMP(*ry, 0, 680);
 }
 
 static void gsl_pulse_end(void *opaque)
@@ -109,12 +114,18 @@ static void gsl_pulse_end(void *opaque)
     qemu_irq_lower(s->irq);
 }
 
+static bool gsl_held(GSLButton *button)
+{
+    return button->down || (button->hold && timer_pending(button->hold));
+}
+
 static void gsl_report(void *opaque)
 {
     GSLX680State *s = opaque;
     uint8_t *frame = &s->regs[GSL_REPORT];
     int64_t now = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
-    bool down = s->touch || s->home || s->host_home;
+    bool home = s->home || gsl_held(&s->right);
+    bool down = s->touch || gsl_held(&s->left) || home;
 
     if (!s->running || (!down && !frame[0])) {
         return;
@@ -123,7 +134,7 @@ static void gsl_report(void *opaque)
     memset(frame, 0, 8);
     if (down) {
         frame[0] = 1;
-        if (s->home || s->host_home) {
+        if (home) {
             stl_le_p(frame + 4, 0x03a01020);
         } else {
             int rx, ry;
@@ -187,12 +198,17 @@ static int gsl_send(I2CSlave *i2c, uint8_t data)
     if (s->ptr_next) {
         s->ptr_next = false;
         s->ptr = data;
+        s->word_bytes = 0;
         return 0;
     }
     reg = s->ptr++;
     if (reg < GSL_REPORT) {
         s->ram[s->regs[GSL_PAGE]][reg] = data;
-        s->uploaded |= (reg & 3) == 3;
+        if (!(reg & 3)) {
+            s->word_bytes = 0;
+        }
+        s->word_bytes++;
+        s->uploaded |= s->word_bytes == 4;
     } else if (reg == GSL_CONTROL) {
         s->regs[reg] = data;
         if (data == 0x88) {
@@ -241,17 +257,23 @@ static void gsl_input_event(DeviceState *dev, QemuConsole *src,
                             INPUT_EVENT_ABS_MAX, 0, GSL_HEIGHT - 1);
         }
     } else if (evt->type == INPUT_EVENT_KIND_BTN) {
-        if (evt->btn.button == INPUT_BUTTON_LEFT &&
-            evt->btn.down != s->host_down) {
-            s->host_down = evt->btn.down;
-            s->host_changed = true;
-            if (s->host_down) {
-                s->host_deadline = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) +
-                                   s->host_touch_ms;
-            }
+        GSLButton *button;
+
+        if (evt->btn.button == INPUT_BUTTON_LEFT) {
+            button = &s->left;
         } else if (evt->btn.button == INPUT_BUTTON_RIGHT) {
-            s->host_home = evt->btn.down;
-            gsl_report(s);
+            button = &s->right;
+        } else {
+            return;
+        }
+        if (evt->btn.down != button->down) {
+            button->down = evt->btn.down;
+            s->host_pressed |= button == &s->left && button->down;
+            s->host_changed = true;
+            if (button->down && s->host_touch_ms) {
+                timer_mod(button->hold, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) +
+                          s->host_touch_ms);
+            }
         }
     }
 }
@@ -260,20 +282,16 @@ static void gsl_input_sync(DeviceState *dev)
 {
     GSLX680State *s = GSLX680(dev);
 
-    if (s->host_down) {
-        timer_del(s->tap_timer);
-        timer_del(s->host_timer);
-        s->touch = true;
+    /* Hover must not move a click retained for the next guest poll. */
+    if (s->left.down || s->host_pressed) {
         s->x = s->host_x;
         s->y = s->host_y;
-        gsl_report(s);
-    } else if (s->host_changed) {
-        if (qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) < s->host_deadline) {
-            timer_mod(s->host_timer, s->host_deadline);
-        } else {
-            gsl_release(s);
-        }
+        s->host_changed = true;
     }
+    if (s->host_changed) {
+        gsl_report(s);
+    }
+    s->host_pressed = false;
     s->host_changed = false;
 }
 
@@ -306,7 +324,6 @@ static void gsl_set_touch(Object *obj, const char *str, Error **errp)
 
     if (up || gsl_point(s, str, errp)) {
         timer_del(s->tap_timer);
-        timer_del(s->host_timer);
         s->touch = !up;
         gsl_report(s);
     }
@@ -316,7 +333,7 @@ static bool gsl_get_home(Object *obj, Error **errp)
 {
     GSLX680State *s = GSLX680(obj);
 
-    return s->home || s->host_home;
+    return s->home || gsl_held(&s->right);
 }
 
 static void gsl_set_home(Object *obj, bool value, Error **errp)
@@ -337,7 +354,6 @@ static void gsl_set_tap(Object *obj, const char *str, Error **errp)
         gsl_set_home(obj, true, errp);
         timer_mod(s->home_timer, end);
     } else if (gsl_point(s, str, errp)) {
-        timer_del(s->host_timer);
         s->touch = true;
         gsl_report(s);
         timer_mod(s->tap_timer, end);
@@ -372,9 +388,12 @@ static void gsl_reset_hold(Object *obj, ResetType type)
     gsl_reset(s);
     timer_del(s->tap_timer);
     timer_del(s->home_timer);
-    timer_del(s->host_timer);
+    timer_del(s->left.hold);
+    timer_del(s->right.hold);
     s->home = s->touch = false;
-    s->host_down = s->host_changed = s->host_home = false;
+    s->left.down = s->right.down = false;
+    s->host_pressed = false;
+    s->host_changed = false;
 }
 
 static void gsl_realize(DeviceState *dev, Error **errp)
@@ -385,7 +404,8 @@ static void gsl_realize(DeviceState *dev, Error **errp)
     s->pulse_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, gsl_pulse_end, s);
     s->tap_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, gsl_release, s);
     s->home_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, gsl_home_end, s);
-    s->host_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, gsl_release, s);
+    s->left.hold = timer_new_ms(QEMU_CLOCK_VIRTUAL, gsl_report, s);
+    s->right.hold = timer_new_ms(QEMU_CLOCK_VIRTUAL, gsl_report, s);
     s->input = qemu_input_handler_register(dev, &gsl_input_handler);
     qemu_input_handler_activate(s->input);
 }
@@ -399,7 +419,8 @@ static void gsl_unrealize(DeviceState *dev)
     timer_free(s->pulse_timer);
     timer_free(s->tap_timer);
     timer_free(s->home_timer);
-    timer_free(s->host_timer);
+    timer_free(s->left.hold);
+    timer_free(s->right.hold);
 }
 
 static void gsl_init(Object *obj)
