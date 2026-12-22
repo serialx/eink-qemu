@@ -1,6 +1,10 @@
 config ADB
     bool
 
+config GSLX680
+    bool
+    select I2C
+
 config GT911
     bool
     select I2C

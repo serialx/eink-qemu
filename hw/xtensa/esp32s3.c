@@ -161,7 +161,9 @@ typedef struct Esp32s3SocState {
     DeviceState *eth;
     SsiPsramState *psram;
 
-    bool powered_off;
+    bool power_off;
+    bool latch_low;
+    bool power_pressed;
     uint32_t requested_reset;
 } Esp32s3SocState;
 
@@ -240,6 +242,7 @@ static void esp32s3_soc_reset(DeviceState *dev)
     /* No reset requested by the guest: QEMU start or an external reset. */
     bool power_on = s->requested_reset == 0;
     if (power_on) {
+        s->latch_low = false;
         s->requested_reset = ESP32S3_SOC_RESET_ALL;
     }
     if (s->requested_reset & ESP32S3_SOC_RESET_PERIPH) {
@@ -261,7 +264,7 @@ static void esp32s3_soc_reset(DeviceState *dev)
         s->rtc_cntl.options0_reg &= ~0xf;
         device_cold_reset(DEVICE(&s->clock));
     }
-    if (s->powered_off) {
+    if (s->power_off) {
         for (int i = 0; i < ESP32S3_CPU_COUNT; i++) {
             esp32s3_clock_set_cpu_stall(&s->clock, i, true);
         }
@@ -276,7 +279,7 @@ static void esp32s3_soc_reset(DeviceState *dev)
 static void esp32s3_cpu_stall(void* opaque, int n, int level)
 {
     Esp32s3SocState *s = ESP32S3_SOC(opaque);
-    esp32s3_clock_set_cpu_stall(&s->clock, n, level);
+    esp32s3_clock_set_cpu_stall(&s->clock, n, level || s->power_off);
 }
 
 static void esp32s3_clk_update(void* opaque, int n, int level)
@@ -372,10 +375,13 @@ struct Esp32s3MachineState {
     Esp32s3SocState esp32s3;
     DeviceState *flash_dev;
     bool uc8279_68;
+    bool frontlight;
+    bool gauge_adc;
 };
 #define TYPE_ESP32S3_MACHINE MACHINE_TYPE_NAME("esp32s3")
 #define TYPE_X4PRO_MACHINE MACHINE_TYPE_NAME("x4pro")
 #define TYPE_STICKY_MACHINE MACHINE_TYPE_NAME("sticky")
+#define TYPE_EEGO_A4_MACHINE MACHINE_TYPE_NAME("eego_a4")
 #define TYPE_PICCO_MACHINE MACHINE_TYPE_NAME("picco")
 
 static void esp32s3_init_openeth(Esp32s3SocState *ms)
@@ -664,6 +670,8 @@ static void esp32s3_soc_add_unimp_device(MemoryRegion *dest, const char* name, h
 static void x4pro_board_init(Esp32s3SocState *ss, DeviceState *spi2);
 static void picco_board_init(Esp32s3SocState *ss, DeviceState *spi2);
 static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2);
+static void eego_board_init(Esp32s3SocState *ss, DeviceState *spi2,
+                            DeviceState *spi3);
 
 static ram_addr_t esp32s3_fixup_ram_size(ram_addr_t requested_size);
 
@@ -1082,29 +1090,46 @@ static void esp32s3_machine_init(MachineState *machine)
     }
 
     {
-        DeviceState *spi2 = qdev_new("ssi.esp32s3.gpspi");
-        object_property_add_child(OBJECT(ss), "spi2", OBJECT(spi2));
-        object_property_set_link(OBJECT(spi2), "gdma", OBJECT(&ss->gdma),
-                                 &error_abort);
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(spi2), &error_fatal);
-        memory_region_add_subregion_overlap(sys_mem, DR_REG_SPI2_BASE,
-                                            sysbus_mmio_get_region(SYS_BUS_DEVICE(spi2), 0), 1);
-        sysbus_connect_irq(SYS_BUS_DEVICE(spi2), 0,
-                           qdev_get_gpio_in(intmatrix_dev, ETS_SPI2_INTR_SOURCE));
+        DeviceState *spi2 = NULL, *spi3 = NULL;
+
+        for (int i = 0; i < 2; i++) {
+            DeviceState *spi = qdev_new("ssi.esp32s3.gpspi");
+            SysBusDevice *sbd = SYS_BUS_DEVICE(spi);
+            int irq = i ? ETS_SPI3_INTR_SOURCE : ETS_SPI2_INTR_SOURCE;
+            hwaddr base = i ? DR_REG_SPI3_BASE : DR_REG_SPI2_BASE;
+
+            if (!i) {
+                spi2 = spi;
+            } else {
+                spi3 = spi;
+            }
+            object_property_add_child(OBJECT(ss), i ? "spi3" : "spi2", OBJECT(spi));
+            object_property_set_link(OBJECT(spi), "gdma", OBJECT(&ss->gdma),
+                                     &error_abort);
+            object_property_set_link(OBJECT(spi), "gpio", OBJECT(&ss->gpio),
+                                     &error_abort);
+            qdev_prop_set_bit(spi, "spi3", i);
+            sysbus_realize_and_unref(sbd, &error_fatal);
+            memory_region_add_subregion_overlap(sys_mem, base,
+                                                sysbus_mmio_get_region(sbd, 0), 1);
+            sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(intmatrix_dev, irq));
+        }
         if (object_dynamic_cast(OBJECT(machine), TYPE_X4PRO_MACHINE)) {
             x4pro_board_init(ss, spi2);
         } else if (object_dynamic_cast(OBJECT(machine), TYPE_PICCO_MACHINE)) {
             picco_board_init(ss, spi2);
         } else if (sticky) {
             sticky_board_init(ss, spi2);
+        } else if (object_dynamic_cast(OBJECT(machine), TYPE_EEGO_A4_MACHINE)) {
+            eego_board_init(ss, spi2, spi3);
         }
     }
 
     esp32s3_soc_add_unimp_device(sys_mem, "esp32s3.rmt", DR_REG_RMT_BASE, 0x1000);
-    esp32s3_soc_add_unimp_device(sys_mem, "esp32s3.iomux", DR_REG_IO_MUX_BASE, 0x2000);
+    sysbus_mmio_map(SYS_BUS_DEVICE(&ss->gpio), 1, DR_REG_IO_MUX_BASE);
 
 
-    if (!sticky) {
+    if (!ss->gpio.num_spi) {
         esp32s3_machine_init_sd(ss);
     }
 
@@ -1341,11 +1366,8 @@ static void x4pro_machine_class_init(ObjectClass *oc, const void *data)
 typedef struct StickyMachineState {
     Esp32s3MachineState parent;
     qemu_irq panel_cs;
-    qemu_irq sd_cs;
     bool panel_disabled;
-    bool sd_disabled;
     bool panel_power;
-    bool sd_power;
     bool external_power;
     bool wired;
     bool charge_disabled;
@@ -1364,18 +1386,12 @@ static void sticky_power(void *opaque, int pin, int level)
     switch (pin) {
     case 4:
         qemu_set_irq(qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 4), level);
-        if (!level && !s->power_pressed && ss->powered_off) {
-            ss->powered_off = false;
+        if (!level && !s->power_pressed && ss->power_off) {
+            ss->power_off = false;
             ss->requested_reset = 0;
             qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
         }
         s->power_pressed = !level;
-        break;
-    case 8:
-        s->sd_disabled = level;
-        break;
-    case 10:
-        s->sd_power = level;
         break;
     case 15:
         s->panel_disabled = level;
@@ -1390,7 +1406,7 @@ static void sticky_power(void *opaque, int pin, int level)
         /* Released pads float high during reset. Both holds must go low. */
         if (!level && !s->external_power &&
             !(ss->gpio.last_out & (BIT_ULL(45) | BIT_ULL(46)))) {
-            ss->powered_off = true;
+            ss->power_off = true;
             for (int i = 0; i < ESP32S3_CPU_COUNT; i++) {
                 esp32s3_clock_set_cpu_stall(&ss->clock, i, true);
             }
@@ -1401,8 +1417,8 @@ static void sticky_power(void *opaque, int pin, int level)
         break;
     }
     qemu_set_irq(s->panel_cs, s->panel_disabled || !s->panel_power ||
-                 ss->powered_off);
-    qemu_set_irq(s->sd_cs, s->sd_disabled || !s->sd_power || ss->powered_off);
+                 ss->power_off);
+
 }
 
 static bool sticky_get_external(Object *obj, Error **errp)
@@ -1443,7 +1459,7 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
     Object *i2c1 = object_resolve_path_component(OBJECT(ss), "i2c1");
     I2CBus *misc = I2C_BUS(qdev_get_child_bus(DEVICE(i2c1), "i2c"));
     DeviceState *touch;
-    static const int controls[] = { 8, 10, 15, 39, 45, 46, 47 };
+    static const int controls[] = { 15, 39, 45, 46, 47 };
     static const struct {
         int pin;
         const char *line;
@@ -1464,7 +1480,11 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
 
     qdev_prop_set_uint8(sd, "cs", 1);
     ssi_realize_and_unref(sd, bus, &error_fatal);
-    s->sd_cs = qdev_get_gpio_in_named(sd, SSI_GPIO_CS, 0);
+    esp32s3_gpio_add_spi_bus(&ss->gpio, bus, 13, 14, 12);
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 8,
+        qdev_get_gpio_in_named(sd, SSI_GPIO_CS, 0));
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 10,
+        qdev_get_gpio_in_named(sd, "power", 0));
     qdev_prop_set_drive_err(card, "drive", dinfo ? blk_by_legacy_dinfo(dinfo) :
                             NULL, &error_fatal);
     qdev_realize_and_unref(card, qdev_get_child_bus(sd, "sd-bus"), &error_fatal);
@@ -1511,7 +1531,7 @@ static void sticky_set_panel(Object *obj, const char *value, Error **errp)
 
 static bool sticky_powered(Object *obj, Error **errp)
 {
-    return !STICKY_MACHINE(obj)->parent.esp32s3.powered_off;
+    return !STICKY_MACHINE(obj)->parent.esp32s3.power_off;
 }
 
 static void sticky_machine_class_init(ObjectClass *oc, const void *data)
@@ -1535,6 +1555,128 @@ static const TypeInfo sticky_info = {
     .parent = TYPE_ESP32S3_MACHINE,
     .instance_size = sizeof(StickyMachineState),
     .class_init = sticky_machine_class_init,
+};
+
+/* The Power switch supplies the board until GPIO4 takes over. */
+static void eego_power(void *opaque, int pin, int level)
+{
+    Esp32s3SocState *ss = opaque;
+
+    if (pin == 8) {
+        bool pressed = level && !ss->power_pressed;
+
+        ss->power_pressed = level;
+        qemu_set_irq(qdev_get_gpio_in_named(DEVICE(&ss->gpio),
+                                            ESP32S3_GPIO_IN, 8), level);
+        if (ss->power_off && pressed) {
+            ss->power_off = false;
+            ss->requested_reset = 0;
+            qemu_system_reset_request(SHUTDOWN_CAUSE_HOST_QMP_SYSTEM_RESET);
+        }
+    } else {
+        ss->latch_low = !level;
+    }
+    if (ss->latch_low && !ss->power_pressed && !ss->power_off) {
+        ss->power_off = true;
+        for (int i = 0; i < ESP32S3_CPU_COUNT; i++) {
+            esp32s3_clock_set_cpu_stall(&ss->clock, i, true);
+        }
+    }
+}
+
+static void eego_board_init(Esp32s3SocState *ss, DeviceState *spi2,
+                            DeviceState *spi3)
+{
+    Esp32s3MachineState *ms = ESP32S3_MACHINE(qdev_get_machine());
+    DeviceState *gpio = DEVICE(&ss->gpio);
+    DeviceState *keys = qdev_new("x4pro-keys");
+    DeviceState *i2c0 = DEVICE(object_resolve_path_component(OBJECT(ss), "i2c0"));
+    I2CBus *i2c = I2C_BUS(qdev_get_child_bus(i2c0, "i2c"));
+    SSIBus *display = (SSIBus *)qdev_get_child_bus(spi2, "spi");
+    SSIBus *slot = (SSIBus *)qdev_get_child_bus(spi3, "spi");
+    DeviceState *sd = qdev_new("ssi-sd");
+    DeviceState *card = qdev_new(TYPE_SD_CARD_SPI);
+    DriveInfo *dinfo = drive_get(IF_SD, 0, 0);
+
+    esp32s3_gpio_add_spi_bus(&ss->gpio, display, 42, 45, -1);
+    esp32s3_gpio_add_spi_bus(&ss->gpio, slot, 39, 38, 40);
+    ssi_realize_and_unref(sd, slot, &error_fatal);
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 47,
+                                qdev_get_gpio_in_named(sd, SSI_GPIO_CS, 0));
+    /* The older ADC board has no active-low SD load switch. */
+    if (!ms->gauge_adc) {
+        qemu_irq power = qdev_get_gpio_in_named(sd, "power", 0);
+        qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 6,
+                                    qemu_irq_invert(power));
+    }
+    qdev_prop_set_drive_err(card, "drive",
+                            dinfo ? blk_by_legacy_dinfo(dinfo) : NULL,
+                            &error_fatal);
+    qdev_realize_and_unref(card, qdev_get_child_bus(sd, "sd-bus"), &error_fatal);
+
+    object_property_add_child(qdev_get_machine(), "eego_a4-keys", OBJECT(keys));
+    qdev_prop_set_bit(keys, "power-active-high", true);
+    qdev_connect_gpio_out(keys, 0, qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 5));
+    qdev_connect_gpio_out(keys, 1, qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 7));
+    qdev_connect_gpio_out(keys, 2, qemu_allocate_irq(eego_power, ss, 8));
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 4,
+                                qemu_allocate_irq(eego_power, ss, 4));
+    x4pro_connect_boot(ss, keys);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(keys), &error_fatal);
+    qemu_set_irq(qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 11), 0);
+    x4pro_add_i2c(i2c, "bm8563", 0x51);
+}
+
+static bool eego_get_frontlight(Object *obj, Error **errp)
+{
+    return ESP32S3_MACHINE(obj)->frontlight;
+}
+
+static void eego_set_frontlight(Object *obj, bool value, Error **errp)
+{
+    ESP32S3_MACHINE(obj)->frontlight = value;
+}
+
+static char *eego_get_gauge(Object *obj, Error **errp)
+{
+    return g_strdup(ESP32S3_MACHINE(obj)->gauge_adc ? "adc" : "cw2015");
+}
+
+static void eego_set_gauge(Object *obj, const char *value, Error **errp)
+{
+    if (strcmp(value, "cw2015") && strcmp(value, "adc")) {
+        error_setg(errp, "EEGO A4 gauge must be cw2015 or adc");
+        return;
+    }
+    ESP32S3_MACHINE(obj)->gauge_adc = !strcmp(value, "adc");
+}
+
+static void eego_machine_init(Object *obj)
+{
+    ESP32S3_MACHINE(obj)->frontlight = true;
+}
+
+static void eego_machine_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+    static GlobalProperty globals[] = {
+        /* About 2.5 V at GPIO10 for a 3.9 V cell and a 1.559 divider. */
+        { "misc.esp32s3.sens", "adc_raw", "3300" },
+    };
+
+    reader_machine_defaults(mc);
+    mc->desc = "EEGO Reader A4 (ESP32-S3, UC8279C e-paper)";
+    compat_props_add(mc->compat_props, globals, ARRAY_SIZE(globals));
+    object_class_property_add_bool(oc, "frontlight", eego_get_frontlight,
+                                  eego_set_frontlight);
+    object_class_property_add_str(oc, "gauge", eego_get_gauge, eego_set_gauge);
+}
+
+static const TypeInfo eego_info = {
+    .name = TYPE_EEGO_A4_MACHINE,
+    .parent = TYPE_ESP32S3_MACHINE,
+    .class_init = eego_machine_class_init,
+    .instance_init = eego_machine_init,
 };
 
 /* BOOX Picco: SSD1677, SDMMC, and a shared I2C peripheral bus. */
@@ -1624,6 +1766,7 @@ static void esp32s3_machine_type_init(void)
 {
     type_register_static(&esp32s3_info);
     type_register_static(&x4pro_info);
+    type_register_static(&eego_info);
     type_register_static(&picco_info);
     type_register_static(&sticky_info);
 }
