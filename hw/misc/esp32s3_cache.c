@@ -165,7 +165,8 @@ static void esp32s3_cache_sync(ESP32S3CacheState *s, uint32_t value)
 }
 
 
-static void esp32s3_mmu_invalidate_page(ESP32S3CacheState *s, hwaddr virt_addr, hwaddr phys_addr, bool is_psram, bool clear_mr)
+static void esp32s3_mmu_invalidate_page(ESP32S3CacheState *s, hwaddr virt_addr,
+                                       hwaddr phys_addr, bool is_psram)
 {
     IOMMUTLBEvent event = {
         .type = IOMMU_NOTIFIER_UNMAP,
@@ -177,17 +178,6 @@ static void esp32s3_mmu_invalidate_page(ESP32S3CacheState *s, hwaddr virt_addr, 
         }
     };
     memory_region_notify_iommu(&s->iommu, 0, event);
-
-    /* If the page was mapped to flash, clear the content */
-    if (!is_psram && clear_mr && s->flash_blk &&
-        phys_addr < memory_region_size(&s->flash_mr)) {
-        const uint32_t invalid_value = 0xdeadbeef;
-        uint32_t* cache_word_data = (void*) ((uintptr_t) memory_region_get_ram_ptr(&s->flash_mr) + phys_addr);
-
-        for (int i = 0; i < ESP32S3_PAGE_SIZE / sizeof(invalid_value); i++) {
-            cache_word_data[i] = invalid_value;
-        }
-    }
 }
 
 
@@ -209,8 +199,9 @@ static inline void esp32s3_write_mmu_value(ESP32S3CacheState *s, hwaddr reg_addr
         const uint32_t physical_address = e.page_number * ESP32S3_PAGE_SIZE;
         const uint32_t former_physaddr = former.page_number * ESP32S3_PAGE_SIZE;
         const uint32_t virtaddr = index * ESP32S3_PAGE_SIZE;
-        /* Invalidate the former mapping and clear the MR if and only if this is an "invalidate" operation */
-        esp32s3_mmu_invalidate_page(s, virtaddr, former_physaddr, former.type == ESP32S3_MMU_TYPE_PSRAM, e.invalid);
+        /* Other virtual pages can still use the same flash backing. */
+        esp32s3_mmu_invalidate_page(s, virtaddr, former_physaddr,
+                                    former.type == ESP32S3_MMU_TYPE_PSRAM);
 
         if (!e.invalid) {
             if (e.type == ESP32S3_MMU_TYPE_FLASH && s->flash_blk &&
@@ -537,7 +528,9 @@ static IOMMUTLBEntry esp32s3_mmu_region_translate(IOMMUMemoryRegion *iommu, hwad
     ret.translated_addr = entry.page_number * ESP32S3_PAGE_SIZE;
     ret.iova = addr - offset;
 
-    if (entry.type == ESP32S3_MMU_TYPE_PSRAM) {
+    if (entry.invalid) {
+        ret.perm = IOMMU_NONE;
+    } else if (entry.type == ESP32S3_MMU_TYPE_PSRAM) {
         ret.target_as = &s->psram_as;
         /* If there is no PSRAM connected to the machine, give no permission to the address space */
         ret.perm = (s->psram == NULL) ? IOMMU_NONE : IOMMU_RW;
