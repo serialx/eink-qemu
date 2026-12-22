@@ -77,3 +77,9 @@ class StickyRoutes(boot.StockBootHarness):
         self.write(GPIO + 0x28, CS)
         self.start(MOSI, 0x04)
         self.assertTrue(self.read(GPIO + 0x3c) & CS)
+
+    def test_spi_data_inversion(self):
+        self.output(14, 103 | (1 << 9))
+        self.write(GPIO + 0x0c, DC)
+        self.exchange(MOSI, 0xfb)  # inverted on GPIO14 gives 04 (power on)
+        self.assertTrue(self.qmp('qom-get', path=PANEL, property='busy'))
