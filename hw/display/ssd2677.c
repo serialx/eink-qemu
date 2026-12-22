@@ -35,6 +35,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(Ssd2677State, SSD2677)
 #define GROUP_SIZE 11
 #define LUT_HEADER 7
 #define LUT_SIZE (LUT_HEADER + 6 * LUT_GROUPS * GROUP_SIZE)
+#define PSR_SHD_N 0x02
+#define PSR_RST_N 0x01
 
 enum { HOLD = -1, BLACK, DARK, LIGHT, WHITE };
 
@@ -187,6 +189,8 @@ static void ssd2677_finish_frame(Ssd2677State *s)
     s->redraw = true;
 }
 
+static void ssd2677_present(Ssd2677State *s, bool cs);
+
 static void ssd2677_busy_done(void *opaque)
 {
     Ssd2677State *s = opaque;
@@ -198,6 +202,8 @@ static void ssd2677_busy_done(void *opaque)
         s->refresh_ns += qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) -
                          s->refresh_start_ns;
     }
+    /* CS and D/C may already be selecting the temperature result. */
+    ssd2677_present(s, s->parent_obj.cs);
     qemu_set_irq(s->busy_n, 1);
 }
 
@@ -216,12 +222,13 @@ static void ssd2677_command(Ssd2677State *s, uint8_t cmd)
     s->pos = 0;
     switch (cmd) {
     case 0x02:
-        s->powered = false;
-        ssd2677_busy(s, (uint64_t)s->pof_ms * 1000);
-        break;
     case 0x04:
-        s->powered = true;
-        ssd2677_busy(s, (uint64_t)s->pon_ms * 1000);
+        if (s->psr & PSR_SHD_N) {
+            uint64_t ms = cmd == 0x04 ? s->pon_ms : s->pof_ms;
+
+            s->powered = cmd == 0x04;
+            ssd2677_busy(s, ms * 1000);
+        }
         break;
     case 0x12:
         if (s->powered) {
@@ -271,6 +278,8 @@ static void ssd2677_write_ram(Ssd2677State *s, uint8_t data)
     }
 }
 
+static void ssd2677_reset_regs(Ssd2677State *s);
+
 static void ssd2677_data(Ssd2677State *s, uint8_t data)
 {
     uint8_t *a = s->args;
@@ -296,6 +305,10 @@ static void ssd2677_data(Ssd2677State *s, uint8_t data)
     case 0x00:
         if (s->pos == 1) {
             s->psr = data;
+            if (!(data & PSR_RST_N)) {
+                ssd2677_reset_regs(s);
+                ssd2677_busy(s, 2000);
+            }
         } else if (s->pos == 2) {
             ssd2677_busy(s, 1000);
         }
@@ -379,7 +392,7 @@ static uint32_t ssd2677_transfer(SSIPeripheral *dev, uint32_t data)
 
 static void ssd2677_present(Ssd2677State *s, bool cs)
 {
-    int level = cs || !ssd2677_reading(s) ? 1 :
+    int level = cs || timer_pending(&s->busy_timer) || !ssd2677_reading(s) ? 1 :
                 (ssd2677_read(s) >> (7 - s->bits)) & 1;
 
     qemu_set_irq(s->sda_out, level);
@@ -394,6 +407,9 @@ static void ssd2677_set_sclk(void *opaque, int n, int level)
     }
     s->sclk = level;
     if (s->parent_obj.cs || s->power_cut || s->in_reset || s->asleep) {
+        return;
+    }
+    if (timer_pending(&s->busy_timer)) {
         return;
     }
     if (ssd2677_reading(s)) {

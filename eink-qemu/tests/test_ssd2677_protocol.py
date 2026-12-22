@@ -118,6 +118,19 @@ class Panel(Qtest):
 
 @unittest.skipUnless(XTENSA.exists(), 'build qemu-system-xtensa first')
 class StickyPanels(unittest.TestCase):
+    def test_ssd2677_psr_shutdown_disables_power_commands(self):
+        q = Panel(self)
+        q.send(0, 0x2d, 9)  # SHD_N clear
+        q.advance(2000000)
+        q.send(4)
+        self.assertFalse(q.prop('busy'))
+        q.send(2)
+        self.assertFalse(q.prop('busy'))
+        q.send(0, 0x2f, 9)
+        q.advance(1000000)
+        q.send(4)
+        self.assertTrue(q.prop('busy'))
+
     def test_identity_gpio_and_spi(self):
         for model, revision in [('ssd1677', [255]), ('ssd2677', [7, 1, 1])]:
             with self.subTest(model=model):
@@ -130,6 +143,19 @@ class StickyPanels(unittest.TestCase):
                 self.assertEqual(q.line, 1)
                 q.pin('ssi-gpio-cs', 0)
                 self.assertEqual(q.spi(b'\0', read=True), revision[0])
+
+    def test_ssd2677_psr_soft_reset_clears_power(self):
+        q = Panel(self, props=',busy-ms=3')
+        q.power_on()
+        q.send(0, 0x2e, 9)  # RST_N clear
+        self.assertTrue(q.prop('busy'))
+        q.advance(2000000)
+        self.assertFalse(q.prop('busy'))
+        q.send(0x12)
+        q.advance(5000000)
+        self.assertEqual(q.counters(), (0, 0))
+        q.power_on()
+        q.refresh(3000000)
 
     def test_portrait_matches_ssd1677(self):
         q = Panel(self, 'ssd1677')
@@ -152,6 +178,18 @@ class StickyPanels(unittest.TestCase):
         q.power_on()
         q.refresh(90 * 16667000)
         self.assertEqual(q.pixels(*points), expected)
+
+    def test_ssd2677_gpio_temperature_waits_for_ready(self):
+        q = Panel(self, irq='sda-out')
+        q.send(0x40)
+        self.assertTrue(q.prop('busy'))
+        self.assertEqual(q.read_gpio(), 255)  # SDA released during conversion
+        q.pin('sclk', 1)
+        q.pin('sclk', 0)
+        q.advance(2000000)
+        self.assertEqual(q.line, 0)  # First bit ready without toggling D/C
+        self.assertEqual(q.read_gpio(), 25)
+        self.assertEqual(q.read_gpio(), 0)
 
     def test_complete_stream_and_scan_direction(self):
         q = Panel(self, props=',busy-ms=1')
