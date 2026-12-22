@@ -328,6 +328,32 @@ static int uc8279_lut_level(Uc8179State *s, int row, unsigned frame)
     return 0;
 }
 
+/* FreeInk measured 1%, 34%, 66% lightness at 2, 4, 5 white frames. */
+static void uc8279c_gray_response(Uc8179State *s)
+{
+    /* Interpolate the missing points of the nominal six-frame swing. */
+    static const float lift[] = { 0, .005f, .01f, .175f, .34f, .66f, 1 };
+
+    for (int k = 0; k < 4; k++) {
+        unsigned black = 0, white = 0;
+
+        for (int f = 0; f < s->anim_n; f++) {
+            float *drive = &s->frames[f][k];
+
+            if (*drive < 0) {
+                black = white ? 1 : black + 1;
+                white = 0;
+            } else if (*drive > 0) {
+                /* The twelve-frame black reset pins the particles. */
+                if (black >= 12 && white + 1 < ARRAY_SIZE(lift)) {
+                    *drive *= 6 * (lift[white + 1] - lift[white]);
+                }
+                white++;
+            }
+        }
+    }
+}
+
 static unsigned uc8279_lut_frames(Uc8179State *s)
 {
     static const int level[] = { 0, 1, -1, 0 };
@@ -357,6 +383,9 @@ static unsigned uc8279_lut_frames(Uc8179State *s)
 
             s->frames[f][k] = level[vcom] - level[source];
         }
+    }
+    if (s->a4 && (s->cdi & 3) == 1 && s->lut_n[0] == 42) {
+        uc8279c_gray_response(s);
     }
     return frames;
 }
