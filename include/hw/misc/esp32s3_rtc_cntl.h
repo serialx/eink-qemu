@@ -95,6 +95,12 @@ typedef struct Esp32s3RtcCntlState {
     uint32_t slp_timer[2];
     uint32_t state0_reg;
     uint32_t dig_pwc;
+    uint32_t rtc_pwc;
+    uint32_t dig_iso;
+    uint32_t rtc_hold;
+    uint32_t dig_hold;
+    uint64_t pad_hold;
+    qemu_irq hold[49];
     uint32_t wakeup_state_reg;
     uint32_t int_ena;
     uint32_t int_raw;
