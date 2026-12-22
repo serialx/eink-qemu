@@ -1002,11 +1002,19 @@ static void esp32s3_machine_init(MachineState *machine)
             uint32_t size;
             uint32_t off[4], mask[4];
             int n;
+            bool sticky_only;
         } stubs[] = {
             /* Wi-Fi MAC: hal_init waits for bit 0 after a reset write */
-            { 0x60033000, 0x1000, { 0xD14 }, { 1u << 0 }, 1 },
+            { 0x60033000, 0x1000, { 0xD14 }, { 1u << 0 }, 1, false },
+            /* BLE controller clock ready. No RF activity. */
+            { 0x60042000, 0x1000, { 0 }, { BIT(15) }, 1, true },
+            /* LEDC clock and duty readback, with no audible buzzer. */
+            { DR_REG_LEDC_BASE, 0x1000, { 0 }, { 0 }, 0, true },
         };
         for (int i = 0; i < ARRAY_SIZE(stubs); i++) {
+            if (stubs[i].sticky_only && !sticky) {
+                continue;
+            }
             DeviceState *d = qdev_new("misc.esp32s3.regstub");
             QList *offs = qlist_new(), *masks = qlist_new();
             for (int j = 0; j < stubs[i].n; j++) {
@@ -1024,6 +1032,7 @@ static void esp32s3_machine_init(MachineState *machine)
 
     {
         DeviceState *ble = qdev_new("misc.esp32s3.ble");
+
         object_property_add_child(OBJECT(ss), "ble", OBJECT(ble));
         sysbus_realize_and_unref(SYS_BUS_DEVICE(ble), &error_fatal);
         memory_region_add_subregion_overlap(sys_mem, 0x60031000,
@@ -1533,6 +1542,8 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
         qdev_get_gpio_in_named(touch, "int-in", 0));
     x4pro_add_i2c(misc, "bm8563", 0x51);
     x4pro_add_i2c(misc, "bq27220", 0x55);
+    x4pro_add_i2c(misc, "sht4x", 0x44);
+    x4pro_add_i2c(misc, "lsm6ds3", 0x6a);
 }
 
 static char *sticky_get_panel(Object *obj, Error **errp)
@@ -1559,6 +1570,7 @@ static void sticky_machine_class_init(ObjectClass *oc, const void *data)
     static GlobalProperty globals[] = {
         { "bq27220", "design-cap-mah", "750" },
         { "gt911", "coords-at-byte0", "true" },
+        { "xtensa-cpu", "cost-stall-budget", "true" },
     };
     MachineClass *mc = MACHINE_CLASS(oc);
 
