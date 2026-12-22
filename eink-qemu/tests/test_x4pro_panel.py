@@ -26,6 +26,7 @@ typedef struct { int64_t deadline; bool pending; } QEMUTimer;
 typedef struct Uc8179State Uc8179State;
 #define UC8179(p) ((Uc8179State *)(p))
 #define QEMU_CLOCK_VIRTUAL 0
+#define QEMU_ALWAYS_INLINE
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
 #define MAX(a,b) ((a) > (b) ? (a) : (b))
 #define DIV_ROUND_UP(a,b) (((a) + (b) - 1) / (b))

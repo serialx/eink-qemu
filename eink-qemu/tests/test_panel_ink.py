@@ -34,6 +34,7 @@ PRELUDE = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#define QEMU_ALWAYS_INLINE
 #define W 8
 #define H 4
 #define RAM_W 8
@@ -97,7 +98,7 @@ static void parity(void)
         assert(memcmp(a.frames, b.frames, n * sizeof(*a.frames)) == 0);
         for (int f = 0; f < n; f++) {
             uc8279_run_frame(&a, f);
-            ref_run_frame(&b, f);
+            ref_run_frame(&b, f, W, H, false);
             compare(&a, &b);
         }
         uc8279_relax(&a, 10.0, true);
@@ -226,7 +227,7 @@ static void clean_ink(void)
                 f < 6 ? -1 : (f - 6 < c * 2 ? 1 : 0);
         }
         uc8279_run_frame(&a, f);
-        ref_run_frame(&b, f);
+        ref_run_frame(&b, f, W, H, false);
     }
     for (int i = 0; i < W * H; i++) {
         float target = (i % 4) / 3.0f;
@@ -247,7 +248,7 @@ static void clean_ink(void)
     assert(n == ref_otp_frames(&b));
     for (int f = 0; f < n; f++) {
         uc8279_run_frame(&a, f);
-        ref_run_frame(&b, f);
+        ref_run_frame(&b, f, W, H, false);
     }
     assert(a.ink[0].p == 1.0f / 3 && b.ink[0].p == 1.0f / 3);
     fini(&a); fini(&b);
@@ -283,7 +284,6 @@ class PanelInkTest(unittest.TestCase):
         for name in ('otp_frames', 'relax', 'run_frame'):
             ref = function(X4, 'uc8179_' + name)
             ref = ref.replace('s->visible_w', 'W').replace('s->visible_h', 'H')
-            ref = ref.replace('s->gray3', 'false')
             source += ref.replace('uc8179_', 'ref_').replace('ink_move', 'ref_ink_move') + '\n'
         source += '\nstatic void init(Uc8279State *s) {\n'
         for field, value in defaults(X3).values():
