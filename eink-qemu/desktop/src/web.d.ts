@@ -7,6 +7,7 @@ declare const FlashImage: {
   blankSettingsPage(flash: Uint8Array, machine: Machine, inputSize: number, profile: {
     detect: { project: string; version: string }; nvs_seed: { machines: string[] };
   }): Uint8Array | null;
+  appSegments(bytes: Uint8Array): { address: number; offset: number; length: number }[];
   flashSize(machine: Machine): number;
   selectMachine(chip: number, selected?: string): Machine;
   appLayout(machine: Machine): { bootAsset: string; partitionAsset: string; partitionTable: string };
