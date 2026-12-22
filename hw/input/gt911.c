@@ -5,10 +5,10 @@
  * Models the command/config block 0x8040-0x8100 as storage, the read-only
  * product ID/resolution block at 0x8140, buffer status 0x814E (bit 7 frame
  * ready, bit 4 key down, low nibble contact count; a host write clears it)
- * and an 8-byte record at 0x814F (X4 Pro) or 0x8150 (Sticky). Latch when
- * input changes and the previous one has been cleared, and again after every
- * clear while a contact or the key is held. "int" idles low and pulses high
- * on each latch. GPIO inputs "power" (rail on when high) and "rst" (reset
+ * and an 8-byte record at 0x814F (X4 Pro) or 0x8150 (Sticky). A held finger
+ * repeats on the next scan after a clear on Sticky (fixed 10 ms interval),
+ * immediately on X4 Pro. "int" idles low and pulses high on each latch.
+ * GPIO inputs "power" (rail on when high) and "rst" (reset
  * while low) both default to running; while off or in reset the chip NACKs
  * its address, and leaving that state reloads the registers. The config is
  * not checked. The Sticky variant (coords-at-byte0) consumes Config_Fresh,
@@ -65,12 +65,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(GT911State, GT911)
 #define GT911_DOZE          8
 #define GT911_DOUBLE_TAP    0xcc
 #define GT911_TAP_MS        100
+#define GT911_SCAN_MS       10
 
 struct GT911State {
     I2CSlave parent_obj;
 
     QemuInputHandlerState *input;
     QEMUTimer *tap_timer;
+    QEMUTimer scan_timer;
     qemu_irq irq;
     uint8_t regs[GT911_NREGS];
     uint16_t ptr;
@@ -114,6 +116,10 @@ static void gt911_latch(GT911State *s)
         stw_le_p(pt + 4, 0x20);     /* contact size */
     }
     s->changed = false;
+    if (s->coords_at_byte0 && s->touch) {
+        timer_mod(&s->scan_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  GT911_SCAN_MS * SCALE_MS);
+    }
     qemu_irq_pulse(s->irq);
 }
 
@@ -125,7 +131,10 @@ static bool gt911_running(GT911State *s)
 
 static void gt911_kick(GT911State *s)
 {
-    if (s->coords_at_byte0 && *gt911_reg(s, GT911_COMMAND) == GT911_DOZE) {
+    /* Acknowledging a frame frees the buffer but does not trigger a scan. */
+    if (s->coords_at_byte0 &&
+        (timer_pending(&s->scan_timer) ||
+         *gt911_reg(s, GT911_COMMAND) == GT911_DOZE)) {
         return;
     }
     if (gt911_running(s) && s->changed &&
@@ -134,8 +143,16 @@ static void gt911_kick(GT911State *s)
     }
 }
 
+static void gt911_scan(void *opaque)
+{
+    gt911_kick(opaque);
+}
+
 static void gt911_contact(GT911State *s, bool down)
 {
+    if (s->coords_at_byte0 && !down) {
+        timer_del(&s->scan_timer);
+    }
     if (s->coords_at_byte0 && gt911_running(s) && down && !s->touch &&
         *gt911_reg(s, GT911_COMMAND) == GT911_DOZE) {
         int64_t now = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
@@ -168,6 +185,7 @@ static void gt911_write_reg(GT911State *s, uint16_t reg, uint8_t val)
     } else if (s->coords_at_byte0 && reg == GT911_GESTURE) {
         *gt911_reg(s, reg) = val;
     } else if (s->coords_at_byte0 && reg == GT911_COMMAND) {
+        timer_del(&s->scan_timer);
         *gt911_reg(s, reg) = val;
         s->last_tap_ms = -1;
         *gt911_reg(s, GT911_STATUS) = 0;
@@ -345,6 +363,9 @@ static void gt911_set_wires(GT911State *s, bool power, bool rst)
 
     s->power = power;
     s->rst = rst;
+    if (s->coords_at_byte0 && (!power || !rst)) {
+        timer_del(&s->scan_timer);
+    }
     if (!was_running && power && rst) {
         if (s->coords_at_byte0) {
             i2c_slave_set_address(I2C_SLAVE(s), s->int_in ? 0x14 : 0x5d);
@@ -417,6 +438,7 @@ static void gt911_unrealize(DeviceState *dev)
     GT911State *s = GT911(dev);
 
     qemu_input_handler_unregister(s->input);
+    timer_del(&s->scan_timer);
     timer_free(s->tap_timer);
 }
 
@@ -426,6 +448,7 @@ static void gt911_init(Object *obj)
 
     s->power = true;
     s->rst = true;
+    timer_init_ns(&s->scan_timer, QEMU_CLOCK_VIRTUAL, gt911_scan, s);
     qdev_init_gpio_out_named(DEVICE(obj), &s->irq, "int", 1);
     qdev_init_gpio_in_named(DEVICE(obj), gt911_int_in, "int-in", 1);
     qdev_init_gpio_in_named(DEVICE(obj), gt911_power_in, "power", 1);
