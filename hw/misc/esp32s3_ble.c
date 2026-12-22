@@ -66,14 +66,36 @@ struct Esp32s3BleState {
     int64_t sleep_start;
     QEMUTimer sleep_timer;
     QEMUTimer slot_timer;
+    bool restoring;
     QEMUTimer target_timer;
     QEMUTimer event_timer;
     BleExchange events[16];
 };
 
+static void ble_next_slot(Esp32s3BleState *s)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    timer_mod(&s->slot_timer, now + 625000 - now % 625000);
+}
+
 static void ble_update_irq(Esp32s3BleState *s)
 {
     uint32_t pending = s->regs[R_RAW / 4] & s->regs[R_MASK / 4];
+
+    /*
+     * Slot boundaries recur while the clock is being restored. The ROM
+     * clears RAW before unmasking SLOT and can miss the first boundary.
+     * Skip masked ticks until the guest needs the next one. An already
+     * latched SLOT completes the handshake immediately on unmask.
+     */
+    if (s->restoring && (s->regs[R_MASK / 4] & INT_SLOT)) {
+        if (pending & INT_SLOT) {
+            s->restoring = false;
+        } else if (!timer_pending(&s->slot_timer)) {
+            ble_next_slot(s);
+        }
+    }
 
     /* One bounded record holds the newly asserted sources until popped. */
     s->queued |= pending & ~s->regs[R_STATUS / 4];
@@ -243,8 +265,8 @@ static void lp_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
     } else if (value & LP_RESTORE) {
         timer_del(&s->sleep_timer);
         s->lp[0] &= ~LP_SLEEP;
-        /* The first slot boundary completes base/fine time correction. */
-        timer_mod(&s->slot_timer, now + 625000 - now % 625000);
+        s->restoring = true;
+        ble_next_slot(s);
     } else if (value & LP_SLEEP) {
         s->lp[0] |= LP_SLEEPING;
         if (!sleeping) {
@@ -289,6 +311,7 @@ static void ble_cancel(Esp32s3BleState *s)
     memset(s->lp, 0, sizeof(s->lp));
     timer_del(&s->sleep_timer);
     timer_del(&s->slot_timer);
+    s->restoring = false;
     timer_del(&s->event_timer);
     timer_del(&s->target_timer);
     ble_update_irq(s);
