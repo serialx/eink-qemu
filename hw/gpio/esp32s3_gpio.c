@@ -160,8 +160,19 @@ static uint64_t gpio_output(ESP32S3GPIOState *s)
 
 static uint64_t gpio_in(ESP32S3GPIOState *s)
 {
+    uint64_t level = gpio_output(s);
+
+    /* The two high-numbered strapping pins have weak reset pulldowns. */
+    if (s->num_spi) {
+        for (int i = 45; i <= 46; i++) {
+            if ((s->mux[i] & (BIT(7) | BIT(8))) == BIT(7) &&
+                !((s->enable | s->cs_mask) & BIT_ULL(i))) {
+                level &= ~BIT_ULL(i);
+            }
+        }
+    }
     return ((s->ext_level & s->ext_driven) |
-            (gpio_output(s) & ~s->ext_driven)) & PIN_MASK;
+            (level & ~s->ext_driven)) & PIN_MASK;
 }
 
 static uint64_t gpio_int_pins(ESP32S3GPIOState *s)
@@ -422,6 +433,8 @@ static void esp32s3_gpio_reset_hold(Object *obj, ResetType type)
         s->mux[i] = BIT(12);
         s->out_sel[i] = 256;
     }
+    /* IO_MUX table 6.12-1: GPIO45 and GPIO46 reset to IE + WPD. */
+    s->mux[45] = s->mux[46] = (2 << 10) | BIT(9) | BIT(7);
     memset(s->pin, 0, sizeof(s->pin));
     s->last_in = gpio_in(s);
 }
