@@ -309,3 +309,21 @@ class StickyGauge(SensorBus):
         self.assertGreater(current(), 0)
         self.qmp('qom-set', path='/machine', property='external-power', value=False)
         self.assertLess(current(), 0)
+
+
+class StickyDigitizer(SensorBus):
+    machine = 'sticky'
+    flash_size = 32 << 20
+    base = 0x60013000
+
+    def test_portrait_corners(self):
+        path = '/machine/gt911'
+        for line in ('power', 'rst'):
+            self.command(f'set_irq_in {path} {line} 0 1')
+        for x, y in [(0, 0), (479, 0), (0, 799), (479, 799), (240, 400)]:
+            self.qmp('qom-set', path=path, property='touch', value=f'{x},{y}')
+            self.assertEqual(self.transfer(0x5d, [0x81, 0x50], 4),
+                             x.to_bytes(2, 'little') + (799 - y).to_bytes(2, 'little'))
+            self.qmp('qom-set', path=path, property='touch', value='up')
+            for _ in range(2):  # acknowledge contact then release
+                self.transfer(0x5d, [0x81, 0x4e, 0])
