@@ -62,3 +62,9 @@ class StickyBackupRegisters(boot.StockBootHarness):
             self.assertEqual(self.read(BASE + 0x20), 0)
         with self.subTest('date'):
             self.assertEqual(self.read(BASE + 0xfc) & 0xfffffff, 0x2012300)
+
+    def test_mapped_restore_does_not_overwrite_unselected_register(self):
+        self.write(RAM, 0xaaaaaaaa)
+        self.write(BASE + 0x0c, 2)  # select word 1 only
+        self.write(BASE, (1 << 31) | START | (1 << 19) | 8)
+        self.assertEqual(self.read(MAC), 0x12345678)
