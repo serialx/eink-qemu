@@ -145,3 +145,50 @@ class Gauge(SensorBus):
         self.assertEqual(self.word(0x3a) & 0x406, 6)
         self.assertEqual(self.word(0x12), 700)
         self.assertEqual(self.word(0x10), 560)
+
+
+class Environment(SensorBus):
+    extra_qemu_args = ['-device', 'sht4x,address=0x44,id=climate']
+
+    def sample(self):
+        data = self.transfer(0x44, count=6)
+        for i in (0, 3):
+            crc = 255
+            for byte in data[i:i + 3]:
+                crc ^= byte
+                for _ in range(8):
+                    crc = ((crc << 1) & 255) ^ (0x31 if crc & 128 else 0)
+            self.assertEqual(crc, 0)
+        return int.from_bytes(data[:2], 'big'), int.from_bytes(data[3:5], 'big')
+
+    def test_measurement(self):
+        for cmd, us in [(0xfd, 6900), (0xf6, 3700), (0xe0, 1300),
+                        (0x39, 1000000), (0x2f, 1000000), (0x1e, 1000000),
+                        (0x32, 100000), (0x24, 100000), (0x15, 100000)]:
+            with self.subTest(cmd=cmd):
+                self.transfer(0x44, [cmd])
+                self.command(f'clock_step {us * 1000 - 1}')
+                self.transfer(0x44, count=6, nack=True)
+                self.transfer(0x44, [0xfd], nack=True)
+                self.command('clock_step 1')
+                temp, rh = self.sample()
+                self.assertAlmostEqual(175 * temp / 65535 - 45, 23, places=2)
+                self.assertAlmostEqual(125 * rh / 65535 - 6, 45, places=2)
+                self.transfer(0x44, count=6, nack=True)
+
+    def test_serial_reset_and_environment(self):
+        self.transfer(0x44, [0x89])
+        self.assertEqual(self.sample(), (0x5348, 0x5440))
+        self.transfer(0x44, [0x89])
+        self.transfer(0x44, [0x94])
+        self.transfer(0x44, nack=True)
+        self.command('clock_step 1000000')
+        self.transfer(0x44, count=6, nack=True)
+        for name, value in [('temperature-mc', -5500), ('humidity-mpct', 98700)]:
+            self.qmp('qom-set', path='/machine/peripheral/climate',
+                     property=name, value=value)
+        self.transfer(0x44, [0xfd])
+        self.command('clock_step 10000000')
+        temp, rh = self.sample()
+        self.assertAlmostEqual(175 * temp / 65535 - 45, -5.5, places=2)
+        self.assertAlmostEqual(125 * rh / 65535 - 6, 98.7, places=2)
