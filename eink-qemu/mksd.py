@@ -3,8 +3,10 @@
 import argparse
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
+import tempfile
 
 
 def copy_tree(source, destination, device, env):
@@ -37,9 +39,24 @@ def main():
         parser.error(f'{args.cluster_size}-byte FAT32 clusters require an image of at least '
                      f'{minimum_mb} MiB; increase size_mb or explicitly choose --cluster-size')
 
+    if not shutil.which('mkfs.vfat'):
+        parser.error('mkfs.vfat not found. Install dosfstools and put mkfs.vfat on PATH.')
+    # Publish only a fully formatted, populated image. Keep an existing card
+    # untouched if either the formatter or a copy command fails.
+    destination = Path(args.image)
+    try:
+        with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+            card = Path(tmp) / 'sd.img'
+            create_card(card, args, sectors_per_cluster)
+            card.replace(destination)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        parser.error(f'could not create {destination}: {exc}')
+
+
+def create_card(card, args, sectors_per_cluster):
     total = args.size_mb * 2048
     start = 2048
-    with open(args.image, 'wb') as image:
+    with open(card, 'wb') as image:
         image.truncate(total * 512)
         entry = struct.pack('<B3sB3sII', 0, b'\xfe\xff\xff', 0x0C,
                             b'\xfe\xff\xff', start, total - start)
@@ -53,10 +70,10 @@ def main():
     env = dict(os.environ, SOURCE_DATE_EPOCH='315532800', TZ='UTC')
     subprocess.run(['mkfs.vfat', '-F', '32', '-s', str(sectors_per_cluster),
                     '-i', '45494e4b',
-                    '--offset', str(start), args.image, str((total - start) // 2)],
+                    '--offset', str(start), card, str((total - start) // 2)],
                    check=True, stdout=subprocess.DEVNULL, env=env)
     if args.dir_to_copy:
-        copy_tree(args.dir_to_copy, '::', f'{args.image}@@{start * 512}', env)
+        copy_tree(args.dir_to_copy, '::', f'{card}@@{start * 512}', env)
 
 
 if __name__ == '__main__':

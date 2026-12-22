@@ -18,6 +18,28 @@ PARTITION_OFFSET = 1024 * 1024
 EPOCH = 315532800  # 1980-01-01 00:00:00 UTC
 
 
+class FormatFailureTest(unittest.TestCase):
+    def test_no_card_left_after_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            card = Path(tmp) / 'sd.img'
+            def build():
+                return subprocess.run([sys.executable, BUILDER, card], env=dict(os.environ, PATH=tmp),
+                                      capture_output=True, text=True)
+            missing = build()
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn('dosfstools', missing.stderr)
+            self.assertFalse(card.exists())
+            formatter = Path(tmp) / 'mkfs.vfat'
+            formatter.write_text('#!/bin/sh\nexit 1\n')
+            formatter.chmod(0o755)
+            self.assertNotEqual(build().returncode, 0)
+            self.assertFalse(card.exists())
+            card.write_bytes(b'old card')
+            self.assertNotEqual(build().returncode, 0)
+            self.assertEqual(card.read_bytes(), b'old card')
+            self.assertEqual(set(Path(tmp).iterdir()), {card, formatter})
+
+
 @unittest.skipUnless(all(shutil.which(tool) for tool in
                          ('mkfs.vfat', 'mcopy', 'mmd', 'fsck.fat')),
                      'requires dosfstools and mtools')
