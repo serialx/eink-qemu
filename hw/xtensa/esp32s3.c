@@ -1417,6 +1417,12 @@ static void eego_board_init(Esp32s3SocState *ss, DeviceState *spi2,
     if (!ms->gauge_adc) {
         x4pro_add_i2c(i2c, "cw2015", 0x62);
     }
+    if (ms->frontlight) {
+        DeviceState *light = x4pro_add_i2c(i2c, "lm3630a", 0x36);
+
+        qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 12,
+                                    qdev_get_gpio_in_named(light, "enable", 0));
+    }
     esp32s3_gpio_add_spi_bus(&ss->gpio, display, 42, 45, -1);
     esp32s3_gpio_add_spi_bus(&ss->gpio, slot, 39, 38, 40);
     ssi_realize_and_unref(sd, slot, &error_fatal);
