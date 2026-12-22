@@ -131,3 +131,18 @@ class StickyRoutes(boot.StockBootHarness):
         self.write(GPIO + 0x18, 3 << 13)
         self.command('clock_step 2000000')
         self.assertTrue(self.qmp('qom-get', path='/machine', property='powered'))
+
+    def test_held_card_power_across_deep_sleep(self):
+        self.write(GPIO + 0x0c, 1 << 10)
+        self.write(GPIO + 0x24, 1 << 10)
+        self.write(0x600080d8, 1 << 10)
+        self.assertFalse(self.read(GPIO + 0x3c) & (1 << 10))
+        self.write(0x60008090, 1 << 31)
+        self.write(0x60008004, 13600)
+        self.write(0x60008008, 1 << 16)
+        self.write(0x6000803c, 8 << 15)
+        self.write(0x60008018, 1 << 31)
+        self.command('clock_step 110000000')
+        self.qmp('query-status')
+        self.assertEqual(self.read(0x60008038) & 63, 5)
+        self.assertFalse(self.read(GPIO + 0x3c) & (1 << 10))
