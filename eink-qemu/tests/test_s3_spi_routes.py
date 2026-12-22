@@ -89,3 +89,13 @@ class StickyRoutes(boot.StockBootHarness):
         self.write(GPIO + 0x0c, DC)
         self.exchange(MOSI, 4)
         self.assertTrue(self.qmp('qom-get', path=PANEL, property='busy'))
+
+    def test_only_last_bit_routed(self):
+        self.write(GPIO + 0x0c, DC)
+        self.output(13, 256)
+        self.write(SPI2 + 12, (15 << 18) | (63 << 12))
+        self.start(MOSI, 4)
+        self.command('clock_step 95000')  # 7 of 8 clocks already gone
+        self.output(13, 101)
+        self.command('clock_step 100000')
+        self.assertFalse(self.qmp('qom-get', path=PANEL, property='busy'))
