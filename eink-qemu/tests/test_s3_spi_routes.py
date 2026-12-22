@@ -82,6 +82,10 @@ class StickyRoutes(boot.StockBootHarness):
         self.write(GPIO + 0x28, CS)
         self.start(MOSI, 0x04)
         self.assertTrue(self.read(GPIO + 0x3c) & CS)
+        self.write(GPIO + 0x24, CS)
+        self.assertFalse(self.read(GPIO + 0x3c) & CS)
+        self.output(15, 110 | (3 << 10))  # inverted OE
+        self.assertTrue(self.read(GPIO + 0x3c) & CS)
 
     def test_spi_data_inversion(self):
         self.output(14, 103 | (1 << 9))

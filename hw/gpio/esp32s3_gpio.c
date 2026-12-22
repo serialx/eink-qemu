@@ -97,6 +97,18 @@ static int gpio_signal(ESP32S3GPIOState *s, int pin)
     return -1;
 }
 
+static bool gpio_spi_enabled(ESP32S3GPIOState *s, int pin)
+{
+    uint32_t sel = s->out_sel[pin];
+
+    if (!gpio_matrix(s, pin)) {
+        return true;
+    }
+    bool enable = !(sel & BIT(10)) || (s->enable & BIT_ULL(pin));
+
+    return enable != !!(sel & BIT(11));
+}
+
 bool esp32s3_gpio_spi_output(ESP32S3GPIOState *s, int host, Esp32s3SpiBus *bus,
                              uint8_t *invert)
 {
@@ -104,8 +116,9 @@ bool esp32s3_gpio_spi_output(ESP32S3GPIOState *s, int host, Esp32s3SpiBus *bus,
 
     *invert = gpio_matrix(s, bus->mosi) &&
               (s->out_sel[bus->mosi] & BIT(9)) ? 0xff : 0;
-    return gpio_signal(s, bus->clk) == clk &&
-           gpio_signal(s, bus->mosi) == clk + 2;
+    return gpio_signal(s, bus->clk) == clk && gpio_spi_enabled(s, bus->clk) &&
+           gpio_signal(s, bus->mosi) == clk + 2 &&
+           gpio_spi_enabled(s, bus->mosi);
 }
 
 /* A constant source has no matching pad. Unconnected SPI inputs float high. */
@@ -237,7 +250,7 @@ static void gpio_route_cs(ESP32S3GPIOState *s)
             high = !high;
         }
         s->cs_mask |= BIT_ULL(pin);
-        if (high) {
+        if (high || !gpio_spi_enabled(s, pin)) {
             s->cs_out |= BIT_ULL(pin);
         }
     }
@@ -351,7 +364,11 @@ static void gpio_write(void *opaque, hwaddr addr, uint64_t value, unsigned int s
     default:
         return;
     }
-    gpio_update(s);
+    if (s->num_spi && addr >= R_ENABLE && addr <= R_ENABLE1_W1TC) {
+        gpio_route_cs(s);
+    } else {
+        gpio_update(s);
+    }
 }
 
 static const MemoryRegionOps gpio_ops = {
