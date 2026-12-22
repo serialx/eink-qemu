@@ -1630,6 +1630,7 @@ static void sticky_machine_class_init(ObjectClass *oc, const void *data)
         { "gt911", "coords-at-byte0", "true" },
         { "gt911", "invert-y", "true" },
         { "xtensa-cpu", "cost-stall-budget", "true" },
+        { TYPE_ESP32S3_CLOCK, "cache-clock-rates", "true" },
     };
     MachineClass *mc = MACHINE_CLASS(oc);
 

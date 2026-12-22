@@ -1192,10 +1192,13 @@ static void xtensa_tr_init_disas_context(DisasContextBase *dcbase,
     init_sar_tracker(dc);
 }
 
-static unsigned xtensa_scaled_cost(XtensaCPU *cpu, unsigned ns)
+static unsigned xtensa_scaled_cost(const DisasContextBase *db, unsigned ns)
 {
-    uint32_t hz = cpu->cost_clock_scaling && cpu->cost_cpu_hz ?
-                  cpu->cost_cpu_hz : 240000000;
+    uint32_t hz = db->tb->cs_base >> XTENSA_CSBASE_COST_HZ_SHIFT;
+
+    if (!hz) {
+        return MIN(UINT16_MAX, ns);
+    }
     return MIN(UINT16_MAX, DIV_ROUND_UP((uint64_t)ns * 240000000, hz));
 }
 
@@ -1209,7 +1212,7 @@ static unsigned xtensa_tr_insn_cost(DisasContextBase *db, CPUState *cs)
     } else if (dc->cost_pc >= 0x40000000 && dc->cost_pc < 0x40080000) {
         base = cpu->cost_rom_ns;
     }
-    return xtensa_scaled_cost(cpu, MAX(1, base) + dc->cost_extra);
+    return xtensa_scaled_cost(db, MAX(1, base) + dc->cost_extra);
 }
 
 static void xtensa_tr_tb_start(DisasContextBase *dcbase, CPUState *cpu)
@@ -1224,7 +1227,7 @@ static void xtensa_tr_tb_start(DisasContextBase *dcbase, CPUState *cpu)
     unsigned base = MAX(xcpu->cost_rom_ns,
                         MAX(xcpu->cost_sram_ns, xcpu->cost_flash_ns));
     dcbase->max_insns = MIN(dcbase->max_insns, UINT16_MAX /
-                           xtensa_scaled_cost(xcpu, MAX(1, base) + extra));
+                           xtensa_scaled_cost(dcbase, MAX(1, base) + extra));
 
     if (dc->icount) {
         dc->next_icount = tcg_temp_new_i32();

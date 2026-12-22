@@ -86,7 +86,12 @@ static void esp32s3_clock_update(ESP32S3ClockState *s)
         }
         cpu->cost_cpu_hz = hz;
         if (cpu->cost_clock_scaling) {
-            queue_tb_flush(s->cpus[i]);
+            /* Only retain variants for the three PLL rates and 40 MHz. */
+            if (!s->cache_clock_rates ||
+                (source != ESP32S3_CLK_SEL_PLL && hz != 40000000)) {
+                queue_tb_flush(s->cpus[i]);
+            }
+            /* Break chains so the next TB picks up the new clock rate. */
             cpu_interrupt(s->cpus[i], CPU_INTERRUPT_EXITTB);
         }
     }
@@ -285,6 +290,11 @@ static void esp32s3_clock_init(Object *obj)
     }
 }
 
+static const Property esp32s3_clock_properties[] = {
+    DEFINE_PROP_BOOL("cache-clock-rates", ESP32S3ClockState, cache_clock_rates,
+                     false),
+};
+
 static void esp32s3_clock_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
@@ -293,6 +303,7 @@ static void esp32s3_clock_class_init(ObjectClass *klass, const void *data)
 
     rc->phases.hold = esp32s3_clock_reset_hold;
     dc->realize = esp32s3_clock_realize;
+    device_class_set_props(dc, esp32s3_clock_properties);
 
     esp32s3_clock->get_ext_dev_enc_dec_ctrl = esp32s3_clock_get_ext_dev_enc_dec_ctrl;
 }
