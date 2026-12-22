@@ -67,7 +67,9 @@ void esp32s3_gpio_add_spi_bus(ESP32S3GPIOState *s, struct SSIBus *bus,
                               int clk, int mosi, int miso)
 {
     assert(s->num_spi < ARRAY_SIZE(s->spi));
-    s->spi[s->num_spi++] = (Esp32s3SpiBus) { bus, clk, mosi, miso };
+    s->spi[s->num_spi++] = (Esp32s3SpiBus) {
+        .bus = bus, .clk = clk, .mosi = mosi, .miso = miso,
+    };
 }
 
 /* IO_MUX table 6.12-1: function zero also selects GPIO on these pads. */
@@ -265,6 +267,17 @@ void esp32s3_gpio_spi_cs(ESP32S3GPIOState *s, int host, uint8_t levels)
     }
 }
 
+static void gpio_spi_reconfigured(ESP32S3GPIOState *s, uint64_t changed)
+{
+    for (int i = 0; i < s->num_spi; i++) {
+        Esp32s3SpiBus *pins = &s->spi[i];
+
+        if (changed & (BIT_ULL(pins->clk) | BIT_ULL(pins->mosi))) {
+            pins->route_version++;
+        }
+    }
+}
+
 static uint64_t mux_read(void *opaque, hwaddr addr, unsigned int size)
 {
     ESP32S3GPIOState *s = opaque;
@@ -277,7 +290,12 @@ static void mux_write(void *opaque, hwaddr addr, uint64_t value, unsigned int si
     ESP32S3GPIOState *s = opaque;
 
     if (s->num_spi && addr >= 4 && addr < 4 + sizeof(s->mux)) {
-        s->mux[addr / 4 - 1] = value;
+        int pin = addr / 4 - 1;
+
+        if ((s->mux[pin] ^ value) & (7 << 12)) {
+            gpio_spi_reconfigured(s, BIT_ULL(pin));
+        }
+        s->mux[pin] = value;
         gpio_route_cs(s);
     }
 }
@@ -327,9 +345,15 @@ static void gpio_write(void *opaque, hwaddr addr, uint64_t value, unsigned int s
 {
     ESP32S3GPIOState *s = opaque;
     uint64_t v = (uint32_t)value;
+    uint64_t old_enable = s->enable;
 
     if (s->num_spi && addr >= R_OUT_SEL && addr < R_OUT_SEL + sizeof(s->out_sel)) {
-        s->out_sel[(addr - R_OUT_SEL) / 4] = value;
+        int pin = (addr - R_OUT_SEL) / 4;
+
+        if (s->out_sel[pin] != value) {
+            gpio_spi_reconfigured(s, BIT_ULL(pin));
+        }
+        s->out_sel[pin] = value;
         gpio_route_cs(s);
         return;
     }
@@ -364,7 +388,17 @@ static void gpio_write(void *opaque, hwaddr addr, uint64_t value, unsigned int s
     default:
         return;
     }
-    if (s->num_spi && addr >= R_ENABLE && addr <= R_ENABLE1_W1TC) {
+    if (s->num_spi && old_enable != s->enable) {
+        uint64_t changed = (old_enable ^ s->enable) & PIN_MASK;
+
+        while (changed) {
+            int pin = ctz64(changed);
+
+            if (gpio_matrix(s, pin) && (s->out_sel[pin] & BIT(10))) {
+                gpio_spi_reconfigured(s, BIT_ULL(pin));
+            }
+            changed &= changed - 1;
+        }
         gpio_route_cs(s);
     } else {
         gpio_update(s);

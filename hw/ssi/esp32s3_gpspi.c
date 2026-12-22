@@ -11,7 +11,8 @@
  * the guest driver's existing instruction time included in the measurement.
  * CMD.UPDATE self-clears. Routed boards support hardware CS,
  * command/address/dummy and full or half duplex, single-lane, MSB first.
- * SSI exchanges whole bytes at completion. Sub-byte framing, CS edge timing,
+ * SSI exchanges whole bytes at completion. A remapped bus loses the partial
+ * transaction. Sub-byte framing, CS edge timing,
  * slave mode, DDR, segmented transfers and multi-lane modes are omitted.
  * Legacy boards retain their fixed bus and data-only timing.
  *
@@ -78,6 +79,8 @@ struct Esp32s3GpspiState {
     ESP32S3GPIOState *gpio;
     bool spi3;
     bool cs_active;
+    uint32_t route_version[2];
+    uint32_t selected[2];
     uint32_t regs[REGS_SIZE / 4];
     uint32_t int_raw;
     uint32_t int_ena;
@@ -117,8 +120,9 @@ static bool gpspi_half_duplex(uint32_t user)
 }
 
 /* SSI returns zero on an idle bus. The board pulls floating MISO high. */
-static bool gpspi_selected(SSIBus *bus)
+static uint32_t gpspi_selected(SSIBus *bus)
 {
+    uint32_t selected = 0;
     BusChild *child;
 
     QTAILQ_FOREACH(child, &BUS(bus)->children, sibling) {
@@ -126,10 +130,10 @@ static bool gpspi_selected(SSIBus *bus)
         SSICSMode polarity = p->spc->cs_polarity;
 
         if (polarity == SSI_CS_NONE || p->cs == (polarity == SSI_CS_HIGH)) {
-            return true;
+            selected |= BIT(p->cs_index % 32);
         }
     }
-    return false;
+    return selected;
 }
 
 static void gpspi_shift(Esp32s3GpspiState *s)
@@ -151,8 +155,9 @@ static void gpspi_shift(Esp32s3GpspiState *s)
 
         uint8_t out_xor;
 
-        if (!esp32s3_gpio_spi_output(s->gpio, s->spi3, pins, &out_xor) ||
-            !gpspi_selected(bus)) {
+        if (s->route_version[n] != pins->route_version ||
+            !s->selected[n] || s->selected[n] != gpspi_selected(bus) ||
+            !esp32s3_gpio_spi_output(s->gpio, s->spi3, pins, &out_xor)) {
             continue;
         }
         if (user & USER_COMMAND) {
@@ -275,6 +280,12 @@ static void gpspi_start_transfer(Esp32s3GpspiState *s)
             bits += extract32(u1, 22, 5) + 1;
         }
         gpspi_cs(s, true);
+        for (int n = 0; n < s->gpio->num_spi; n++) {
+            Esp32s3SpiBus *pins = &s->gpio->spi[n];
+
+            s->route_version[n] = pins->route_version;
+            s->selected[n] = gpspi_selected(pins->bus);
+        }
     }
     /* clkcnt_h/l set the duty cycle; clkcnt_n sets the complete period. */
     int64_t duration_ns = DIV_ROUND_UP(((uint64_t)bits + s->transaction_overhead_clocks) * divider *

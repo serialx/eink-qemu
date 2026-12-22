@@ -6,6 +6,7 @@
 typedef struct Esp32s3SpiBus {
     struct SSIBus *bus;
     int clk, mosi, miso;
+    uint32_t route_version;
 } Esp32s3SpiBus;
 
 #define TYPE_ESP32S3_GPIO "esp32s3.gpio"
