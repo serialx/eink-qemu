@@ -54,6 +54,7 @@ enum spi_flash_option_flags {
     AUTO_CLEAR_WEL         = BIT(6),
     PAGE_PROGRAM_WRAP      = BIT(7),
     ERASE_ALIGN            = BIT(8),
+    HAS_POWER_DOWN         = BIT(9),
 };
 
 typedef struct FlashPartInfo {
@@ -366,7 +367,7 @@ static const FlashPartInfo known_devices[] = {
       .sfdp_read = m25p80_sfdp_w25q80bl },
     { INFO("w25q256",     0xef4019,      0,  64 << 10, 512,
            ER_4K | ER_32K | HAS_SR3_ADS | AUTO_CLEAR_WEL |
-           PAGE_PROGRAM_WRAP | ERASE_ALIGN),
+           PAGE_PROGRAM_WRAP | ERASE_ALIGN | HAS_POWER_DOWN),
       .sfdp_read = m25p80_sfdp_w25q256 },
     { INFO("w25q512jv",   0xef4020,      0,  64 << 10, 1024, ER_4K),
       .sfdp_read = m25p80_sfdp_w25q512jv },
@@ -415,6 +416,7 @@ typedef enum {
     QPP_4 = 0x34,
     RDID_90 = 0x90,
     RDID_AB = 0xab,
+    POWER_DOWN = 0xb9,
     AAI_WP = 0xad,
 
     ERASE_4K = 0x20,
@@ -466,6 +468,8 @@ typedef enum {
     STATE_COLLECTING_VAR_LEN_DATA,
     STATE_READING_DATA,
     STATE_READING_SFDP,
+    STATE_POWER_DOWN_PENDING,
+    STATE_POWER_DOWN,
 } CMDState;
 
 typedef enum {
@@ -728,6 +732,9 @@ void flash_write8(Flash *s, uint32_t addr, uint8_t data)
 
 static inline int get_addr_length(Flash *s)
 {
+    if (s->cmd_in_progress == RDID_AB && (s->pi->flags & HAS_POWER_DOWN)) {
+        return 3; /* Dummy bytes, even in four-byte address mode. */
+    }
    /* check if eeprom is in use */
     if (s->pi->flags == EEPROM) {
         return 2;
@@ -871,7 +878,13 @@ static void complete_collecting_data(Flash *s)
         break;
     case RDID_90:
     case RDID_AB:
-        if (get_man(s) == MAN_SST) {
+        if (s->cmd_in_progress == RDID_AB && (s->pi->flags & HAS_POWER_DOWN)) {
+            s->data[0] = 0x18; /* W25Q256JV electronic signature. */
+            s->pos = 0;
+            s->len = 1;
+            s->data_read_loop = true;
+            s->state = STATE_READING_DATA;
+        } else if (get_man(s) == MAN_SST) {
             if (s->cur_addr <= 1) {
                 if (s->cur_addr) {
                     s->data[0] = s->pi->id[2];
@@ -1234,6 +1247,11 @@ static void decode_new_cmd(Flash *s, uint32_t value)
     if (get_man(s) == MAN_SST && s->aai_enable && !is_valid_aai_cmd(value)) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "M25P80: Invalid cmd within AAI programming sequence");
+    }
+
+    if (value == POWER_DOWN && (s->pi->flags & HAS_POWER_DOWN)) {
+        s->state = STATE_POWER_DOWN_PENDING;
+        return;
     }
 
     switch (value) {
@@ -1632,9 +1650,14 @@ static int m25p80_cs(SSIPeripheral *ss, bool select)
             (s->pi->flags & AUTO_CLEAR_WEL)) {
             s->write_enable = false;
         }
+        /* B9h takes effect only if CS rises immediately after the opcode. */
+        if (s->state == STATE_POWER_DOWN_PENDING && !s->pos) {
+            s->state = STATE_POWER_DOWN;
+        } else if (s->state != STATE_POWER_DOWN) {
+            s->state = STATE_IDLE;
+        }
         s->len = 0;
         s->pos = 0;
-        s->state = STATE_IDLE;
         flash_sync_dirty(s, -1);
         s->data_read_loop = false;
     }
@@ -1653,6 +1676,17 @@ static uint32_t m25p80_transfer8(SSIPeripheral *ss, uint32_t tx)
                           s->cur_addr, (uint8_t)tx);
 
     switch (s->state) {
+
+    case STATE_POWER_DOWN:
+        if (!s->pos && tx == RDID_AB) {
+            decode_new_cmd(s, tx);
+            break;
+        }
+        /* fall through */
+    case STATE_POWER_DOWN_PENDING:
+        /* Ignore the rest of this transaction, including embedded opcodes. */
+        s->pos = 1;
+        return 0xff;
 
     case STATE_PAGE_PROGRAM:
         trace_m25p80_page_program(s, s->cur_addr, (uint8_t)tx);
