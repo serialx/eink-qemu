@@ -115,9 +115,11 @@ The older ?panel=ssd2677 link still works. Only A4
 of these two has a ghosting model. Neither panel timing is calibrated on
 hardware. Both boards keep the guest clock paced in Turbo like Picco.
 
-For BOOX Picco, select BOOX Picco in the firmware card before loading
-picco1.0.2920.bin, or use ?device=picco. Its app is copied unchanged to 0xE0000 using Picco partitions;
-the app limit is 0xE70000 bytes. The recovery slot stays erased. Controls are
+BOOX downloads omit picco from their filenames. Save the 3991 app as
+picco-3991.bin, choose BOOX Picco in the firmware card or use ?device=picco.
+Allow about 60 seconds of guest time for Language, then skip Device Binding.
+The app is copied unchanged to 0xE0000 using Picco partitions.
+The app limit is 0xE70000 bytes. The recovery slot stays erased. Controls are
 Up, Down, Power and touch. Frontlight brightness and touch firmware updates
 are not simulated.
 Picco keeps its guest clock paced even in Turbo mode so clicks retain their

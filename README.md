@@ -200,10 +200,11 @@ See the [calibration report](eink-qemu/x4cal/README.md)
 for measured CPU, SDMMC, SPI, panel and sleep timing, and the remaining cache
 and optical limits. X4 Pro launchers use `icount shift=0` with these defaults.
 
-For the X4 or the Picco, name the board in both steps:
+For the BOOX Picco, save the [3991 app](https://firmware-us.boox.com/nanoreader/f36852531da2758dcfcf0b8020d7f13f.bin)
+as `picco-3991.bin` and name the board in both steps.
 
 ```sh
-python3 eink-qemu/mkflash.py --machine picco picco1.0.2920.bin flash-picco.bin
+python3 eink-qemu/mkflash.py --machine picco picco-3991.bin flash-picco.bin
 X4MACHINE=picco eink-qemu/run.sh flash-picco.bin sd.img
 ```
 

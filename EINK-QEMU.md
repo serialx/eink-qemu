@@ -1109,16 +1109,45 @@ models and has not been measured on an X4 Classic.
 
 ## BOOX Picco (`-machine picco`, ESP32-S3)
 
-ESP32-S3 chip detection alone defaults to the X4 Pro. The shell launchers,
-composer, CLI, desktop app and browser recognize the filename token `picco`.
-To choose it explicitly, use `X4MACHINE=picco`, `--machine picco` or
-**BOOX Picco** / `?device=picco` in the browser.
+| Firmware | SHA-256 |
+| --- | --- |
+| [CrossPoint 2.1.0 app](https://github.com/crosspoint-reader/crosspoint-reader/releases/download/2.1.0/crosspoint-2.1.0-picco.bin) | `197207c5549b967ff90e2ae3466b49b5e0e1ad62214ecc6dd335906c134f3f1d` |
+| [BOOX 1.0.5+2959 app](https://firmware-us.boox.com/3608c55b7a32a2fb5bfebbdc1af11342.bin) | `ca34587467d510334001fe31b16bf4987091588b5089c80e4fa0639c19bc9d82` |
+| [BOOX 1.3.0+3991 app](https://firmware-us.boox.com/nanoreader/f36852531da2758dcfcf0b8020d7f13f.bin) | `cd9fad9b5ef70b95711d9c9c80c5d1aed1c72134bd0d589da5349be480fe3df6` |
+
+The [BOOX downloads](https://www.booxtiles.com/firmware) omit `picco` from
+their filenames. Without a board name, ESP32-S3 detection defaults to the
+X4 Pro. Save the 3991 app as `picco-3991.bin` for these examples. To keep
+the original name, use `--machine picco` or select **BOOX Picco** in the
+desktop app or browser (`?device=picco`).
+
+The installed CLI's `ready` step waits for the first screen before taking
+a screenshot.
 
 ```sh
-python3 eink-qemu/mkflash.py --machine picco picco1.0.2920.bin flash-picco.bin
+eink-qemu run picco-3991.bin --machine picco ready shot:home
+```
+
+For a window, compose the flash and start the native launcher. The last
+command runs the same flash in Node instead, using an existing SD image.
+
+```sh
+python3 eink-qemu/mkflash.py --machine picco picco-3991.bin flash-picco.bin
 X4MACHINE=picco eink-qemu/run.sh flash-picco.bin sd.img
 X4MACHINE=picco eink-qemu/wasm/run-node.sh flash-picco.bin sd.img
 ```
+
+Because the emulator has no binding data, BOOX firmware waits about 60
+seconds of guest time on first boot (sometimes longer on the host).
+When **Language** appears, choose a language and skip **Device Binding**.
+
+BOOX 3991 and CrossPoint 2.1.0 now clear the previous page on a turn.
+BOOX 2959 renders as before.
+
+CrossPoint 2.0.0 drives pixels marked black in both planes for only one
+black frame, so gray text edges can remain gray. We saw outlines of the
+previous page in dark areas and thinner text in the emulator, but have
+not checked this on a physical Picco.
 
 The composer places the unchanged app at `0xE0000` using Picco's NVS, OTA,
 recovery-slot and app layout. The recovery slot stays erased because an app
