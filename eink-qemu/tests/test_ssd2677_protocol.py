@@ -151,6 +151,29 @@ class StickyPanels(unittest.TestCase):
         q.refresh(90 * 16667000)
         self.assertEqual(q.pixels(*points), expected)
 
+    def test_complete_stream_and_scan_direction(self):
+        q = Panel(self, props=',busy-ms=1')
+        q.send(0x61, 3, 32, 2, 168)
+        q.latch(0xee)
+        frame = bytearray([255] * (800 * 480 // 4))
+        frame[0], frame[199], frame[200], frame[-1] = 0x3f, 0xfc, 0xcf, 0xf3
+        q.send(0x10)
+        q.spi(frame)
+        q.power_on()
+        q.refresh(1000000)
+        points = [(0, 0), (0, 799), (1, 1), (479, 798), (479, 799)]
+        self.assertEqual(q.pixels(*points), [BLACK] * 4 + [WHITE])
+        q.reset()
+        q.send(0, 0x27, 9)
+        q.advance(1000000)
+        # In forward scan the visible gates begin at address 200.
+        q.send(0x83, 0, 0, 0, 7, 0, 200, 0, 200, 1)
+        q.send(0x10, 0x3f, 0xff)
+        q.power_on()
+        q.refresh(1000000)
+        self.assertEqual(q.pixels((479, 0), (479, 1), (0, 0)),
+                         [BLACK, WHITE, BLACK])
+
     def test_latch_gray_and_full_frame_difference(self):
         q = Panel(self, props=',frame-us=1000')
         q.power_on()

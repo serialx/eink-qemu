@@ -14,8 +14,8 @@
  */
 #include "qemu/osdep.h"
 #include "qapi/visitor.h"
-#include "qemu/module.h"
 #include "qemu/bswap.h"
+#include "qemu/module.h"
 #include "qemu/timer.h"
 #include "hw/ssi/ssi.h"
 #include "hw/core/irq.h"
@@ -28,6 +28,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(Ssd2677State, SSD2677)
 
 #define W 800
 #define H 480
+#define H_ADDR 680
 #define LUT_GROUPS 8
 #define GROUP_SIZE 11
 #define LUT_HEADER 7
@@ -65,7 +66,7 @@ struct Ssd2677State {
     uint8_t bank;
     uint8_t lut[LUT_SIZE];
     Waveform wave;
-    uint8_t ram[H][W / 4];
+    uint8_t ram[H_ADDR][W / 4];
     uint8_t shown[H][W / 4];
 };
 
@@ -145,9 +146,14 @@ static void ssd2677_finish_frame(Ssd2677State *s)
     unsigned y0 = s->partial ? s->y0 : 0;
     unsigned x1 = s->partial ? s->x1 : s->width;
     unsigned y1 = s->partial ? s->y1 : s->height;
+    /* The visible 480 gates are at opposite ends for the two scan orders. */
+    bool reverse = s->psr & 8;
+    unsigned base = reverse || s->height <= H ? 0 : s->height - H;
 
+    y0 = MAX(y0, base);
+    y1 = MIN(y1, base + H);
     for (unsigned r = y0; r < y1; r++) {
-        unsigned y = (s->psr & 8) ? H - 1 - r : r;
+        unsigned y = reverse ? H - 1 - r : r - base;
 
         for (unsigned c = x0; c < x1; c++) {
             unsigned x = (s->psr & 4) ? c : W - 1 - c;
@@ -289,24 +295,16 @@ static void ssd2677_data(Ssd2677State *s, uint8_t data)
         if (s->pos == 4) {
             /* Sticky programs 680 gates but transfers only 480 rows. */
             s->width = MIN(W, lduw_be_p(a) & ~3);
-            s->height = MIN(H, lduw_be_p(a + 2));
+            s->height = MIN(H_ADDR, lduw_be_p(a + 2));
         }
         break;
     case 0x83:
     case 0x90:
         if (s->pos == 9) {
-            unsigned y = lduw_be_p(a + 4);
-            unsigned end = lduw_be_p(a + 6);
-
-            /* The forward-scan 680-gate window starts at gate 200. */
-            if (!(s->psr & 8) && y >= 200 && end >= H) {
-                y -= 200;
-                end -= 200;
-            }
             s->x0 = lduw_be_p(a) & ~3;
             s->x1 = MIN(s->width, (lduw_be_p(a + 2) | 3) + 1);
-            s->y0 = y;
-            s->y1 = MIN(s->height, end + 1);
+            s->y0 = lduw_be_p(a + 4);
+            s->y1 = MIN(s->height, lduw_be_p(a + 6) + 1);
             if (s->cmd == 0x83) {
                 s->partial = data & 1;
             }
@@ -434,7 +432,7 @@ static void ssd2677_reset_regs(Ssd2677State *s)
     s->partial = false;
     s->x0 = s->y0 = 0;
     s->x1 = s->width = W;
-    s->y1 = s->height = H;
+    s->y1 = s->height = H_ADDR;
     s->wave = ssd2677_otp(0xee);
 }
 
