@@ -36,7 +36,7 @@ export function machineName(machine: Machine) {
   return name + ' · ' + screenSize(machine).join(' × ');
 }
 
-export function panelFor(machine: Machine | null, panel: Settings['panel']) {
-  if (machine === 'sticky') return panel === 'ssd2677' ? panel : 'ssd1677';
+export function panelFor(machine: Machine | null, panel: string, stickyPanel = panel) {
+  if (machine === 'sticky') return stickyPanel === 'ssd2677' ? stickyPanel : 'ssd1677';
   return panel === 'uc8179' ? panel : 'uc8279-68';
 }

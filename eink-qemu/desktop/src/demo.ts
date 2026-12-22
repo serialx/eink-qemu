@@ -2,7 +2,7 @@
    SD listing, a console log, a running X4 Pro with a drawn page and heaps
    that change with every snapshot. */
 import type { Setup } from './types';
-import { screenSize, machineName, machines, panelFor } from './devices';
+import { screenSize, machineName, machines } from './devices';
 import { renderKeys } from './keyboard';
 /** Whether the mock firmware card has an ELF: without one, snapshots are unlabelled. */
 let demoElf = true;
@@ -204,9 +204,11 @@ function demoSetup(machine: Machine) {
     default: build('default', 'ESP32-C3', '1.6.5-37-g7394e40f-dirty', 5_926_608, Date.parse('2026-10-12T21:33:00')),
   };
   const elfOf = (env: string) => ({ path: `/Users/me/crosspoint/.pio/build/${env}/firmware.elf`, name: 'firmware.elf', size: 88_223_200 });
-  const panel = panelFor(machine, new URLSearchParams(location.search).get('panel') as Setup['settings']['panel']);
+  const params = new URLSearchParams(location.search);
+  const panel = params.get('panel') === 'uc8179' ? 'uc8179' : 'uc8279-68';
+  const stickyPanel = (params.get('stickyPanel') ?? params.get('panel')) === 'ssd2677' ? 'ssd2677' : 'ssd1677';
   let setup: Setup = {
-    settings: { device: machine, panel, wifi: true, wifiMode: 'nat', ghosting: true, turbo: true, firmware: builds.current.path,
+    settings: { device: machine, panel, stickyPanel, wifi: true, wifiMode: 'nat', ghosting: true, turbo: true, firmware: builds.current.path,
       card: null, elf: elfOf(machine).path, elfAuto: true },
     firmware: builds.current, elf: elfOf(machine), elfMatches: true, elfSkipped: null,
     recent: [
@@ -236,7 +238,7 @@ function demoSetup(machine: Machine) {
         recent: [entry, ...setup.recent.filter((r) => r !== entry)] });
     },
     device: (device) => settings({ device }),
-    panel: (panel) => settings({ panel }),
+    panel: (panel) => settings(panel === 'ssd1677' || panel === 'ssd2677' ? { stickyPanel: panel } : { panel }),
     option: (option, on) => settings({ [option]: on }),
     wifiMode: (wifiMode) => settings({ wifiMode }),
     chooseElf: () => paint({ ...setup, elf: elfOf(setup.firmware!.parent), elfMatches: true, settings: { ...setup.settings, elfAuto: false } }),

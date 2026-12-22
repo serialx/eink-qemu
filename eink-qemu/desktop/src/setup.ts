@@ -12,7 +12,7 @@ export interface SetupHandlers {
   choose(): void;
   recent(path: string): void;
   device(device: Machine): void;
-  panel(panel: Settings['panel']): void;
+  panel(panel: Settings['panel' | 'stickyPanel']): void;
   option(option: RunOption, on: boolean): void;
   wifiMode(mode: Settings['wifiMode']): void;
   manageBridge?(trigger: HTMLElement): void;
@@ -24,7 +24,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const otherChip: Record<string, string> = {
   'ESP32-C3': 'X4 Pro, Picco, EEGO A4 and Sticky take ESP32-S3 firmware', 'ESP32-S3': 'X3 and X4 take ESP32-C3 firmware',
 };
-const panels: Record<Settings['panel'], string> = { 'uc8279-68': 'UC8279 (0x68, default)', uc8179: 'UC8179', ssd1677: 'SSD1677 (default)', ssd2677: 'SSD2677' };
+const panels: Record<Settings['panel' | 'stickyPanel'], string> = { 'uc8279-68': 'UC8279 (0x68, default)', uc8179: 'UC8179', ssd1677: 'SSD1677 (default)', ssd2677: 'SSD2677' };
 const options: RunOption[] = ['wifi', 'ghosting', 'turbo'];
 export const hasGhosting = (device: Machine | null) => device === 'x3' || device === 'x4pro' || device === 'eego_a4';
 
@@ -134,7 +134,7 @@ export function paintSetup(next: Setup | null, nextIdle: boolean) {
   $<HTMLInputElement>('sticky-guide').disabled = !idle;
   panel.hidden = device !== 'x4pro' && device !== 'sticky';
   if (next) {
-    const selected = panelFor(device, next.settings.panel);
+    const selected = panelFor(device, next.settings.panel, next.settings.stickyPanel);
     $('setup-panel-value').textContent = panels[selected];
     for (const b of panel.querySelectorAll<HTMLButtonElement>('[data-panel]')) {
       b.hidden = b.dataset.panel!.startsWith('ssd') !== (device === 'sticky');
@@ -210,7 +210,7 @@ $('setup-devices').addEventListener('click', (event) => {
 });
 $('setup-panel').addEventListener('click', (event) => {
   const b = (event.target as Element).closest<HTMLButtonElement>('[data-panel]');
-  if (b && b.getAttribute('aria-checked') !== 'true') { open(false); handlers?.panel(b.dataset.panel as Settings['panel']); }
+  if (b && b.getAttribute('aria-checked') !== 'true') { open(false); handlers?.panel(b.dataset.panel as Settings['panel' | 'stickyPanel']); }
 });
 $('setup-wifi')?.addEventListener('click', (event) => {
   const b = (event.target as Element).closest<HTMLButtonElement>('[data-wifi-mode]');

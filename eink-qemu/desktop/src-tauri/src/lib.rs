@@ -1061,7 +1061,11 @@ pub fn run() {
                     settings.ghosting = spec.options.ghosting;
                     settings.wifi = spec.options.wifi;
                     settings.wifi_mode = spec.options.wifi_mode.as_str().into();
-                    settings.panel = spec.options.panel.clone();
+                    match spec.machine.as_str() {
+                        "sticky" => settings.sticky_panel = spec.options.panel.clone(),
+                        "x4pro" => settings.panel = spec.options.panel.clone(),
+                        _ => {}
+                    }
                     settings.card = Some(spec.card.clone());
                     Some(open_card(&locks, &spec.card).map_err(|e| e.message)?)
                 }
