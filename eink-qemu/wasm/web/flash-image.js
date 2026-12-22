@@ -48,7 +48,7 @@ globalThis.FlashImage = (() => {
             otaOffset: picco ? 0x15000 : 0xe000,
             bootAsset: `bootloader-${c3 ? 'esp32c3' : 'esp32s3'}.bin`,
             partitionAsset: picco ? 'partitions-picco.bin' : a4 ? 'partitions-eego-a4.bin' : 'partitions.bin',
-            partitionTable: a4 ? 'the EEGO A4 partition table' : picco ? 'the stock BOOX Picco partition table' : 'the Arduino-ESP32 16 MB partition table'
+            partitionTable: a4 ? 'the EEGOREAD A4 partition table' : picco ? 'the stock BOOX Picco partition table' : 'the Arduino-ESP32 16 MB partition table'
         });
     }
     // ESP-IDF checksums the preceding partition entries with MD5 (RFC 1321).

@@ -154,7 +154,7 @@ test('merged Picco images preserve a populated recovery slot and original OTA se
     assert.ok(expanded.subarray(merged.length).every(byte => byte === 255));
 });
 
-test('EEGO apps use the larger factory OTA slots and Sticky retains Arduino partitions', () => {
+test('EEGOREAD apps use the larger factory OTA slots and Sticky retains Arduino partitions', () => {
     const partitions = table(), boot = app();
     new DataView(partitions.buffer).setUint32(2 * 32 + 8, 0x770000, true);
     const large = app(9, 0x680000);

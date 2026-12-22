@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""EEGO A4 controller and BUSY wiring, with synthetic LUTs and no firmware."""
+"""EEGOREAD A4 controller and BUSY wiring, with synthetic LUTs and no firmware."""
 from pathlib import Path
 import struct
 import tempfile

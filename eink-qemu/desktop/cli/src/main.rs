@@ -87,7 +87,7 @@ run.jsonl, log.txt, frames/, shots/, heaps/ and report.html. Exit codes:
 130 interrupted. Guide: eink-qemu/desktop/cli/README.md.";
 
 #[derive(Parser)]
-#[command(name = "eink-qemu", version, about = "Run e-ink reader firmware (Xteink X3, X4, X4 Pro, BOOX Picco, EEGO A4, reTerminal Sticky) in QEMU from the command line", after_help = AFTER_HELP)]
+#[command(name = "eink-qemu", version, about = "Run e-ink reader firmware (Xteink X3, X4, X4 Pro, BOOX Picco, EEGOREAD A4, reTerminal Sticky) in QEMU from the command line", after_help = AFTER_HELP)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

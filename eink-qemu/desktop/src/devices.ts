@@ -25,7 +25,7 @@ export function selectedDevice(device: Settings['device'], firmware: Pick<Firmwa
 }
 
 export const shortNames: Record<Machine, string> = {
-  x3: 'X3', x4: 'X4', x4pro: 'X4 Pro', picco: 'BOOX Picco', eego_a4: 'EEGO A4', sticky: 'reTerminal Sticky',
+  x3: 'X3', x4: 'X4', x4pro: 'X4 Pro', picco: 'BOOX Picco', eego_a4: 'EEGOREAD A4', sticky: 'reTerminal Sticky',
 };
 export const machines = Object.keys(shortNames) as Machine[];
 
@@ -34,8 +34,8 @@ export function screenSize(machine: Machine): [number, number] {
 }
 
 export function machineName(machine: Machine) {
-  const name = machine === 'eego_a4' ? 'EEGO Reader A4' : machine === 'sticky' ? 'Seeed Studio reTerminal Sticky'
-    : machine === 'picco' ? shortNames[machine] : 'Xteink ' + shortNames[machine];
+  const name = machine === 'sticky' ? 'Seeed Studio reTerminal Sticky'
+    : machine === 'picco' || machine === 'eego_a4' ? shortNames[machine] : 'Xteink ' + shortNames[machine];
   return name + ' · ' + screenSize(machine).join(' × ');
 }
 

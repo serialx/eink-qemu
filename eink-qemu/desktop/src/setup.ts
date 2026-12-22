@@ -22,7 +22,7 @@ export interface SetupHandlers {
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const otherChip: Record<string, string> = {
-  'ESP32-C3': 'X4 Pro, Picco, EEGO A4 and Sticky take ESP32-S3 firmware', 'ESP32-S3': 'X3 and X4 take ESP32-C3 firmware',
+  'ESP32-C3': 'X4 Pro, Picco, EEGOREAD A4 and Sticky take ESP32-S3 firmware', 'ESP32-S3': 'X3 and X4 take ESP32-C3 firmware',
 };
 const panels: Record<Settings['panel' | 'stickyPanel'], string> = { 'uc8279-68': 'UC8279 (0x68, default)', uc8179: 'UC8179', ssd1677: 'SSD1677 (default)', ssd2677: 'SSD2677' };
 const options: RunOption[] = ['wifi', 'ghosting', 'turbo'];

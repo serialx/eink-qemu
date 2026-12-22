@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect launch settings and EEGO A4 calibration in the current flash."""
+"""Inspect launch settings and EEGOREAD A4 calibration in the current flash."""
 import json
 import os
 from pathlib import Path

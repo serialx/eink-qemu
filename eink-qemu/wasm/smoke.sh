@@ -238,7 +238,7 @@ try:
 except Exception as exc:
     sys.exit(str(exc))
 (evidence / 'measurements.json').write_text(json.dumps(measurements, indent=2) + '\n')
-print('PASS: X4 Pro, EEGO A4 and Sticky blank-flash ROM and panel screendumps' if rom_only else
+print('PASS: X4 Pro, EEGOREAD A4 and Sticky blank-flash ROM and panel screendumps' if rom_only else
       f'PASS: {firmware_machine} log milestone, memory report and nonuniform panel screendump')
 if os.environ.get('WEB_URL') and not os.environ.get('NATIVE_QEMU'):
     if rom_only:

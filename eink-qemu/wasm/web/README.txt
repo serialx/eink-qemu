@@ -99,7 +99,7 @@ shows the setup QR code and Wi-Fi instructions. X4 has simplified refresh
 timing and no ghosting simulation. The display stays in physical portrait
 orientation; firmware such as TRMNL may draw its interface in landscape.
 
-On EEGO Reader A4 use the up/down arrows and P, plus Esc, H or Home for
+On EEGOREAD A4 use the up/down arrows and P, plus Esc, H or Home for
 the touch key under the screen. On Seeed Studio reTerminal Sticky use the
 arrows and P or Enter for AI / Power. Hold a key for a long press. Reset
 is the pinhole at the bottom. Both screens take touch input. Choose

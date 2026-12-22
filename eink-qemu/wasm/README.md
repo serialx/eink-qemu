@@ -84,7 +84,7 @@ full guide before changing the fixed 256 MiB heap or 64 MiB translation cache.
 Ghosting defaults off in Node and on in the browser. Untick **Ghosting** before
 starting or add `?ghosting=0` for browser pixel comparisons against CLI captures.
 To enable it in Node, append `-global uc8179.ghosting=on` (X4 Pro) or
-`-global uc8279c-a4.ghosting=on` (EEGO A4) or `-global uc8279.ghosting=on` (X3) after the flash and SD arguments.
+`-global uc8279c-a4.ghosting=on` (EEGOREAD A4) or `-global uc8279.ghosting=on` (X3) after the flash and SD arguments.
 Ghosting off preserves LUT grayscale and refresh timing, but removes physical
 ink artifacts and idle drift; capture after refresh completion.
 
