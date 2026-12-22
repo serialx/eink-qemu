@@ -126,6 +126,7 @@ class PanelLaunchers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'flash.bin'
             path.write_bytes(image)
+            self.assertEqual(touchmap.inspect_flash(path)[0], 'eego_a4')
             self.assertEqual(touchmap.launch_options(path, []), ('eego_a4,gauge=adc', 'linear'))
             self.assertEqual(touchmap.launch_options(path, ['-machine', 'gauge=cw2015,frontlight=off']),
                              ('eego_a4', 'linear'))
@@ -134,6 +135,7 @@ class PanelLaunchers(unittest.TestCase):
             struct.pack_into('<I', image, 0xf000, 2)
             struct.pack_into('<I', image, 0xf01c, zlib.crc32(image[0xf000:0xf004], 0xffffffff))
             path.write_bytes(image)
+            self.assertEqual(touchmap.inspect_flash(path)[0], 'x4pro')
             self.assertEqual(touchmap.launch_options(path, []), ('eego_a4', None))
             image[0x780000:0x780000 + len(markers)] = markers
             image[0x780050:0x780070] = b'eegoread_firmware'.ljust(32, b'\0')
@@ -150,12 +152,14 @@ class PanelLaunchers(unittest.TestCase):
             shutil.copytree(ROOT / 'eink-qemu/profiles', scripts / 'profiles')
             (root / 'build').mkdir()
             recorder = root / 'build/qemu-system-xtensa'
+            (scripts / 'wasm').mkdir()
+            shutil.copy(ROOT / 'eink-qemu/wasm/run-node.sh', scripts / 'wasm')
             recorder.write_text(r"""#!/usr/bin/env python3
 import json, os, socket, sys
 args = sys.argv[1:]
 with open(os.environ['RECORD'], 'w') as log:
     print(json.dumps(args), file=log, flush=True)
-    if 'none' in args and '-display' in args and args[args.index('-display') + 1] == 'none':
+    if '-monitor' in args and 'none' in args and '-display' in args and args[args.index('-display') + 1] == 'none':
         sock = socket.socket(socket.AF_UNIX)
         sock.bind(args[args.index('-monitor') + 1].split(',')[0][5:])
         sock.listen()
@@ -193,6 +197,24 @@ with open(os.environ['RECORD'], 'w') as log:
                             self.assertNotEqual(result.returncode, 0)
                             self.assertIn('Wi-Fi stays off', result.stderr)
                             self.assertFalse(record.exists())
+
+            for setting, expected in [
+                ('eego_a4,frontlight=off', 'eego_a4,frontlight=off,gauge=adc'),
+                ('eego_a4,gauge=cw2015', 'eego_a4,gauge=cw2015'),
+                ('sticky,panel=ssd2677', 'sticky,panel=ssd2677'),
+            ]:
+                with flash.open('wb') as stream:
+                    stream.write(b'\xe9' + bytes(11) + b'\x09\x00EEGOREADER-A4\0airpage.eegoread.cn\0')
+                    stream.truncate((32 if setting.startswith('sticky') else 16) << 20)
+                for cmd in [['sh', scripts / 'run.sh', flash, sd],
+                            ['python3', scripts / 'drive.py', flash, sd, root / 'log'],
+                            ['bash', scripts / 'wasm/run-node.sh', flash, sd]]:
+                    with self.subTest(setting=setting, launcher=cmd[0]):
+                        opts = dict(env, X4MACHINE=setting, X4TURBO='1', TURBO='1', NODE=str(recorder), X4PANEL='ssd1677')
+                        subprocess.run(cmd, env=opts, check=True, timeout=10)
+                        args = json.loads(record.read_text().splitlines()[0])
+                        self.assertEqual(args[args.index('-machine') + 1], expected)
+                        self.assertIn('ssd2677.busy-ms=1' if setting.startswith('sticky') else 'gslx680.touch-map=linear', args)
 
             for board, name, panel in [('eego_a4', 'EEGOREAD_A4_136', 'uc8279c-a4'),
                                        ('sticky', 'reterminal_sticky_1_2_0', 'ssd2677')]:
