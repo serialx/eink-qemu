@@ -15,6 +15,7 @@
 #include "qemu/units.h"
 #include "qapi/error.h"
 #include "qemu/memalign.h"
+#include "system/address-spaces.h"
 #include "hw/core/boards.h"
 #include "hw/core/loader.h"
 #include "hw/core/sysbus.h"
@@ -1405,6 +1406,21 @@ typedef struct StickyMachineState {
 
 OBJECT_DECLARE_SIMPLE_TYPE(StickyMachineState, STICKY_MACHINE)
 
+static void esp32s3_latch_off(Esp32s3SocState *ss)
+{
+    ss->power_off = true;
+    for (int i = 0; i < ESP32S3_CPU_COUNT; i++) {
+        esp32s3_clock_set_cpu_stall(&ss->clock, i, true);
+    }
+    /* Loss of the RTC supply invalidates both retention RAM banks. */
+    for (int bank = ESP32S3_MEMREGION_RTCSLOW;
+         bank <= ESP32S3_MEMREGION_RTCFAST; bank++) {
+        address_space_set(&address_space_memory, esp32s3_memmap[bank].base,
+                          0, esp32s3_memmap[bank].size, MEMTXATTRS_UNSPECIFIED);
+    }
+    esp32s3_rtc_cntl_power_loss(&ss->rtc_cntl);
+}
+
 static void sticky_rail_timeout(void *opaque)
 {
     StickyMachineState *s = opaque;
@@ -1414,14 +1430,11 @@ static void sticky_rail_timeout(void *opaque)
         (ss->gpio.last_out & (BIT_ULL(45) | BIT_ULL(46)))) {
         return;
     }
-    ss->power_off = true;
+    esp32s3_latch_off(ss);
     qemu_irq_lower(s->imu_power);
     qemu_irq_lower(s->climate_power);
     qemu_irq_lower(s->touch_power);
     qemu_irq_raise(s->panel_cs);
-    for (int i = 0; i < ESP32S3_CPU_COUNT; i++) {
-        esp32s3_clock_set_cpu_stall(&ss->clock, i, true);
-    }
 }
 
 /* Rail capacitance bridges output-enable glitches and LOCK pulses. */
@@ -1650,11 +1663,8 @@ static void eego_power(void *opaque, int pin, int level)
         ss->latch_low = !level;
     }
     if (ss->latch_low && !ss->power_pressed && !ss->power_off) {
-        ss->power_off = true;
+        esp32s3_latch_off(ss);
         qemu_irq_lower(ss->eego_panel_power);
-        for (int i = 0; i < ESP32S3_CPU_COUNT; i++) {
-            esp32s3_clock_set_cpu_stall(&ss->clock, i, true);
-        }
     }
 }
 

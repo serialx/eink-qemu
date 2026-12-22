@@ -498,6 +498,27 @@ static void esp32s3_rtc_cntl_reset_hold(Object *obj, ResetType type)
     timer_del(&s->sleep_timer);
 }
 
+/* The retention domain stays powered through a digital reset or deep sleep. */
+void esp32s3_rtc_cntl_power_loss(Esp32s3RtcCntlState *s)
+{
+    device_cold_reset(DEVICE(s));
+    memset(s->scratch_reg, 0, sizeof(s->scratch_reg));
+    memset(s->slp_timer, 0, sizeof(s->slp_timer));
+    s->wakeup_state_reg = 0;
+    s->options0_reg = 0;
+    s->sw_cpu_stall_reg = 0;
+    s->time_reg = 0;
+    s->int_ena = 0;
+    qemu_irq_lower(s->irq);
+    for (int i = 0; i < ESP32S3_CPU_COUNT; i++) {
+        s->stat_vector_sel[i] = true;
+    }
+    s->rtc_slowclk = ESP32_SLOW_CLK_RC;
+    s->rtc_fastclk = ESP32_FAST_CLK_8M;
+    s->soc_clk = ESP32_SOC_CLK_XTAL;
+    esp32s3_rtc_update_clk(s);
+}
+
 /*
  * The SoC resets the RTC domain itself (it is not in the reset tree): called
  * from its reset handler for every system reset. An external reset (QEMU

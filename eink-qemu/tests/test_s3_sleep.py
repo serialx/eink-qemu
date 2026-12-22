@@ -83,6 +83,7 @@ class S3Sleep(unittest.TestCase):
     def test_deep_sleep_wakes_with_retained_memory_and_reset_cause(self):
         self.write(self.base + 0x50, 0x827968)
         self.write(0x50000000, 0x12345678)
+        self.write(0x600fe000, 0x87654321)
         self.sleep_until(13600, deep=True)
         self.command('clock_step 100000000')
         # Process the pending system reset through a monitor round trip.
@@ -91,6 +92,7 @@ class S3Sleep(unittest.TestCase):
         self.assertEqual(self.read(self.base + 0x130), 8)
         self.assertEqual(self.read(self.base + 0x50), 0x827968)
         self.assertEqual(self.read(0x50000000), 0x12345678)
+        self.assertEqual(self.read(0x600fe000), 0x87654321)
 
 
 GPIO_IN = 0x6000403C
