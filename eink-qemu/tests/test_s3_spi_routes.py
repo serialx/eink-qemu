@@ -123,7 +123,24 @@ class StickyRoutes(boot.StockBootHarness):
         self.write(SPI3 + 0x20, 0x3f)
         self.write(0x600c0020, 1 << 16)
         self.write(0x600c0020, 0)
-        self.assertEqual(self.read(SPI3 + 0x20) & 0x3f, 0x3e)
+        # TRM register 30.9: SPI3 only has CS0..2. Bits 5:3 are reserved.
+        self.assertEqual(self.read(SPI3 + 0x20) & 0x3f, 6)
+        self.assertEqual(self.read(SPI3 + 0x10), 0x800000c0)
+
+    def test_pause_and_reset_in_flight(self):
+        self.start(MOSI, 4)
+        self.write(0x600c0018, 1 << 16)
+        self.command('clock_step 100000')
+        self.assertEqual(self.read(SPI2), 1 << 24)
+        self.write(0x600c0018, (1 << 16) | (1 << 6))
+        self.command('clock_step 100000')
+        self.assertFalse(self.read(SPI2))
+        self.start(MOSI, 4)
+        self.write(0x600c0020, 1 << 6)
+        self.write(0x600c0020, 0)
+        self.command('clock_step 100000')
+        self.assertFalse(self.read(SPI2 + 0x3c))
+        self.assertTrue(self.read(GPIO + 0x3c) & CS)
 
     def test_spi3_clock_off(self):
         self.write(0x600c0018, 0xfffeffff)

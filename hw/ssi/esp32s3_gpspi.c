@@ -79,6 +79,9 @@ struct Esp32s3GpspiState {
     ESP32S3GPIOState *gpio;
     bool spi3;
     bool cs_active;
+    bool gated;
+    bool in_reset;
+    int64_t remaining_ns;
     uint32_t route_version[2];
     uint32_t selected[2];
     uint32_t regs[REGS_SIZE / 4];
@@ -335,6 +338,9 @@ static void gpspi_write(void *opaque, hwaddr addr, uint64_t value, unsigned int 
     Esp32s3GpspiState *s = opaque;
 
     BQL_LOCK_GUARD();
+    if (s->in_reset || s->gated) {
+        return;
+    }
     switch (addr) {
     case R_CMD:
         if (qatomic_read(&s->regs[R_CMD / 4]) & CMD_USR) {
@@ -378,6 +384,33 @@ static const MemoryRegionOps gpspi_ops = {
     .valid.max_access_size = 4,
 };
 
+static void gpspi_reset(DeviceState *dev);
+
+static void gpspi_module_reset(void *opaque, int pin, int level)
+{
+    Esp32s3GpspiState *s = opaque;
+
+    if (level && !s->in_reset) {
+        gpspi_reset(DEVICE(s));
+    }
+    s->in_reset = level;
+}
+
+static void gpspi_gate(void *opaque, int pin, int level)
+{
+    Esp32s3GpspiState *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (level && timer_pending(s->transfer_timer)) {
+        s->remaining_ns = MAX(1, timer_expire_time_ns(s->transfer_timer) - now);
+        timer_del(s->transfer_timer);
+    } else if (!level && s->remaining_ns) {
+        timer_mod(s->transfer_timer, now + s->remaining_ns);
+        s->remaining_ns = 0;
+    }
+    s->gated = level;
+}
+
 static void gpspi_init(Object *obj)
 {
     Esp32s3GpspiState *s = ESP32S3_GPSPI(obj);
@@ -392,6 +425,8 @@ static void gpspi_init(Object *obj)
     memory_region_set_readonly_word(&s->iomem, R_CMD, &s->regs[R_CMD / 4]);
     sysbus_init_mmio(sbd, &s->iomem);
     sysbus_init_irq(sbd, &s->irq);
+    qdev_init_gpio_in_named(DEVICE(obj), gpspi_gate, "gate", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), gpspi_module_reset, "reset", 1);
     s->bus = ssi_create_bus(DEVICE(obj), "spi");
     s->transfer_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gpspi_transfer, s);
 }
@@ -410,8 +445,15 @@ static void gpspi_reset(DeviceState *dev)
     timer_del(s->transfer_timer);
     qatomic_set(&s->regs[R_CMD / 4], 0);
     memset(&s->regs[1], 0, sizeof(s->regs) - sizeof(s->regs[0]));
+    s->remaining_ns = 0;
+    if (s->spi3 || gpspi_routed(s)) {
+        s->regs[R_MISC / 4] = s->spi3 ? 0x06 : 0x3e;
+        s->regs[R_CLOCK / 4] = BIT(31) | (3 << 12) | (1 << 6) | 3;
+        s->regs[R_USER / 4] = USER_COMMAND | BIT(7) | BIT(6);
+        s->regs[R_USER1 / 4] = (23u << 27) | BIT(22) | BIT(16) | 7;
+        s->regs[R_USER2 / 4] = (7 << 28) | BIT(27);
+    }
     if (gpspi_routed(s)) {
-        s->regs[R_MISC / 4] = 0x3e;
         gpspi_cs(s, false);
     }
     s->int_raw = 0;
