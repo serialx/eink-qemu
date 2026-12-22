@@ -103,10 +103,16 @@ class StickyBle(boot.StockBootHarness):
         self.assertFalse(self.read(MATRIX) & (1 << 8))
 
     def test_timer_wrap_and_mask(self):
-        self.command(f'clock_step {(1 << 28) * 312500 - 500}')
-        self.write(BLE + 0xec, 0)
-        self.write(BLE + 0xf0, 623)
+        # The last half-slot before zero is in the past across a wrap.
+        self.write(BLE + 0xec, (1 << 28) - 1)
+        self.write(BLE + 0xf0, 0)
         self.write(MASK, 0x800)
+        self.command('clock_step 500')
+        self.assertEqual(self.read(STATUS), 0x800)
+        self.write(ACK, 0x800)
+        # Only the low 28 bits of the coarse counter participate.
+        self.write(BLE + 0xec, 1 << 28)
+        self.write(BLE + 0xf0, 621)
         self.command('clock_step 999')
         self.assertEqual(self.read(RAW), 0)
         self.command('clock_step 1')

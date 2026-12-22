@@ -76,3 +76,16 @@ class StickyBleEvents(boot.StockBootHarness):
         self.qmp('query-status')
         self.assertEqual(self.read(RTC + 0x38) & 63, 5)
         self.assertEqual(self.read(BLE + 0x14), 0)
+
+    def test_rail_loss_stops_exchange(self):
+        gpio = 0x60004000
+        self.write(BLE + 0x0c, END)
+        self.command('clock_step 3100000000')
+        self.write(BLE + 0x1c, 1 << 31)
+        self.program(0, self.read(BLE + 0x1c) + 20, 1000)
+        self.write(gpio + 0x2c, 3 << 13)
+        self.command('clock_step 10000000')
+        self.assertFalse(self.qmp('qom-get', path='/machine',
+                                  property='powered'))
+        self.assertEqual(self.read(TABLE) & 0x38, 0)
+        self.assertEqual(self.read(BLE + 0x14), 0)

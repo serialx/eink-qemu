@@ -280,6 +280,22 @@ static uint64_t ble_read(void *opaque, hwaddr addr, unsigned size)
     return s->regs[addr / 4];
 }
 
+/* The controller's software reset preserves the EM window mappings. */
+static void ble_cancel(Esp32s3BleState *s)
+{
+    s->regs[R_MASK / 4] = 0;
+    s->regs[R_RAW / 4] = 0;
+    s->regs[R_IRQ_FIFO / 4] = 0;
+    s->queued = 0;
+    memset(s->events, 0, sizeof(s->events));
+    memset(s->lp, 0, sizeof(s->lp));
+    timer_del(&s->sleep_timer);
+    timer_del(&s->slot_timer);
+    timer_del(&s->event_timer);
+    timer_del(&s->target_timer);
+    ble_update_irq(s);
+}
+
 static void ble_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
 {
     Esp32s3BleState *s = opaque;
@@ -327,7 +343,9 @@ static void ble_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
         }
     }
     if (addr == R_CONTROL) {
-        /* The controller's software-reset request completes synchronously. */
+        if (s->low_power && (value & SOFT_RESET)) {
+            ble_cancel(s);
+        }
         s->regs[addr / 4] = value & ~SOFT_RESET;
     } else if (addr == R_BASETIMECNT && (value & SAMPLE_CLOCK)) {
         /* Half-slot count and a descending half-microsecond fine counter. */
@@ -353,14 +371,7 @@ static void ble_reset(DeviceState *dev)
 
     memset(s->regs, 0, sizeof(s->regs));
     if (s->low_power) {
-        s->queued = 0;
-        memset(s->events, 0, sizeof(s->events));
-        memset(s->lp, 0, sizeof(s->lp));
-        timer_del(&s->sleep_timer);
-        timer_del(&s->slot_timer);
-        timer_del(&s->event_timer);
-        timer_del(&s->target_timer);
-        ble_update_irq(s);
+        ble_cancel(s);
     }
 }
 

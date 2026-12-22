@@ -72,6 +72,7 @@ typedef struct Esp32s3RtcCntlState {
     qemu_irq cpu_stall_req[ESP32S3_CPU_COUNT];
     qemu_irq clk_update;
     qemu_irq sleep_state;
+    qemu_irq digital_power_down;
     bool cpu_stall_state[ESP32S3_CPU_COUNT];
 
     uint32_t xtal_apb_freq;
