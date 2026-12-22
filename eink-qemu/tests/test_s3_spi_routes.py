@@ -164,3 +164,34 @@ class StickyRoutes(boot.StockBootHarness):
             with self.subTest(pin=pin):
                 mux = self.read(MUX + 4 * (pin + 1))
                 self.assertEqual(mux & 0x380, 0x280)  # IE and WPD, no WPU
+
+
+class Winbond(boot.StockBootHarness):
+    machine = 'sticky'
+    flash_size = 32 << 20
+    spi = 0x60002000
+
+    def transfer(self, opcode, addr=None, data=None):
+        user = 1 << 31
+        if addr is not None:
+            user |= 1 << 30
+            self.write(self.spi + 4, addr)
+            self.write(self.spi + 0x1c, 31 << 26)
+        if data is not None:
+            user |= 1 << 27
+            self.write(self.spi + 0x24, 31)
+            self.write(self.spi + 0x58, data)
+        elif opcode not in (6, 0xb7, 0xe9):
+            user |= 1 << 28
+            self.write(self.spi + 0x28, 31 if addr is not None else 7)
+        self.write(self.spi + 0x18, user)
+        self.write(self.spi + 0x20, (7 << 28) | opcode)
+        self.write(self.spi, 1 << 18)
+        return self.read(self.spi + 0x58)
+
+    def test_address_mode_status(self):
+        self.assertEqual(self.transfer(0x15) & 1, 0)
+        self.transfer(0xb7)
+        self.assertEqual(self.transfer(0x15) & 1, 1)
+        self.transfer(0xe9)
+        self.assertEqual(self.transfer(0x15) & 1, 0)
