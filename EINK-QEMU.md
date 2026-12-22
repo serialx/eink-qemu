@@ -1160,7 +1160,7 @@ changes both intervals.
 
 | Part | Model and connections |
 | --- | --- |
-| CPU and memory | ESP32-S3 N16R8, 16 MiB DIO flash, 8 MiB octal PSRAM, `-icount shift=0` |
+| CPU and memory | ESP32-S3 N16R8, 16 MiB DIO flash, 8 MiB octal PSRAM, [`-icount shift=0`](#cpu-timing-on-a4-and-sticky) |
 | Panel | UC8279C, 768 × 552 visible in 768 × 600 RAM, shown as 552 × 768. SCLK 42, MOSI 45, CS 21, DC 14, RST 13, BUSY 41 active low |
 | microSD | Separate SPI bus, SCLK 39, MISO 40, MOSI 38, CS 47. GPIO6 low enables the card on the CW2015 board |
 | Keys | Up 5 and Down 7 active low, Power 8 active high. The front Home pad is part of the touch controller |
@@ -1234,7 +1234,7 @@ In the SDL window use P, Up and Down. The bottom Reset pinhole resets the chip.
 
 | Part | Model and connections |
 | --- | --- |
-| CPU and memory | ESP32-S3R8, 32 MiB quad flash, 8 MiB octal PSRAM, `-icount shift=0` |
+| CPU and memory | ESP32-S3R8, 32 MiB quad flash, 8 MiB octal PSRAM, [`-icount shift=0`](#cpu-timing-on-a4-and-sticky) |
 | Panel | SSD1677 or SSD2677, 800 × 480 shown as 480 × 800. CS 15, DC 16, RST 17, BUSY 18, enable 47 |
 | microSD | Shares SCLK 13, MOSI 14 and MISO 12 with the panel. CS 8, power 10, card detect 11 |
 | Keys | AI / Power 4, Up 5, Down 6, active low. Reset pinhole pulls CHIP_PU low |
@@ -1263,6 +1263,16 @@ In the SDL window use P, Up and Down. The bottom Reset pinhole resets the chip.
 - Flash programming finishes instantly, so firmware never sees a write
   in progress. The microSD card accepts incorrect checksums on its first
   startup commands.
+
+## CPU timing on A4 and Sticky
+
+Both cores run at once on the chip, but switching cores in QEMU just
+as Espressif’s I²C driver signals completion can let the other core read
+the buffer before the driver copies the received bytes.
+On A4 and Sticky, a core handling an interrupt or masking interrupts
+can extend its turn by up to 30 µs (`irq-grace-ns=30000`), after which
+the active cores alternate in 2 µs turns until both leave their critical
+sections. X4 Pro and Picco keep the original turns (`irq-grace-ns=0`).
 
 ## Hardware to model (X4 Pro pin map, from freeink-sdk BoardConfig.h `XTEINK_X4_PRO`)
 
