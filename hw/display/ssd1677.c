@@ -7,7 +7,9 @@
  * RAM window and address counters, auto-write fills (0x46/0x47), display
  * update control 1 (0x21) RAM options, and master activation (0x20), which
  * holds BUSY for "busy-ms" and then shows the panel on a graphic console.
- * Waveforms are not simulated: OTP and monochrome transition LUTs show the
+ * On the Sticky, integrate uploaded waveforms using approximate frame
+ * rates and saturation. Other boards retain their existing estimates.
+ * On those boards OTP and monochrome transition LUTs show the
  * BW plane; grayscale LUTs interpret both RAM planes as four gray levels,
  * or as steps from the shown image when they leave a pixel code undriven.
  * The Sticky's forced temperature 0x67 selects an inverted four-gray OTP
@@ -28,6 +30,7 @@
 #include "hw/core/qdev-properties.h"
 #include "ui/console.h"
 #include "ssd-panel.h"
+#include "ssd-ink.h"
 
 #define TYPE_SSD1677 "ssd1677"
 OBJECT_DECLARE_SIMPLE_TYPE(Ssd1677State, SSD1677)
@@ -71,6 +74,8 @@ struct Ssd1677State {
     uint8_t temperature;
     bool otp_gray;
     bool gray_lut;
+    bool waveform_drive;
+    uint8_t levels[4][4]; /* selector, previous shade */
     bool gray_diff;     /* gray LUT steps the shown image by gray_step[code] */
     int8_t gray_step[4];
 
@@ -212,6 +217,34 @@ static bool ssd1677_lut_steps(const uint8_t *lut, size_t len, int8_t step[4])
     return hold;
 }
 
+/* Each group has four 2-bit voltages, four frame counts and repeat-1. */
+static void ssd1677_upload(Ssd1677State *s)
+{
+    const uint8_t *lut = s->args;
+
+    for (int code = 0; code < 4; code++) {
+        SsdInk ink = { .high = SSD_SWING };
+
+        for (int g = 0; g < 10; g++) {
+            const uint8_t *timing = lut + 50 + g * 5;
+            uint8_t phases = lut[code * 10 + g];
+            int rate = (lut[100 + g / 2] >> (g % 2 ? 0 : 4)) & 15;
+            /* Approximate a full stroke by 6 to 14 frames as rate rises. */
+            int gain = SSD_SWING / (2 * MIN(MAX(rate, 3), 7));
+
+            for (int repeat = 0; repeat <= timing[4]; repeat++) {
+                for (int p = 0; p < 4; p++) {
+                    int v = (phases >> (6 - 2 * p)) & 3;
+                    int frames = v == 2 ? timing[p] : v ? -timing[p] : 0;
+
+                    ssd_ink_drive(&ink, frames * gain);
+                }
+            }
+        }
+        ssd_ink_levels(ink, s->levels[code]);
+    }
+}
+
 static void ssd1677_activate(Ssd1677State *s)
 {
     uint8_t bw_opt = s->ctrl1[0] & 0xf, red_opt = s->ctrl1[0] >> 4;
@@ -242,6 +275,10 @@ static void ssd1677_activate(Ssd1677State *s)
                 if (s->otp_gray) {
                     /* Seeed sends complemented MSB in BW and LSB in RED. */
                     lvl = 3 - (2 * ((bw >> b) & 1) + ((red >> b) & 1));
+                } else if (s->waveform_drive && s->gray_lut) {
+                    int code = 2 * ((red >> b) & 1) + ((bw >> b) & 1);
+
+                    lvl = s->levels[code][(old >> (2 * b)) & 3];
                 } else if (gray) {
                     lvl = (((red >> b) & 1) << 1) | ((bw >> b) & 1);
                     if (s->gray_diff) {
@@ -309,7 +346,12 @@ static void ssd1677_command_done(Ssd1677State *s)
 
 static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
 {
-    if (s->cmd == 0x32 && s->nargs) {
+    if (s->cmd == 0x32 && s->waveform_drive) {
+        s->gray_lut = s->nargs >= 105;
+        if (s->gray_lut) {
+            ssd1677_upload(s);
+        }
+    } else if (s->cmd == 0x32 && s->nargs) {
         s->gray_lut = ssd1677_lut_is_gray(s->args, s->nargs);
         s->gray_diff = ssd1677_lut_steps(s->args, s->nargs, s->gray_step);
     }
@@ -539,6 +581,7 @@ static void ssd1677_realize(SSIPeripheral *d, Error **errp)
 
 static const Property ssd1677_properties[] = {
     DEFINE_PROP_UINT32("busy-ms", Ssd1677State, busy_ms, 300),
+    DEFINE_PROP_BOOL("waveform-drive", Ssd1677State, waveform_drive, false),
     DEFINE_PROP_BOOL("portrait", Ssd1677State, portrait, true),
 };
 

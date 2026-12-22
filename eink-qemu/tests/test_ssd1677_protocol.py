@@ -235,7 +235,8 @@ class SSD1677Protocol(unittest.TestCase):
                       source.index('static bool ssd1677_update_display')]
         path = Path(cls.directory.name) / 'protocol.c'
         cls.executable = Path(cls.directory.name) / 'protocol'
-        path.write_text(PRELUDE + core + CASES)
+        ink = (ROOT / 'hw/display/ssd-ink.h').read_text()
+        path.write_text(PRELUDE + ink + core + CASES)
         subprocess.run([os.environ.get('CC', 'cc'), '-std=c11',
                         str(path), '-o', str(cls.executable)], check=True,
                        capture_output=True, text=True)

@@ -5,8 +5,9 @@
  * and deep sleep (07). BUSY is active low. Reset leaves the glass alone.
  *
  * The OTP tables are unpublished. Final shades and estimated frame counts
- * stand in for them. For uploads we infer timing and driven pixel classes
- * from the 535-byte layout, not individual voltages or physical ghosting.
+ * stand in for them. For uploads, integrate signed drive over the
+ * 535-byte LUT. Frame counts and pixel selectors follow the SSD2677 driver
+ * in FreeInk SDK 2.1.0. Voltages and physical ghosting are omitted.
  * Timing is uncalibrated, temperature fixed at 25 C. Booster, PLL, analog
  * and border settings are ignored. The glass shows the completed update.
  *
@@ -22,6 +23,7 @@
 #include "hw/core/qdev-properties.h"
 #include "ui/console.h"
 #include "ssd-panel.h"
+#include "ssd-ink.h"
 
 #define TYPE_SSD2677 "ssd2677"
 OBJECT_DECLARE_SIMPLE_TYPE(Ssd2677State, SSD2677)
@@ -39,6 +41,8 @@ enum { HOLD = -1, BLACK, DARK, LIGHT, WHITE };
 typedef struct Waveform {
     int8_t shade[4];
     unsigned frames;
+    uint8_t levels[4][4];
+    bool uploaded;
 } Waveform;
 
 struct Ssd2677State {
@@ -94,62 +98,56 @@ static Waveform ssd2677_otp(uint8_t bank)
     }
 }
 
-/* Counts appear inverted with the low nibble first. */
+/* Active-low six-bit counters with permuted bit positions. */
 static unsigned ssd2677_count(uint8_t value)
 {
-    return 255 - ((value >> 4) | ((value & 15) << 4));
+    static const uint8_t bits[] = { 4, 7, 6, 1, 0, 3 };
+    unsigned count = 0;
+
+    for (int i = 0; i < 6; i++) {
+        if (!(value & (1 << bits[i]))) {
+            count |= 1 << i;
+        }
+    }
+    return count;
 }
 
 static Waveform ssd2677_upload(const uint8_t *lut)
 {
-    Waveform wave = { { HOLD, HOLD, HOLD, HOLD } };
-    unsigned driven = 0;
-    unsigned pulses[6] = { 0 };
+    /* Each level byte drives three phases. The fourth is unused. */
+    static const uint8_t white[] = { 5, 3, 1 };
+    static const uint8_t black[] = { 2, 0, 6 };
+    Waveform wave = { .uploaded = true };
 
-    /* Six rows of eight groups: repeat, two drive bytes, eight times. */
-    for (unsigned row = 0; row < 6; row++) {
+    /* Row zero is VCOM, rows one through four are 00, 01, 10, 11. */
+    for (int row = 0; row < 6; row++) {
+        SsdInk ink = { .high = SSD_SWING };
         unsigned frames = 0;
 
-        for (unsigned g = 0; g < LUT_GROUPS; g++) {
+        for (int g = 0; g < LUT_GROUPS; g++) {
             const uint8_t *p = lut + LUT_HEADER +
                                (row * LUT_GROUPS + g) * GROUP_SIZE;
-            unsigned duration = 0;
+            int repeats = ssd2677_count(p[0]);
 
-            for (int i = 3; i < GROUP_SIZE; i++) {
-                duration += ssd2677_count(p[i]);
-            }
-            duration *= ssd2677_count(p[0]);
-            frames += duration;
-            if (duration && row >= 1 && row <= 4 &&
-                (p[1] != 0xff || p[2] != 0xff)) {
-                driven |= 1 << (4 - row);
+            for (int r = 0; r < repeats; r++) {
                 for (int i = 0; i < 8; i++) {
-                    if (((p[1 + i / 4] >> (2 * (i % 4))) & 3) != 3) {
-                        pulses[row]++;
+                    int duration = ssd2677_count(p[i + 3]);
+                    uint8_t active = ~p[1 + i / 4];
+                    int phase = i % 4;
+
+                    frames += duration;
+                    if (phase != 3) {
+                        int sign = ((active >> white[phase]) & 1) -
+                                   ((active >> black[phase]) & 1);
+
+                        ssd_ink_drive(&ink, sign * duration * (SSD_SWING / 7));
                     }
                 }
             }
         }
         wave.frames = MAX(wave.frames, frames);
-    }
-    /*
-     * The AA bank leaves the outside rows idle. Its two middle rows
-     * apply shorter and longer drives to dark and light masks. Unlike
-     * a differential B/W update these are not old/new transitions.
-     */
-    if (driven == 0x6 && pulses[2] < pulses[3]) {
-        /* Packed masks on the wire are 01 and 10, both over black. */
-        wave.shade[1] = DARK;
-        wave.shade[2] = LIGHT;
-    } else if (driven == 0xc) {
-        /* Alternate mask encoding with both bits set for dark. */
-        wave.shade[3] = DARK;
-        wave.shade[2] = LIGHT;
-    } else {
-        for (int i = 0; i < 4; i++) {
-            if (driven & (1 << i)) {
-                wave.shade[i] = i & 1 ? WHITE : BLACK;
-            }
+        if (row >= 1 && row <= 4) {
+            ssd_ink_levels(ink, wave.levels[row - 1]);
         }
     }
     return wave;
@@ -174,11 +172,13 @@ static void ssd2677_finish_frame(Ssd2677State *s)
             unsigned x = (s->psr & 4) ? c : W - 1 - c;
             int code = (s->ram[r][c / 4] >> (6 - 2 * (c % 4))) & 3;
             int shade = s->wave.shade[code];
+            int shift = 6 - 2 * (x % 4);
+            uint8_t *b = &s->shown[y][x / 4];
 
+            if (s->wave.uploaded) {
+                shade = s->wave.levels[code][(*b >> shift) & 3];
+            }
             if (shade != HOLD) {
-                int shift = 6 - 2 * (x % 4);
-                uint8_t *b = &s->shown[y][x / 4];
-
                 *b = (*b & ~(3 << shift)) | (shade << shift);
             }
         }
