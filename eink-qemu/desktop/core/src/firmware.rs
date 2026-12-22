@@ -27,16 +27,36 @@ impl Chip {
         }
     }
 
-    /// A saved choice wins, followed by flash capacity and filename hints.
-    pub fn device(self, path: &Path, remembered: Option<&str>, size: usize) -> &'static str {
-        let devices = self.devices();
-        if let Some(device) = devices.iter().find(|&&d| Some(d) == remembered) {
-            return device;
+    fn hint(self, path: &Path, remembered: Option<&str>, size: usize) -> Option<&'static str> {
+        if let Some(&device) = self.devices().iter().find(|&&d| Some(d) == remembered) {
+            return Some(device);
         }
         if self == Self::S3 && size > crate::flash::FLASH_SIZE {
-            return "sticky";
+            return Some("sticky");
         }
-        self.filename_device(path).unwrap_or(devices[0])
+        self.filename_device(path)
+    }
+
+    pub fn device(self, path: &Path, remembered: Option<&str>, size: usize) -> &'static str {
+        self.hint(path, remembered, size).unwrap_or(self.devices()[0])
+    }
+
+    /// Consult the active application only when metadata is inconclusive.
+    pub fn image_device(self, path: &Path, remembered: Option<&str>, image: &[u8]) -> &'static str {
+        if let Some(board) = self.hint(path, remembered, image.len()) {
+            return board;
+        }
+        if self == Self::S3 {
+            let app = crate::flash::boot_app(image);
+            let project = app.get(80..112).and_then(|s| s.split(|&b| b == 0).next());
+            if project == Some(crate::profiles::SEEED.detect.project.as_bytes()) {
+                return "sticky";
+            }
+            if crate::profiles::eego_profile(image).is_some() {
+                return "eego_a4";
+            }
+        }
+        self.devices()[0]
     }
 
     /// A missing hint should never cause a warning about a default device.
@@ -188,6 +208,18 @@ mod tests {
             (Chip::C3, "x4.bin", Some("auto"), "x4"),
         ] {
             assert_eq!(chip.device(Path::new(path), remembered, 0), expected, "{chip:?} {path} {remembered:?}");
+        }
+    }
+
+    #[test]
+    fn generic_download_names_use_the_boot_app() {
+        for (marker, board) in [("EEGOREADER-A4\0airpage.eegoread.cn\0", "eego_a4"),
+                                ("eegoread_firmware", "eego_a4"), ("reterminal_template", "sticky")] {
+            let mut app = vec![0; 128];
+            app[80..80 + marker.len()].copy_from_slice(marker.as_bytes());
+            assert_eq!(Chip::S3.image_device(Path::new("firmware"), None, &app), board);
+            assert_eq!(Chip::S3.image_device(Path::new("x4pro.bin"), None, &app), "x4pro");
+            assert_eq!(Chip::C3.image_device(Path::new("firmware"), None, &app), "x3");
         }
     }
 

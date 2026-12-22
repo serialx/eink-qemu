@@ -177,8 +177,13 @@ async function useFile(file: File, keep = true): Promise<Setup> {
   const info = { ...describeFirmware(file.name, file.size, head, file.lastModified || null), path: keptId(file) };
   const remembered = recent.find((r) => r.id === info.path)?.device;
   const saved = remembered && remembered !== 'auto' && devicesOf(info.chip).includes(remembered) ? remembered : 'auto';
-  settings.device = selectedDevice(deviceOverride ?? saved, info, head) ?? 'auto';
-  firmware = { source: { kind: 'file', file }, info, bytes: null };
+  const choice = deviceOverride ?? saved;
+  // China firmware has no distinctive descriptor. Its identifying strings
+  // can be anywhere in the app, beyond the metadata preview.
+  const bytes = choice === 'auto' && info.chip === 'ESP32-S3' && file.size <= 16 * MiB
+    ? new Uint8Array(await file.arrayBuffer()) : null;
+  settings.device = selectedDevice(choice, info, bytes ?? head) ?? 'auto';
+  firmware = { source: { kind: 'file', file }, info, bytes };
   if (keep) {
     // The list changes now; the copy is kept in the background.
     const entry: KeptFirmware = { id: info.path, name: file.name, size: file.size, modified: info.modified, device: settings.device, used: Date.now() };
@@ -651,7 +656,7 @@ export const browser: Backend = {
   },
 
   async pickFirmware() {
-    const [file] = await pick(inputs.firmware, '.bin,.xota');
+    const [file] = await pick(inputs.firmware, '');
     return file ? useFile(file) : null;
   },
   useFirmware: async (ref) => useFile(await fileOf(ref)),

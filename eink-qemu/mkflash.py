@@ -68,10 +68,27 @@ def flash_size(machine):
     return 2 * FLASH_SIZE if machine == "sticky" else FLASH_SIZE
 
 
-def device(path, chip, length=0):
+def a4_profile(app):
+    international = json.loads((HERE / "profiles/eego-global.json").read_text())
+    if app[80:112].split(b"\0")[0] == international["detect"]["project"].encode():
+        return international
+    china = json.loads((HERE / "profiles/eego-china.json").read_text())
+    if all(s.encode() + b"\0" in app for s in china["detect"]["image_strings"]):
+        return china
+    return {}
+
+
+def device(path, chip, length=0, image=None):
     if length > FLASH_SIZE:
         return "sticky"
-    return filename_device(path, chip) or CHIPS[chip][0]
+    hint = filename_device(path, chip)
+    if chip == 9 and not hint and image is not None:
+        app = boot_app(image)
+        if app[80:112].split(b"\0")[0] == SEEED["detect"]["project"].encode():
+            return "sticky"
+        if a4_profile(app):
+            return "eego_a4"
+    return hint or CHIPS[chip][0]
 
 
 def filename_device(path, chip):
@@ -349,7 +366,7 @@ def build_files(directory):
 def boot_app(image):
     """Follow ESP-IDF OTA selection so inactive images cannot affect launch settings."""
     try:
-        parts = read_partitions(image[TABLE_OFFSET:TABLE_OFFSET + TABLE_SIZE], max(FLASH_SIZE, len(image)))
+        parts = read_partitions(image[TABLE_OFFSET:TABLE_OFFSET + TABLE_SIZE], max(2 * FLASH_SIZE, len(image)))
     except ValueError:
         return image
     target = app_partition(parts)
@@ -395,7 +412,7 @@ def make_flash(source, machine=None, partitions=None, seed=True):
     if source.is_dir():
         path, boot, own = build_files(source)
         app = path.read_bytes()
-        board = machine or device(path, detect_chip(app), len(app))
+        board = machine or device(path, detect_chip(app), len(app), app)
         table = read_partition_file(partitions, flash_size(board)) if partitions else own
         return compose(app, boot, table, machine=board)
     data = source.read_bytes()
@@ -407,7 +424,7 @@ def make_flash(source, machine=None, partitions=None, seed=True):
         chip = detect_chip(data, machine)
     merged = data[TABLE_OFFSET:TABLE_OFFSET + 2] == b'\xaa\x50'
     recorded = image_record(data, check_chip=True)[0] if not machine and (dump or merged) else None
-    board = machine or recorded or device(source, chip, len(data))
+    board = machine or recorded or device(source, chip, len(data), data)
     capacity = flash_size(board)
     if len(data) > capacity:
         raise ValueError(f"firmware exceeds {capacity >> 20} MiB flash on {board}")

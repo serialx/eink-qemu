@@ -13,6 +13,7 @@ declare const FlashImage: {
   flashSize(machine: Machine): number;
   selectMachine(chip: number, selected?: string): Machine;
   appLayout(machine: Machine): { bootAsset: string; partitionAsset: string; partitionTable: string };
+  activeApp(flash: Uint8Array): Uint8Array;
   a4Profile(flash: Uint8Array,
     globalA4: { detect: { project: string }; touch_map: string },
     china: { detect: { image_strings: string[] }; touch_map: string }
