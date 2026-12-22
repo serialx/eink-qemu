@@ -42,6 +42,43 @@ class StickyBle(boot.StockBootHarness):
         self.command('clock_step 1000000000')
         self.assertEqual(self.read(STATUS), 0)
 
+    def test_restore_slot_cleared_before_interrupt_enable(self):
+        # r_rwip_wakeup requests clock correction, clears all pending
+        # interrupts and only then unmasks SLOT. Another core can run
+        # through a slot boundary between those MMIO operations.
+        self.write(MASK, 8)
+        self.command('clock_step 552563')
+        self.write(LP, 0x4e)
+        self.command('clock_step 72468')
+        self.assertEqual(self.read(RAW), 1)
+        self.assertEqual(self.read(STATUS), 0)
+        self.write(ACK, 0xffffffff)
+        self.command('clock_step 118')
+        self.write(MASK, 9)
+        self.write(MASK, 0x600009)
+        self.command('clock_step 624850')
+        self.assertEqual(self.read(STATUS), 0)
+        self.command('clock_step 1')
+        self.assertEqual(self.read(STATUS), 1)
+        self.assertTrue(self.read(MATRIX) & (1 << 8))
+        self.assertEqual(self.read(BLE + 0x2d8), (1 << 10) | (1 << 5))
+        self.command('clock_step 6250000')
+        self.write(BLE + 0x2d8, 1)
+        self.write(ACK, 1)
+        self.command('clock_step 6250000')
+        self.assertEqual(self.read(RAW), 0)
+        self.assertEqual(self.read(BLE + 0x2d8), 0)
+
+    def test_latched_slot_delivered_once_on_unmask(self):
+        self.write(LP, 8)
+        self.command('clock_step 625000')
+        self.assertEqual(self.read(RAW), 1)
+        self.write(MASK, 1)
+        self.assertEqual(self.read(STATUS), 1)
+        self.write(ACK, 1)
+        self.command('clock_step 1250000')
+        self.assertEqual(self.read(RAW), 0)
+
     def test_timer_fifo_and_past_target(self):
         fifo = BLE + 0x2d8
         self.write(fifo, 0x8000001e)
