@@ -35,9 +35,11 @@ and Kohei Tokunaga's WebAssembly JIT. Where each piece came from is in
 | Xteink X3 | ESP32-C3 | `x3` | `qemu-system-riscv32` | Full board, SD, panel and CPU timing calibrated on a real X3 |
 | Xteink X4 | ESP32-C3 | `x4` | `qemu-system-riscv32` | SSD1677 (default), UC8179 or UC8279-68; SSD1677 refresh timing simplified |
 | BOOX Picco | ESP32-S3 | `picco` | `qemu-system-xtensa` | Runs firmware; panel waveforms and charging simplified |
+| EEGO Reader A4 | ESP32-S3 | `eego_a4` | `qemu-system-xtensa` | UC8279C, touch and Home, SPI card, ADC or CW2015 battery gauge, optional frontlight controller |
+| Seeed Studio reTerminal Sticky | ESP32-S3 | `sticky` | `qemu-system-xtensa` | SSD1677 or SSD2677, touch, shared SPI card bus, 32 MiB flash, UART0 |
 
 The board defaults to X4 Pro for ESP32-S3 firmware and X3 for ESP32-C3.
-The desktop app, browser and Rust CLI also recognize X4 and Picco filename
+The desktop app, browser and Rust CLI also recognize board filename
 hints, as described below. Select the board explicitly when the default or
 filename hint does not match the device.
 
@@ -46,11 +48,12 @@ filename hint does not match the device.
 1. Open https://serialx.github.io/eink-qemu/ in Chrome. Firefox and Safari are
    untested.
 2. Choose the **Firmware**: a release app `.bin` (a CrossPoint release, for
-   example), a merged firmware `.bin`, an X4 Pro `.xota` update, or a 16 MiB
-   flash dump. The
-   emulator starts as soon as the file loads.
+   example), a merged firmware `.bin`, an X4 Pro `.xota` update, or a 16 or 32 MiB
+   flash dump. The emulator starts as soon as the file loads.
 3. New firmware defaults to X3 for ESP32-C3 and X4 Pro for ESP32-S3. An `x4`
-   filename token without `x3` selects X4; `picco` selects Picco on S3.
+   filename token without `x3` selects X4. On S3, `picco` selects Picco,
+   `sticky` selects Sticky and `eego` or `eegoread` selects A4. Images over
+   16 MiB require Sticky.
    Tokens are ASCII alphanumeric runs and ignore case. A remembered choice
    for that firmware wins over the filename. Change the device in the
    firmware card (the chip at the top of the page), or use `?device=x4`
@@ -60,9 +63,17 @@ Use the arrow keys, Enter, Esc and `P` (Power). On boards with a touchscreen,
 click the screen to touch it. The SD card panel lets you add books, swap in
 your own card image, and download the card.
 
+For **EEGO Reader A4** (`?device=eego_a4`), use ↑ and ↓ for the two right
+buttons, P for Power on top, and Esc, H or Home for the touch key below
+the screen. On **reTerminal Sticky** (`?device=sticky`), P or Enter presses
+AI / Power above ↑ and ↓. The bottom Reset pinhole restarts the board.
+Hold the on-screen button or keyboard key for a long press. The firmware
+decides what it does. Choose SSD1677 (default) or SSD2677 under **Display
+panel** on Sticky, or use `?device=sticky&panel=ssd2677`.
+
 The page starts with **Turbo** on, which runs fast but not with real device
-timing. Turn it off, or open the page with `?turbo=0`, for accurate timing.
-**Ghosting** is on for X3 and X4 Pro to show real e-ink artifacts. Turn it off,
+timing. Turn it off, or open the page with `?turbo=0`, to use the device timing model.
+**Ghosting** is on for X3, X4 Pro and EEGO A4 to show real e-ink artifacts. Turn it off,
 or use `?ghosting=0`, when you need clean pixels.
 
 ## Desktop app
@@ -93,7 +104,7 @@ macOS release packages do not include the signed managed bridge helper.
 Download an archive from [Releases](../../releases), or from the latest
 [Actions](../../actions) run (artifacts `dist-qemu-*`). Builds cover Linux
 (x86_64, arm64), macOS (Apple silicon) and Windows. Each archive holds
-one emulator: `xtensa-softmmu` for the X4 Pro and Picco, `riscv32-softmmu` for
+one emulator: `xtensa-softmmu` for X4 Pro, Picco, A4 and Sticky, `riscv32-softmmu` for
 the X3 and X4. Linux and macOS need glib, pixman, SDL2, libslirp, libgcrypt and
 libpng installed; the Windows archives bundle them.
 
@@ -116,12 +127,13 @@ ninja qemu-system-xtensa qemu-system-riscv32 && cd ..
 
 ### Run your firmware
 
-Compose a 16 MiB flash image, then start the emulator. `mkflash.py` accepts an
+Compose a flash image (32 MiB on Sticky, 16 MiB elsewhere), then start the
+emulator. `mkflash.py` accepts an
 app `.bin`, a merged `.bin`, a PlatformIO or ESP-IDF build directory, or a flash
 dump. A merged image keeps its own bootloader, partitions and data; a build
 directory brings its own bootloader and partition table; an app gets the bundled
-bootloader and Arduino-ESP32's 16 MB partition table (the Picco's stock layout
-with `--machine picco`), or the firmware's own with `--partitions partitions.csv`.
+bootloader and Arduino-ESP32's 16 MB partition table (board-specific layouts
+for Picco and A4), or the firmware's own with `--partitions partitions.csv`.
 
 ```sh
 python3 eink-qemu/mkflash.py crosspoint-1.6.5-x3-x4.bin flash.bin
@@ -219,6 +231,22 @@ X4 Pro's ink and ghosting model with X3 waveforms. SD card and SPI bus
 latencies, panel refresh times and CPU instruction costs were measured on a
 real X3 and fitted; see [eink-qemu/sdcal](eink-qemu/sdcal/README.md).
 
+**EEGO Reader A4** has a 552 × 768 screen, a GSLX680 touch controller
+and separate SPI buses for the panel and microSD. The frontlight registers
+are emulated. They do not change the colour of the displayed page.
+
+**Seeed Studio reTerminal Sticky** has a 480 × 800 screen, GT911 touch,
+a battery gauge and a clock. The panel and microSD share one SPI bus.
+It also models temperature, humidity and motion sensors. The microphone,
+buzzer and Bluetooth phone pairing are unavailable. With erased settings,
+the Seeed 1.2.0 factory image starts at the launcher offline. Choose **Show
+Seeed’s first-run guide** to see the original pairing screen.
+Panel timing on both new boards is estimated from the drivers and
+waveforms and has not been calibrated on real devices. See
+[the A4](EINK-QEMU.md#eego-reader-a4) and
+[Sticky](EINK-QEMU.md#seeed-studio-reterminal-sticky) for firmware
+downloads and offline launch commands.
+
 **The X4 and the Picco** are covered in their own sections of
 [EINK-QEMU.md](EINK-QEMU.md), with their peripherals and limits.
 
@@ -233,9 +261,10 @@ The CLI and shell retain manual setup. See
 [host setup and validation limits](EINK-QEMU.md#native-wi-fi).
 
 **Ghosting** is off by default in native and Node runs, so screenshots compare
-pixel for pixel. Turn it on with `-global uc8179.ghosting=on` on the X4 Pro or
-`-global uc8279.ghosting=on` on the X3. With ghosting off the panel still
-renders LUT grayscale and keeps real refresh timing. `-global uc8179.animate=false`
+pixel for pixel. Turn it on with `-global uc8179.ghosting=on` on the X4 Pro,
+`-global uc8279c-a4.ghosting=on` on A4 or `-global uc8279.ghosting=on` on the X3.
+With ghosting off the panel still renders LUT grayscale and keeps
+the same refresh timing. `-global uc8179.animate=false`
 skips the refresh animation, with the `uc8279` prefix on the X3. When comparing
 pixels, capture after the refresh completes. The model is explained in
 [eink-qemu/ghosting](eink-qemu/ghosting/README.md).

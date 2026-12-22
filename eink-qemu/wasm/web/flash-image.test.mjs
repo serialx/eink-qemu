@@ -1,12 +1,15 @@
 // node --test eink-qemu/wasm/web/flash-image.test.mjs
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {readFileSync} from 'node:fs';
 import './flash-image.js';
 
 function merged(chip = 9) {
     const data = new Uint8Array(0x10100).fill(0xff), view = new DataView(data.buffer);
     for (const offset of [0, 0x10000]) {
-        data[offset] = 0xe9; view.setUint16(offset + 12, chip, true);
+        data[offset] = 0xe9; data[offset + 1] = 1;
+        view.setUint16(offset + 12, chip, true);
+        view.setUint32(offset + 28, 16, true);
     }
     view.setUint16(0x8000, 0x50aa, true); data[0x8002] = 0;
     view.setUint32(0x8004, 0x10000, true); view.setUint32(0x8008, 0x7e0000, true);
@@ -56,7 +59,9 @@ test('device selection defaults C3 to X3 and validates the chip', () => {
 function app(chip = 9, length = 64) {
     const bytes = new Uint8Array(length).fill(0x42);
     bytes[0] = 0xe9;
+    bytes[1] = 1;
     new DataView(bytes.buffer).setUint16(12, chip, true);
+    new DataView(bytes.buffer).setUint32(28, length - 32, true);
     return bytes;
 }
 function table(picco = false) {
@@ -155,6 +160,11 @@ test('EEGO apps use the larger factory OTA slots and Sticky retains Arduino part
     const a4 = FlashImage.composeApp(large, {machine: 'eego_a4', boot, partitions});
     assert.equal(FlashImage.appLayout('eego_a4').partitionAsset, 'partitions-eego-a4.bin');
     assert.equal(a4.length, 0x1000000);
+    const view = new DataView(a4.buffer);
+    assert.equal(view.getUint32(0xe000, true), 1);
+    assert.equal(view.getUint32(0xe018, true), 0xffffffff);
+    assert.equal(view.getUint32(0xe01c, true), 0x4743989a);
+    assert.equal(view.getUint32(0xf000, true), 0);
     assert.deepEqual(a4.subarray(0x10000, 0x10000 + large.length), large);
     assert.throws(() => FlashImage.composeApp(large, {machine: 'sticky', boot, partitions: table()}), /exceeds/);
     const sticky = FlashImage.composeApp(app(), {machine: 'sticky', boot, partitions: table()});
@@ -183,4 +193,91 @@ test('Sticky preserves high partitions and data, pads short images and rejects o
     assert.throws(() => FlashImage.expandMerged(merged(5), 'sticky'), /conflicts/);
     view.setUint32(0x8028, 0x1000001, true);
     assert.throws(() => FlashImage.expandMerged(data, 'sticky'), /partition/);
+});
+
+test('saved settings require a matching OTA descriptor and a fully erased NVS partition', () => {
+    const input = merged(), profile = {
+        detect: {project: 'demo', version: '1.0'},
+        nvs_seed: {machines: ['sticky']},
+    };
+    input.set(table(), 0x8000);
+    new DataView(input.buffer).setUint32(0x10020, 0xabcd5432, true);
+    input.set(new TextEncoder().encode('1.0\0'), 0x10030);
+    input.set(new TextEncoder().encode('demo\0'), 0x10050);
+    const flash = FlashImage.expandMerged(input, 'sticky');
+    const page = (size = input.length) => FlashImage.blankSettingsPage(flash, 'sticky', size, profile);
+    assert.equal(page(), null, 'existing NVS byte');
+    flash[0x9000] = 0xff;
+    assert.equal(page().byteOffset, 0x9000);
+    assert.equal(page().length, 4096);
+    assert.equal(page(0x2000000), null, 'full dump');
+    assert.equal(page(0x1000000), null, 'short full dump');
+    flash[0xdfff] = 0;
+    assert.equal(page(), null, 'nonempty last page');
+    flash[0xdfff] = 0xff;
+    profile.detect.version = '1.1';
+    assert.equal(page(), null);
+    profile.detect.version = '1.0';
+    profile.detect.project = 'other';
+    assert.equal(page(), null);
+});
+
+test('A4 profile follows the active OTA slot, including global firmware', () => {
+    const china = JSON.parse(readFileSync(new URL('../../profiles/eego-china.json', import.meta.url)));
+    const globalA4 = JSON.parse(readFileSync(new URL('../../profiles/eego-global.json', import.meta.url)));
+    const flash = new Uint8Array(0x1000000).fill(0xff), view = new DataView(flash.buffer);
+    flash.set(table(), 0x8000);
+    flash.set(flash.subarray(0x8040, 0x8060), 0x8060);
+    flash[0x8063] = 0x11;
+    view.setUint32(0x8064, 0x650000, true);
+    const match = () => FlashImage.a4Profile(flash, globalA4, china);
+    const markers = new TextEncoder().encode(china.detect.image_strings.join('\0') + '\0');
+    flash.set(markers.subarray(0, -1), 0x10200);
+    assert.equal(match(), null);
+    flash.set(markers, 0x10200);
+    assert.equal(match(), china);
+    assert.deepEqual(match().machine_options, {gauge: 'adc'});
+    view.setUint32(0xf000, 2, true);
+    assert.equal(match(), china, 'bad CRC');
+    view.setUint32(0xf01c, 0x55f63774, true);
+    assert.equal(match(), null, 'updated to the second slot');
+    view.setUint32(0xf018, 3, true);
+    assert.equal(match(), china, 'rollback');
+    view.setUint32(0xf018, 2, true);
+    flash.set(markers, 0x650200);
+    assert.equal(match(), china);
+    flash.set(new TextEncoder().encode('eegoread_firmware\0'), 0x650050);
+    assert.equal(match(), globalA4);
+    assert.equal(match().machine_options, undefined);
+});
+
+test('standalone app downloads need complete headers and every segment payload', () => {
+    const data = app(), view = new DataView(data.buffer);
+    const options = {machine: 'sticky', boot: app(), partitions: table()};
+    data[1] = 2;
+    view.setUint32(28, 8, true);
+    view.setUint32(44, 16, true);
+    assert.equal(FlashImage.appSegments(data).length, 2);
+    for (const end of [1, 23, 31, 39, 47, 63]) {
+        assert.throws(() => FlashImage.composeApp(data.subarray(0, end), options), /incomplete\. Download it again/);
+    }
+});
+
+test('check all populated app slots before padding, bounded by the file and each partition', () => {
+    const input = merged(), view = new DataView(input.buffer);
+    const expand = bytes => FlashImage.expandMerged(bytes, 'eego_a4');
+    const incomplete = /incomplete\. Download it again/;
+    view.setUint32(0x8008, 0x80, true);
+    input.set(input.subarray(0x8000, 0x8020), 0x8020);
+    view.setUint32(0x8024, 0x10080, true);
+    assert.throws(() => expand(input.subarray(0, 0x1002f)), incomplete);
+    assert.doesNotThrow(() => expand(input.subarray(0, 0x10030)));
+    assert.doesNotThrow(() => expand(input)); // erased second slot
+    input.set(app(), 0x10080);
+    for (const end of [1, 23, 31, 63]) {
+        assert.throws(() => expand(input.subarray(0, 0x10080 + end)), incomplete);
+    }
+    assert.doesNotThrow(() => expand(input.subarray(0, 0x100c0)));
+    view.setUint32(0x1001c, 0x61, true);
+    assert.throws(() => expand(input), incomplete);
 });

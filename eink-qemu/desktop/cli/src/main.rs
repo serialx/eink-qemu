@@ -176,6 +176,9 @@ enum Command {
         /// Partition table for an app .bin or a build directory (CSV or binary; default: the bundled board layout).
         #[arg(long, value_name = "CSV|BIN")]
         partitions: Option<PathBuf>,
+        /// Leave Seeed NVS erased to show the first-run guide.
+        #[arg(long)]
+        no_seed: bool,
     },
     /// Make, list and edit SD card images.
     Sd {
@@ -215,6 +218,9 @@ pub struct RunArgs {
     /// Default for an app: the bundled board layout.
     #[arg(long, value_name = "CSV|BIN")]
     pub partitions: Option<PathBuf>,
+    /// Leave Seeed NVS erased to show the first-run guide.
+    #[arg(long)]
+    pub no_seed: bool,
     /// Hold Power pressed this long at a cold boot, in guest ms (board default 1500). Firmware that turns itself
     /// off unless Power is still held when its app starts needs more (stock Xteink firmware: 3000).
     #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u32).range(0..=60_000))]
@@ -318,14 +324,15 @@ pub struct RunArgs {
 }
 
 /// `eink-qemu flash`: write the flash image a run would boot.
-fn flash(firmware: &std::path::Path, output: &std::path::Path, machine: Option<&str>, partitions: Option<&std::path::Path>) -> u8 {
-    let flash = match eink_core::flash::make_flash_with(firmware, machine, partitions) {
+fn flash(firmware: &std::path::Path, output: &std::path::Path, machine: Option<&str>, partitions: Option<&std::path::Path>, seed: bool) -> u8 {
+    let flash = match eink_core::flash::make_flash_seeded(firmware, machine, partitions, seed) {
         Ok(flash) => flash,
         Err(e) => {
             eprintln!("eink-qemu flash: {e}");
             return EXIT_SETUP;
         }
     };
+    launch::warn_machine(firmware, machine, &flash);
     // OUTPUT may be an SD card open in eink-qemu: write under its lock, as
     // `sd get` does; without a writable lock directory, write anyway and say so.
     let locks = launch::shared_locks();
@@ -384,7 +391,7 @@ fn main() -> ExitCode {
                 print!("{}", eink_core::script::steps::STEP_HELP);
                 0
             }
-            Command::Flash { firmware, output, machine, partitions } => flash(&firmware, &output, machine.as_deref(), partitions.as_deref()),
+            Command::Flash { firmware, output, machine, partitions, no_seed } => flash(&firmware, &output, machine.as_deref(), partitions.as_deref(), !no_seed),
             Command::Sd { command } => sdcmd::run(command),
         }
     });

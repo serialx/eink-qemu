@@ -1,7 +1,7 @@
 /* A fresh iframe owns each Emscripten instance and its pthread workers. */
 'use strict';
 // Monitor (HMP) traffic uses its own character device, /dev/hmp, so its echo
-// and terminal escapes never interleave with the firmware's USB serial log.
+// and terminal escapes never interleave with the firmware's serial log.
 const monitorInput = [];
 let monitorOutput = '';
 const monitorDecoder = new TextDecoder();
@@ -60,15 +60,15 @@ if (typeof CanvasRenderingContext2D === 'function') {
 }
 const keyCodes = {ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39,
     Enter: 13, Backspace: 8, Escape: 27, KeyP: 80, Home: 36};
-// Home is a capacitive key on the GT911, separate from the GPIO buttons.
+// Home is a capacitive key on the touch controller, separate from the GPIO buttons.
 // Handle both forwarded page controls and keys typed with the canvas focused.
 function homeKey(down) {
-    if (machineType !== 'x4pro' || !window.Module?.FS || homeHeld === down) return;
+    if (!['x4pro', 'eego_a4'].includes(machineType) || !window.Module?.FS || homeHeld === down) return;
     homeHeld = down;
-    command(`qom-set /machine/gt911 home ${down}`);
+    command(`qom-set /machine/${machineType === 'eego_a4' ? 'gslx680' : 'gt911'} home ${down}`);
 }
 for (const type of ['keydown', 'keyup']) document.addEventListener(type, event => {
-    if (machineType !== 'x4pro' || event.code !== 'Home' ||
+    if (!['x4pro', 'eego_a4'].includes(machineType) || event.code !== 'Home' ||
         event.ctrlKey || event.metaKey || event.altKey) return;
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -76,7 +76,8 @@ for (const type of ['keydown', 'keyup']) document.addEventListener(type, event =
 }, {capture: true});
 window.addEventListener('blur', () => homeKey(false));
 // Keep these overrides in sync with eink-qemu/turbo-args.sh.
-function turboProperties(machine) {
+function turboProperties(machine, panel) {
+    const controller = machine === 'eego_a4' ? 'uc8279c-a4' : 'uc8179';
     const properties = [
         // The X4 Pro and Picco cards sit on the S3's SDMMC host, not on SPI.
         ...(machine === 'x4pro' || machine === 'picco' ? [] : ['read-access-us', 'read-seq-access-us', 'read-repeat-us', 'read-next-us',
@@ -91,8 +92,9 @@ function turboProperties(machine) {
         ...(machine === 'x3' ?
             [...['frame-us', 'refresh-overhead-us'].map(name => `uc8279.${name}=0`),
                 ...['pon-ms', 'pof-ms', 'busy-ms'].map(name => `uc8279.${name}=1`)] :
+            machine === 'sticky' ? [`${panel}.busy-ms=1`] :
             (machine === 'x4' || machine === 'picco') ? ['ssd1677.busy-ms=1'] :
-            ['uc8179.frame-us=1', ...['pon-ms', 'pof-ms', 'busy-ms'].map(name => `uc8179.${name}=1`)])
+            [`${controller}.frame-us=1`, ...['pon-ms', 'pof-ms', 'busy-ms'].map(name => `${controller}.${name}=1`)])
     ];
     return properties.flatMap(property => ['-global', property]);
 }
@@ -212,13 +214,21 @@ window.addEventListener('message', async ({source, origin, data}) => {
         sdOperation(data);
     } else if (data.type === 'boot') {
         newBoot();
-        const {machine, panel = 'uc8279-68', flash, sd, rom, wifi = true, turbo = false, ghosting = true} = data;
+        const {machine, touchMap, panel = machine === 'sticky' ? 'ssd1677' : 'uc8279-68', flash, sd, rom, wifi = true, turbo = false, ghosting = true} = data;
         machineType = machine;
-        // Picco distinguishes taps from long presses in guest time. Keep its
+        const machineArgs = [machine];
+        if (machine === 'x4pro' || machine === 'sticky') machineArgs.push(`panel=${panel}`);
+        if (machine === 'eego_a4') {
+            for (const [key, value] of Object.entries(data.machineOptions ?? {})) {
+                machineArgs.push(`${key}=${value}`);
+            }
+        }
+        const ink = {x3: 'uc8279', x4pro: 'uc8179', eego_a4: 'uc8279c-a4'}[machine];
+        // Touch firmware distinguishes taps from long presses in guest time. Keep its
         // interactive clock paced even with faster peripheral timings, or an
         // ordinary host click can become a multi-second guest long press.
         // Explicit benchmark runs can still opt out with ?sleep=off.
-        const sleep = (turbo && machine !== 'picco') ||
+        const sleep = (turbo && !['picco', 'sticky', 'eego_a4'].includes(machine)) ||
             new URLSearchParams(parent.location.search).get('sleep') === 'off' ? 'off' : 'on';
         let browserNetwork = null;
         try {
@@ -232,15 +242,18 @@ window.addEventListener('message', async ({source, origin, data}) => {
         window.Module = {
             browserNetwork,
             canvas,
-            arguments: ['-L', '/', '-machine', machine === 'x4pro' ? `${machine},panel=${panel}` : machine,
+            arguments: ['-L', '/', '-machine', machineArgs.join(','),
                 '-accel', 'tcg,tb-size=64',
                 '-icount', `shift=${machine === 'picco' ? 2 : 0},sleep=${sleep}`,
-                ...(turbo ? turboProperties(machine) : []),
-                ...((machine === 'x4' || machine === 'picco') ? [] : ['-global', `${machine === 'x3' ? 'uc8279' : 'uc8179'}.ghosting=${ghosting ? 'on' : 'off'}`]),
+                ...(turbo ? turboProperties(machine, panel) : []),
+                ...(machine === 'eego_a4' && ['linear', 'five-point'].includes(touchMap) ?
+                    ['-global', `gslx680.touch-map=${touchMap}`] : []),
+                ...(ink ? ['-global', `${ink}.ghosting=${ghosting ? 'on' : 'off'}`] : []),
                 '-drive', 'file=/flash.bin,if=mtd,format=raw,cache.direct=off',
                 '-drive', 'file=/sd.img,if=sd,format=raw,cache.direct=off',
-                '-chardev', 'stdio,id=cdc', '-serial', 'null', '-parallel', 'none',
-                '-global', 'driver=misc.esp32s3.usb_serial_jtag,property=chardev,value=cdc',
+                '-chardev', 'stdio,id=cdc', '-parallel', 'none',
+                ...(machine === 'sticky' ? ['-serial', 'chardev:cdc'] :
+                    ['-serial', 'null', '-global', 'driver=misc.esp32s3.usb_serial_jtag,property=chardev,value=cdc']),
                 '-chardev', 'file,id=hmp,path=/dev/hmp,input-path=/dev/hmp,append=on',
                 '-mon', 'chardev=hmp,mode=readline', '-display', 'sdl,show-cursor=on',
                 // With Wi-Fi off the radio stays, with no access points to find.

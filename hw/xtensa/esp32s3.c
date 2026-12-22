@@ -968,8 +968,9 @@ static void esp32s3_machine_init(MachineState *machine)
         memory_region_add_subregion_overlap(sys_mem, DR_REG_AES_XTS_BASE, mr, 0);
     }
 
-    /* RGB display realization; the X4 Pro has its own panel, keep it console 0 */
+    /* Readers have their own panel. Keep it on console 0. */
     if (sticky || object_dynamic_cast(OBJECT(machine), TYPE_X4PRO_MACHINE) ||
+        object_dynamic_cast(OBJECT(machine), TYPE_EEGO_A4_MACHINE) ||
         object_dynamic_cast(OBJECT(machine), TYPE_PICCO_MACHINE)) {
         object_unparent(OBJECT(&ss->rgb));
     } else {
@@ -1376,6 +1377,9 @@ typedef struct StickyMachineState {
     QEMUTimer rail_timer;
     qemu_irq panel_cs;
     qemu_irq charging;
+    qemu_irq imu_power;
+    qemu_irq climate_power;
+    qemu_irq touch_power;
     bool panel_disabled;
     bool panel_power;
     bool external_power;
@@ -1397,6 +1401,9 @@ static void sticky_rail_timeout(void *opaque)
         return;
     }
     ss->power_off = true;
+    qemu_irq_lower(s->imu_power);
+    qemu_irq_lower(s->climate_power);
+    qemu_irq_lower(s->touch_power);
     qemu_irq_raise(s->panel_cs);
     for (int i = 0; i < ESP32S3_CPU_COUNT; i++) {
         esp32s3_clock_set_cpu_stall(&ss->clock, i, true);
@@ -1420,6 +1427,8 @@ static void sticky_power(void *opaque, int pin, int level)
         qemu_set_irq(qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 4), level);
         if (!level && !s->power_pressed && ss->power_off) {
             ss->power_off = false;
+            qemu_irq_raise(s->imu_power);
+            qemu_irq_raise(s->climate_power);
             ss->requested_reset = 0;
             qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
         }
@@ -1436,6 +1445,9 @@ static void sticky_power(void *opaque, int pin, int level)
         qemu_set_irq(s->charging, s->external_power && !level);
         qemu_set_irq(qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 40),
                      level || !s->external_power);
+        break;
+    case 42:
+        qemu_set_irq(s->touch_power, level && !ss->power_off);
         break;
     case 45:
     case 46:
@@ -1492,7 +1504,7 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
     Object *i2c1 = object_resolve_path_component(OBJECT(ss), "i2c1");
     I2CBus *misc = I2C_BUS(qdev_get_child_bus(DEVICE(i2c1), "i2c"));
     DeviceState *touch;
-    static const int controls[] = { 15, 39, 45, 46, 47 };
+    static const int controls[] = { 15, 39, 42, 45, 46, 47 };
     static const struct {
         int pin;
         const char *line;
@@ -1539,8 +1551,7 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
                          "gt911", 0x5d);
     qdev_connect_gpio_out_named(touch, "int", 0,
         qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 21));
-    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 42,
-        qdev_get_gpio_in_named(touch, "power", 0));
+    s->touch_power = qdev_get_gpio_in_named(touch, "power", 0);
     qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 41,
         qdev_get_gpio_in_named(touch, "rst", 0));
     qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 21,
@@ -1548,8 +1559,10 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
     x4pro_add_i2c(misc, "bm8563", 0x51);
     s->charging = qdev_get_gpio_in_named(x4pro_add_i2c(misc, "bq27220", 0x55),
                                          "charging", 0);
-    x4pro_add_i2c(misc, "sht4x", 0x44);
-    x4pro_add_i2c(misc, "lsm6ds3", 0x6a);
+    s->climate_power = qdev_get_gpio_in_named(
+        x4pro_add_i2c(misc, "sht4x", 0x44), "power", 0);
+    s->imu_power = qdev_get_gpio_in_named(
+        x4pro_add_i2c(misc, "lsm6ds3", 0x6a), "power", 0);
     s->wired = true;
     sticky_set_external(OBJECT(s), s->external_power, &error_fatal);
 }
@@ -1744,8 +1757,8 @@ static void eego_machine_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
     static GlobalProperty globals[] = {
-        /* About 2.5 V at GPIO10 for a 3.9 V cell and a 1.559 divider. */
-        { "misc.esp32s3.sens", "adc_raw", "2740" },
+        /* About 2.54 V at GPIO10 for a 3.95 V cell and a 1.559 divider. */
+        { "misc.esp32s3.sens", "adc_raw", "2780" },
     };
 
     reader_machine_defaults(mc);

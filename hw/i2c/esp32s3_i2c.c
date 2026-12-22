@@ -109,9 +109,14 @@ static bool esp32s3_i2c_address(ESP32S3I2CState *s, uint8_t byte)
     if (s->bus_held && addr != s->addr) {
         esp32s3_i2c_release(s);
     }
+    if (i2c_start_transfer(s->bus, addr, byte & 1)) {
+        /* A NACK on a repeated START leaves the previous slave selected. */
+        esp32s3_i2c_release(s);
+        return false;
+    }
     s->addr = addr;
-    s->bus_held = i2c_start_transfer(s->bus, addr, byte & 1) == 0;
-    return s->bus_held;
+    s->bus_held = true;
+    return true;
 }
 
 static void esp32s3_i2c_run(ESP32S3I2CState *s)

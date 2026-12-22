@@ -24,6 +24,12 @@ class EegoA4(boot.StockBootHarness):
     def pin(self, n):
         return (self.read(GPIO + 0x3c + 4 * (n // 32)) >> (n % 32)) & 1
 
+    def test_default_console_is_portrait_panel(self):
+        with tempfile.NamedTemporaryFile() as image:
+            self.qmp('screendump', filename=image.name)
+            self.assertEqual(image.readline(), b'P6\n')
+            self.assertEqual(image.readline(), b'552 768\n')
+
     def transfer(self, base, data, user=DUPLEX):
         self.write(base + 0x10, user)
         self.write(base + 0x1c, len(data) * 8 - 1)
@@ -76,9 +82,21 @@ class EegoA4(boot.StockBootHarness):
             self.write(IN + 4 * (sdclk + 1), 0x80 | 39)
             self.assertEqual(cmd0(), b'\xff' * 3)
             self.write(IN + 4 * (sdclk + 1), 0x80 | 40)
+            self.write(card + 0x20, 0x3f)
+            self.assertEqual(cmd0(), b'\xff' * 3)
+            self.write(card + 0x20, 0x3e)
             self.write(GPIO + 8, 1 << 6)
             self.assertEqual(cmd0(), b'\xff' * 3)
             self.write(GPIO + 12, 1 << 6)
+
+    def test_spi3_interrupt(self):
+        status = 0x600c218c
+        mask = (1 << 21) | (1 << 22)
+        self.write(SPI3 + 0x34, 1 << 12)
+        self.transfer(SPI3, b'\xff')
+        self.assertEqual(self.read(status) & mask, 1 << 22)
+        self.write(SPI3 + 0x38, 1 << 12)
+        self.assertEqual(self.read(status) & mask, 0)
 
     def test_keys_and_latch(self):
         self.command('clock_step 2000000000')
@@ -99,3 +117,17 @@ class EegoA4(boot.StockBootHarness):
         press('power', False)
         self.assertEqual(self.read(GPIO + 0x20), 0)
         self.assertEqual(self.pin(8), 1)  # new cold-boot hold
+
+
+class LegacyA4(boot.StockBootHarness):
+    machine = 'eego_a4,gauge=adc,frontlight=off'
+
+    def test_battery_and_population(self):
+        names = {child['name'] for child in self.qmp('qom-list', path='/machine')}
+        self.assertNotIn('cw2015', names)
+        self.assertNotIn('lm3630a', names)
+        self.assertIn('gslx680', names)
+        self.assertIn('bm8563', names)
+        self.assertEqual(self.read(0x6000706c) & 3, 1)  # BLK_VERSION_MAJOR
+        self.write(0x6000880c, 1 << 28)  # ADC1 channel 9, GPIO10
+        self.assertEqual(self.read(0x6000880c) & 0xffff, 2780)

@@ -12,13 +12,12 @@
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 img=$1; sd=${2:-sd.img}; shift; [ $# -gt 0 ] && shift
-[ -f "$sd" ] || python3 "$here/eink-qemu/mksd.py" "$sd"
-# QEMU writes to the flash image (NVS, OTA data); run a copy to keep the source clean.
-cp "$img" "$img.run"
+size=$(wc -c < "$img" | tr -d ' ')
 if [ -z "${X4MACHINE:-}" ]; then
-  chip=$(od -An -tu1 -j12 -N1 "$img" | tr -d ' ')
+  chip=
+  if [ "$size" -gt 12 ]; then chip=$(od -An -tu1 -j12 -N1 "$img" | tr -d ' '); fi
   tokens=$(printf '%s' "${img##*/}" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C tr -cs 'a-z0-9' '-')
-  if [ "$(wc -c < "$img")" -gt 16777216 ]; then
+  if [ "$size" -gt 16777216 ]; then
     X4MACHINE=sticky
   elif [ "$chip" = 5 ]; then
     case "-$tokens-" in *-x3-*) X4MACHINE=x3 ;; *-x4-*) X4MACHINE=x4 ;; *) X4MACHINE=x3 ;; esac
@@ -31,6 +30,19 @@ if [ -z "${X4MACHINE:-}" ]; then
     esac
   fi
 fi
+flash_error() {
+  echo "Expected a complete flash image for $X4MACHINE. Run python3 eink-qemu/mkflash.py \"$img\" \"$img.flash.bin\" first." >&2
+  exit 2
+}
+case "$X4MACHINE:$size" in
+  sticky:33554432|eego_a4:16777216) ;;
+  sticky:*|eego_a4:*) flash_error ;;
+  *:2097152|*:4194304|*:8388608|*:16777216) ;;
+  *) flash_error ;;
+esac
+[ -f "$sd" ] || python3 "$here/eink-qemu/mksd.py" "$sd"
+# QEMU writes to the flash image (NVS, OTA data); run a copy to keep the source clean.
+cp "$img" "$img.run"
 icount_shift=0
 if [ "$X4MACHINE" = x3 ] || [ "$X4MACHINE" = x4 ]; then
   qemu=$here/build/qemu-system-riscv32
@@ -95,6 +107,12 @@ case "${X4TURBO:-0}" in
   *) echo 'X4TURBO must be 0 or 1' >&2; exit 2 ;;
 esac
 machine_args=$X4MACHINE
+if [ "$X4MACHINE" = eego_a4 ]; then
+  profile=$(python3 "$here/eink-qemu/touchmap.py" "$img.run" "$@")
+  machine_args=${profile%%:*}
+  touch_map=${profile#*:}
+  [ -z "$touch_map" ] || set -- -global "gslx680.touch-map=$touch_map" "$@"
+fi
 if { [ "$X4MACHINE" = sticky ] || [ "$X4MACHINE" = x4pro ] || [ "$X4MACHINE" = x4 ]; } && [ -n "${X4PANEL:-}" ]; then
   machine_args="$machine_args,panel=$X4PANEL"
 fi

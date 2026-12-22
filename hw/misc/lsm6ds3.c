@@ -34,9 +34,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(LSM6DS3State, LSM6DS3)
 #define FIFO_STATUS2    0x3b
 
 enum {
-    ACCEL,
-    GYRO,
-    TEMP,
+    LSM6DS3_ACCEL,
+    LSM6DS3_GYRO,
+    LSM6DS3_TEMP,
     N_SENSORS,
 };
 
@@ -47,14 +47,13 @@ struct LSM6DS3State {
     uint8_t regs[128];
     uint8_t ptr;
     bool ptr_next;
+    bool powered;
     int64_t next_ns[N_SENSORS];
     uint8_t partial[7];
 };
 
-static void lsm6ds3_reset(Object *obj, ResetType type)
+static void lsm6ds3_reset(LSM6DS3State *s)
 {
-    LSM6DS3State *s = LSM6DS3(obj);
-
     memset(s->regs, 0, sizeof(s->regs));
     memset(s->next_ns, 0, sizeof(s->next_ns));
     memset(s->partial, 0, sizeof(s->partial));
@@ -62,6 +61,17 @@ static void lsm6ds3_reset(Object *obj, ResetType type)
     s->regs[CTRL3_C] = IF_INC;
     s->regs[FIFO_STATUS2] = BIT(4); /* FIFO_EMPTY */
     s->ptr = 0;
+    s->ptr_next = false;
+}
+
+static void lsm6ds3_power(void *opaque, int n, int level)
+{
+    LSM6DS3State *s = opaque;
+
+    s->powered = level;
+    if (!level) {
+        lsm6ds3_reset(s);
+    }
 }
 
 static void lsm6ds3_output(LSM6DS3State *s, unsigned reg, int32_t value,
@@ -113,13 +123,13 @@ static void lsm6ds3_sample(LSM6DS3State *s)
         accel_rate = (s->regs[CTRL6_C] & XL_HM_MODE) ? 1600 : 12500;
     }
 
-    if (lsm6ds3_due(s, ACCEL, accel_rate, now)) {
+    if (lsm6ds3_due(s, LSM6DS3_ACCEL, accel_rate, now)) {
         for (int i = 0; i < 3; i++) {
             lsm6ds3_output(s, OUT_XL + 2 * i, s->accel[i],
                            accel_scale[(xl >> 2) & 3]);
         }
     }
-    if (lsm6ds3_due(s, GYRO, gyro_rate, now)) {
+    if (lsm6ds3_due(s, LSM6DS3_GYRO, gyro_rate, now)) {
         int scale = g & BIT(1) ? 4375 : gyro_scale[(g >> 2) & 3];
 
         for (int i = 0; i < 3; i++) {
@@ -128,7 +138,7 @@ static void lsm6ds3_sample(LSM6DS3State *s)
     }
     if (accel_rate || gyro_rate) {
         /* Temperature stays at the 25 C zero point. */
-        lsm6ds3_due(s, TEMP, 52000, now);
+        lsm6ds3_due(s, LSM6DS3_TEMP, 52000, now);
     }
 }
 
@@ -136,6 +146,9 @@ static int lsm6ds3_event(I2CSlave *dev, enum i2c_event event)
 {
     LSM6DS3State *s = LSM6DS3(dev);
 
+    if (!s->powered) {
+        return -1;
+    }
     if (event == I2C_START_SEND) {
         s->ptr_next = true;
     } else if (event == I2C_START_RECV) {
@@ -161,7 +174,7 @@ static uint8_t lsm6ds3_recv(I2CSlave *dev)
 
     if (reg >= OUT_TEMP && reg < OUT_XL + 6) {
         uint8_t *partial = &s->partial[(reg - OUT_TEMP) / 2];
-        int sensor = reg >= OUT_XL ? ACCEL : reg >= OUT_G ? GYRO : TEMP;
+        int sensor = reg >= OUT_XL ? LSM6DS3_ACCEL : reg >= OUT_G ? LSM6DS3_GYRO : LSM6DS3_TEMP;
 
         *partial |= BIT(reg & 1);
         if (*partial == 3) {
@@ -184,11 +197,11 @@ static int lsm6ds3_send(I2CSlave *dev, uint8_t data)
     }
     reg = lsm6ds3_reg(s);
     if (reg == CTRL3_C && (data & SW_RESET)) {
-        lsm6ds3_reset(OBJECT(dev), RESET_TYPE_COLD);
+        lsm6ds3_reset(s);
     } else if (reg != WHO_AM_I && (reg < 0x1b || reg >= 0x58)) {
         s->regs[reg] = data;
         if (reg == CTRL1_XL || reg == CTRL2_G) {
-            int sensor = reg == CTRL1_XL ? ACCEL : GYRO;
+            int sensor = reg == CTRL1_XL ? LSM6DS3_ACCEL : LSM6DS3_GYRO;
 
             s->next_ns[sensor] = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
             s->regs[STATUS_REG] &= ~BIT(sensor);
@@ -210,6 +223,9 @@ static void lsm6ds3_init(Object *obj)
 {
     LSM6DS3State *s = LSM6DS3(obj);
 
+    lsm6ds3_reset(s);
+    s->powered = true;
+    qdev_init_gpio_in_named(DEVICE(obj), lsm6ds3_power, "power", 1);
     /* Seeed: -Y portrait, -X landscape. Reverse the sign for 180 degrees. */
     s->accel[1] = -1000;
     for (int i = 0; i < 3; i++) {
@@ -230,7 +246,6 @@ static void lsm6ds3_class_init(ObjectClass *klass, const void *data)
     sc->event = lsm6ds3_event;
     sc->send = lsm6ds3_send;
     sc->recv = lsm6ds3_recv;
-    RESETTABLE_CLASS(klass)->phases.hold = lsm6ds3_reset;
 }
 
 static const TypeInfo lsm6ds3_types[] = {

@@ -2,7 +2,7 @@
    SD listing, a console log, a running X4 Pro with a drawn page and heaps
    that change with every snapshot. */
 import type { Setup } from './types';
-import { screenSize, machineName, machines } from './devices';
+import { screenSize, machineName, machines, panelFor } from './devices';
 import { renderKeys } from './keyboard';
 /** Whether the mock firmware card has an ELF: without one, snapshots are unlabelled. */
 let demoElf = true;
@@ -138,7 +138,7 @@ function renderScreen(width: number, height: number) {
   fit();
 }
 
-const log = `ESP-ROM:esp32s3-20210327
+const log = (machine: Machine) => `ESP-ROM:esp32s3-20210327
 Build:Mar 27 2021
 rst:0x1 (POWERON),boot:0x8 (SPI_FAST_FLASH_BOOT)
 SPIWP:0xee
@@ -154,8 +154,8 @@ I (61) boot:  0 nvs              WiFi data        01 02 00009000 00005000
 I (68) boot:  1 otadata          OTA data         01 00 0000e000 00002000
 I (75) boot:  2 app0             OTA app          00 10 00010000 00640000
 I (101) boot: Loaded app from partition at offset 0x10000
-[    212][I][main.cpp:58] setup(): CrossPoint 1.6.5 (x4pro)
-[    214][I][Display.cpp:41] begin(): UC8279 rev 0x68, 528x792
+[    212][I][main.cpp:58] setup(): CrossPoint 2.1.0 (${machine})
+[    214][I][Display.cpp:41] begin(): ${machineName(machine)}
 [    388][I][SdCard.cpp:77] mount(): FAT32, 63.9 MiB, 512 B clusters
 [    401][I][Library.cpp:112] scan(): 3 books
 [    512][I][Reader.cpp:203] open(): /Alice in Wonderland.epub
@@ -176,7 +176,7 @@ export function demo({ appendConsole }: { appendConsole: (text: string) => void 
   renderSd();
   const requested = new URLSearchParams(location.search).get('device') as Machine;
   const machine = machines.includes(requested) ? requested : 'x4pro';
-  appendConsole(log.replace('(x4pro)', '(' + machine + ')').replace('UC8279 rev 0x68, 528x792', machineName(machine)));
+  appendConsole(log(machine));
   // Heaps that change with every snapshot (heap-mock.ts); the window opens
   // its own mock, in a browser window.
   const heaps = mockHeaps();
@@ -187,8 +187,8 @@ export function demo({ appendConsole }: { appendConsole: (text: string) => void 
     sites: async (from: number) => heaps.sites(from),
     history: async () => heaps.history(),
     openWindow: async () => { window.open('heap.html?demo', 'heap', 'width=1280,height=860'); },
-    pickElf: async () => ({ path: '/Users/me/crosspoint/.pio/build/x4pro/firmware.elf', name: 'firmware.elf', size: 31_457_280 }),
-  }, { path: '/Users/me/crosspoint/.pio/build/x4pro/firmware.elf', name: 'firmware.elf', size: 31_457_280 });
+    pickElf: async () => ({ path: `/Users/me/crosspoint/.pio/build/${machine}/firmware.elf`, name: 'firmware.elf', size: 31_457_280 }),
+  }, { path: `/Users/me/crosspoint/.pio/build/${machine}/firmware.elf`, name: 'firmware.elf', size: 31_457_280 });
   heapSession('running', 1);
   demoSetup(machine);
 }
@@ -200,16 +200,17 @@ function demoSetup(machine: Machine) {
     folder: `~/crosspoint/.pio/build/${env}`, parent: env, modified, chip, version, project: 'crosspoint',
   });
   const builds = {
-    x4pro: build(machine, 'ESP32-S3', '1.6.5-37-g7394e40f-dirty', 5_955_968, Date.parse('2026-10-12T21:22:00')),
+    current: build(machine, machine === 'x3' || machine === 'x4' ? 'ESP32-C3' : 'ESP32-S3', '2.1.0', 5_955_968, Date.parse('2026-10-12T21:22:00')),
     default: build('default', 'ESP32-C3', '1.6.5-37-g7394e40f-dirty', 5_926_608, Date.parse('2026-10-12T21:33:00')),
   };
   const elfOf = (env: string) => ({ path: `/Users/me/crosspoint/.pio/build/${env}/firmware.elf`, name: 'firmware.elf', size: 88_223_200 });
+  const panel = panelFor(machine, new URLSearchParams(location.search).get('panel') as Setup['settings']['panel']);
   let setup: Setup = {
-    settings: { device: machine, panel: 'uc8279-68', wifi: true, wifiMode: 'nat', ghosting: true, turbo: true, firmware: builds.x4pro.path,
-      card: null, elf: elfOf('x4pro').path, elfAuto: true },
-    firmware: builds.x4pro, elf: elfOf('x4pro'), elfMatches: true, elfSkipped: null,
+    settings: { device: machine, panel, wifi: true, wifiMode: 'nat', ghosting: true, turbo: true, firmware: builds.current.path,
+      card: null, elf: elfOf(machine).path, elfAuto: true },
+    firmware: builds.current, elf: elfOf(machine), elfMatches: true, elfSkipped: null,
     recent: [
-      { path: builds.x4pro.path, name: 'firmware.bin', parent: machine, device: machine, elf: true },
+      { path: builds.current.path, name: 'firmware.bin', parent: machine, device: machine, elf: true },
       { path: builds.default.path, name: 'firmware.bin', parent: 'default', device: 'x3', elf: true },
     ],
   };
@@ -229,9 +230,9 @@ function demoSetup(machine: Machine) {
   attachSetup({
     choose: () => {},
     recent: (path) => {
-      const env = path === builds.x4pro.path ? 'x4pro' : 'default';
+      const env = path === builds.current.path ? 'current' : 'default';
       const entry = setup.recent.find((r) => r.path === path)!;
-      paint({ ...setup, firmware: builds[env], elf: elfOf(env), settings: { ...setup.settings, device: entry.device, firmware: path, elfAuto: true },
+      paint({ ...setup, firmware: builds[env], elf: elfOf(entry.parent), settings: { ...setup.settings, device: entry.device, firmware: path, elfAuto: true },
         recent: [entry, ...setup.recent.filter((r) => r !== entry)] });
     },
     device: (device) => settings({ device }),

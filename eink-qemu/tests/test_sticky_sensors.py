@@ -30,6 +30,16 @@ class SensorBus(boot.StockBootHarness):
             return bytes(self.read(base + 0x1c) for _ in range(count))
 
 
+class StickyBus(SensorBus):
+    machine = 'sticky'
+    flash_size = 32 << 20
+
+    def test_sensor_wiring(self):
+        self.assertEqual(self.transfer(0x6a, [0x0f], 1), b'\x6a')
+        self.transfer(0x44, [0x89])
+        self.assertEqual(self.transfer(0x44, count=6)[:2], b'SH')
+
+
 class Touch(SensorBus):
     base = 0x60013000
     path = '/machine/gt911'

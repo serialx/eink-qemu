@@ -4,7 +4,8 @@ eink-qemu is based on upstream **QEMU 11.1.2**, with ported Espressif SoC models
 and simulates the **Xteink X4 Pro** (ESP32-S3R8, 16 MB flash, 8 MB octal PSRAM) closely enough to run **any
 unmodified X4 Pro firmware**: the stock firmware, CrossInk, CrossDink, or a bare
 ESP-IDF/Arduino app. It also simulates the **Xteink X3** (ESP32-C3; see the X3
-section) for the CrossPoint X3/X4 binary. The goal is firmware development without the physical device:
+section) for the CrossPoint X3/X4 binary, the [EEGO Reader A4](#eego-reader-a4)
+and the [Seeed Studio reTerminal Sticky](#seeed-studio-reterminal-sticky). The goal is firmware development without the physical device:
 the screen, SD card, keys, touch, clock and battery behave like the board.
 The tools assume ESP-IDF and nothing else about the firmware; what they know
 about particular firmware (CrossPoint's boot milestones, render times and X3
@@ -107,8 +108,9 @@ goes to ESP-IDF's boot-default slot: the factory partition, else the lowest OTA
 slot. Bootloader
 provenance, licenses and regeneration commands are in
 [eink-qemu/boot/](eink-qemu/boot/README.md). CrossPoint X3 images (those that
-carry its `cphw`/`dev_det` strings) get its cached device type in NVS; every
-other image keeps NVS erased. `--machine x3|x4pro` checks that the image matches
+carry its `cphw`/`dev_det` strings) get its cached device type in NVS.
+See [Sticky](#seeed-studio-reterminal-sticky) for the Seeed first-run settings.
+`--machine x3|x4|x4pro|picco|eego_a4|sticky` checks that the image matches
 the requested machine.
 
 Other inputs:
@@ -116,13 +118,13 @@ Other inputs:
   merges its `bootloader.bin`, `partition*.bin` and app (`firmware.bin`, or the
   only other `.bin`) at 0x0, 0x8000 and the app's partition. Nested IDF
   boot/table directories work.
-- A complete 16 MiB flash image passes through unchanged:
+- A complete 16 MiB (Sticky 32 MiB) flash image passes through unchanged:
   `python3 eink-qemu/mkflash.py dump.bin flash.bin`.
 - A real-device dump: `esptool.py --chip esp32s3 read_flash 0 0x1000000 flash.bin`
   (works only if the device does not use flash encryption).
 
 `mkflash.sh` remains a compatibility wrapper. `run.sh` and `drive.py` select
-X3 or X4 Pro from the resulting bootloader header.
+the board from flash size, chip and filename. Set `X4MACHINE` to override it.
 
 CrossDink example: `pio run -e x4-pro-debug` in a CrossDink checkout, then:
 
@@ -446,16 +448,17 @@ packaged `web-dist` for development; see
 [eink-qemu/desktop/README.md](eink-qemu/desktop/README.md#the-browser-page).
 
 Open `http://127.0.0.1:8000`, choose a release app `.bin`, a merged image or a
-16 MiB flash dump and optionally an SD image; for example
+16 or 32 MiB flash dump and optionally an SD image; for example
 `crosspoint-<ver>-x3-x4.bin` for X3 or `crosspoint-<ver>-x4pro.bin` for X4 Pro
 from the [CrossPoint releases](https://github.com/crosspoint-reader/crosspoint-reader/releases).
 The browser adds the bundled bootloader and partition table, and CrossPoint's
 NVS entry for a CrossPoint X3 app; app bytes stay unchanged. No esptool or PlatformIO is needed.
 `?flash=flash.bin&sd=sd.img` accepts either input kind from a URL; for example,
 `?flash=crosspoint-1.6.5-x3-x4.bin&sd=sd.img` with copies in the served directory.
-App header chip IDs 5 and 9 select X3 and X4 Pro; unsupported IDs are rejected.
-For full dumps, bootloader byte 12 equal to 5 selects X3; otherwise X4 Pro.
-The browser has a portrait SDL panel, CDC log, keys and X4 Pro pointer input.
+App header chip IDs 5 and 9 default to X3 and X4 Pro. The board picker
+also uses filename hints, and only Sticky accepts images above 16 MiB.
+The browser shows a portrait SDL panel, serial log, keys and pointer input
+on touch devices. Sticky logs through UART0, the other boards through USB.
 Reset resets the guest; Stop retains the SD in page memory for the next Start.
 The card is saved in the browser (explorer changes at once, device changes
 every 10 s and on Stop) and "Save a copy" downloads it; flash changes are not
@@ -1067,6 +1070,120 @@ to disable this input timing adjustment; scripted QOM `touch` events remain
 immediate. The browser also keeps Picco's guest clock paced in Turbo mode so
 ordinary clicks do not become long presses; display and bus timing still use
 the Turbo settings. `?sleep=off` permits unpaced benchmarks.
+
+## EEGO Reader A4
+
+| Part | Model and connections |
+| --- | --- |
+| CPU and memory | ESP32-S3 N16R8, 16 MiB DIO flash, 8 MiB octal PSRAM, `-icount shift=0` |
+| Panel | UC8279C, 768 × 552 visible in 768 × 600 RAM, shown as 552 × 768. SCLK 42, MOSI 45, CS 21, DC 14, RST 13, BUSY 41 active low |
+| microSD | Separate SPI bus, SCLK 39, MISO 40, MOSI 38, CS 47. GPIO6 low enables the card on the CW2015 board |
+| Keys | Up 5 and Down 7 active low, Power 8 active high. The front Home pad is part of the touch controller |
+| I²C | SDA 2, SCL 1. GSLX680 touch 0x40 (RST 3, INT 9), PCF8563 clock 0x51, CW2015 gauge 0x62, LM3630A light 0x36 (enable 12) |
+| Power and console | Latch 4, battery ADC 10, charging 11. USB Serial/JTAG |
+
+Download one of these images. SHA-256 values are for the uncompressed files.
+
+| Firmware | SHA-256 |
+| --- | --- |
+| [CrossPoint 2.1.0 app](https://github.com/crosspoint-reader/crosspoint-reader/releases/download/2.1.0/crosspoint-2.1.0-eego_a4.bin) | `f6d3d322ca723e76f1ef00107167efedbcdd667732e906cc84e62e4ee669357f` |
+| [EEGO China 1.3.6 app](https://flash.eegoread.cn/api/ota/firmware?version=1.3.6) | `756beab2f7d868d2dbbeddc4b1ef05d7f814a04cd9a0713d4fd94cbdfaae6f4b` |
+| [EEGO China 1.3.2 factory](https://flash.eegoread.cn/firmware/EEGOREAD_A4_132_FACTORY_4IN1.bin) | `7d653f77963bec02ca47c50a33f02cb23a07a91b149920acc3a6788d10c1d53a` |
+| [EEGO global 1.2.0 factory, gzip](https://flash.eegoread.com/firmware-b63e78b9afd2ab99088e0614f4ae5ced848708332a6f3d929f580b7387d51e61.bin.gz) | `b63e78b9afd2ab99088e0614f4ae5ced848708332a6f3d929f580b7387d51e61` |
+
+Run one pair of commands at a time. The examples keep the virtual radio
+offline. In the browser use `?device=eego_a4&wifi=off` and choose the .bin.
+
+```sh
+python3 eink-qemu/mkflash.py --machine eego_a4 crosspoint-2.1.0-eego_a4.bin cp-a4.bin
+X4MACHINE=eego_a4 X4NET='-nic none' eink-qemu/run.sh cp-a4.bin sd.img
+
+python3 eink-qemu/mkflash.py --machine eego_a4 EEGOREAD_A4_136.bin eego.bin
+X4MACHINE=eego_a4 X4NET='-nic none' eink-qemu/run.sh eego.bin sd.img
+```
+
+For either factory image substitute its .bin in the second pair. Decompress
+the global download first. A factory image keeps its own bootloader and
+partition table, including the global fonts partition. Standalone apps use
+the Chinese factory layout with two 0x770000-byte slots, app0 at 0x10000
+and both OTA selection sectors initialized. The GPIO matrix routes the
+panel and card by pin so firmware can swap SPI hosts.
+
+The launchers check the active app in flash on each start and select the
+board variant and touch calibration automatically. EEGO China 1.3.2 and
+1.3.6 expect the older ADC board. They leave the card unpowered on the
+CW2015 board and ask you to insert a card even when one is present.
+
+| Firmware | Machine | Touch option |
+| --- | --- | --- |
+| EEGO China 1.3.2 and 1.3.6 | `eego_a4,gauge=adc` | `-global gslx680.touch-map=linear` |
+| EEGO global 1.2.0 | `eego_a4,gauge=cw2015` (default) | `-global gslx680.touch-map=five-point` |
+| CrossPoint 2.1.0 | `eego_a4,gauge=cw2015` (default) | fitted (default) |
+
+Use `frontlight=off` for the unlit model. The gauge and ADC report synthetic
+values. The light controller records the two brightness levels without
+simulating illumination. Touch handles one contact. The Home pad has a separate
+report. For example, send
+`qom-set /machine/gslx680 home true`, then set it to `false` to release.
+In the desktop app and browser, Esc, H and Home do the same. CrossPoint
+2.1.0 defaults to Home on tap and the reader menu on a 700 ms hold.
+Power + Down takes a screenshot. Panel timing comes from the waveform
+and controller model and has not been calibrated on a real A4.
+
+## Seeed Studio reTerminal Sticky
+
+| Part | Model and connections |
+| --- | --- |
+| CPU and memory | ESP32-S3R8, 32 MiB quad flash, 8 MiB octal PSRAM, `-icount shift=0` |
+| Panel | SSD1677 or SSD2677, 800 × 480 shown as 480 × 800. CS 15, DC 16, RST 17, BUSY 18, enable 47 |
+| microSD | Shares SCLK 13, MOSI 14 and MISO 12 with the panel. CS 8, power 10, card detect 11 |
+| Keys | AI / Power 4, Up 5, Down 6, active low. Reset pinhole pulls CHIP_PU low |
+| I²C0 | SDA 3, SCL 2. GT911 touch 0x5d, INT 21, RST 41, power 42 |
+| I²C1 | SDA 1, SCL 0. BQ27220 gauge 0x55, PCF8563 clock 0x51, SHT40 temperature and humidity 0x44, LSM6DS3TR-C motion 0x6a |
+| Power and console | Latches 45 and 46, external power 9, charger enable 39, status 40. UART0 via USB bridge |
+
+| Firmware | SHA-256 |
+| --- | --- |
+| [CrossPoint 2.1.0 app](https://github.com/crosspoint-reader/crosspoint-reader/releases/download/2.1.0/crosspoint-2.1.0-sticky.bin) | `f1219d73365bf27fc89f7f0ca6ca109c57fef0d5e02e2610b5d241651705fa0a` |
+| [Seeed 1.2.0 factory](https://github.com/Seeed-Projects/OSHW-reTerminal-Sticky/releases/download/firmware-official-v1.2.0/reterminal_sticky_1_2_0.bin) | `5cd55031ddee26cf32ed9e01dd89ed8d820bdbfe752d0140b136177fab26a2a2` |
+
+```sh
+python3 eink-qemu/mkflash.py --machine sticky crosspoint-2.1.0-sticky.bin cp-sticky.bin
+X4MACHINE=sticky X4NET='-nic none' eink-qemu/run.sh cp-sticky.bin sd.img
+
+python3 eink-qemu/mkflash.py --machine sticky reterminal_sticky_1_2_0.bin seeed.bin
+X4MACHINE=sticky X4NET='-nic none' eink-qemu/run.sh seeed.bin sd.img
+```
+
+The CrossPoint app uses Arduino's 16 MB partition table in a 32 MiB flash.
+The Seeed image starts at zero and uses storage above 16 MiB. The composer
+keeps its layout and fills the unused tail with 0xff. For Seeed 1.2.0 only,
+when the entire NVS partition is erased, the composer sets the single
+byte `UserCfg/bind_state=1` to reach the launcher offline. The application
+bytes stay unchanged. Full dumps retain their settings. This creates no
+account or credentials. Keep the image offline.
+
+To see the original guide, pass `--no-seed` to `mkflash.py`, select **Show
+Seeed’s first-run guide** in the firmware card, or open the browser with
+`?device=sticky&seed=0&wifi=off`. The guide waits for Bluetooth phone
+pairing and account binding. The emulator has no phone service, voice
+input or audible buzzer.
+
+Use `-machine sticky,panel=ssd2677` or `X4PANEL=ssd2677` for newer units.
+The default is SSD1677. Both respond to the firmware's 0x70 probe. In
+the browser use `?device=sticky&panel=ssd2677&wifi=off`. The panels model
+the resulting pixels and BUSY intervals. Ghosting is not simulated and
+panel timing has not been calibrated on real devices. Touch reports a
+single contact. Sensor readings are simulated, without thermal drift,
+battery ageing or continuous motion.
+
+The [Seeed guide](https://www.seeedstudio.com/sticky/docs/en/quick-start/)
+describes the side buttons. Hold AI / Power for three seconds to start.
+The emulator supplies this hold at power-on.
+When online, tap it for Home or hold for one second for voice input.
+Up and Down turn pages. Hold both for one second to turn off. CrossPoint
+uses AI / Power for Confirm on tap and sleep on hold. P and Enter both
+press AI / Power. The bottom Reset pinhole resets the chip.
 
 ## Hardware to model (X4 Pro pin map, from freeink-sdk BoardConfig.h `XTEINK_X4_PRO`)
 

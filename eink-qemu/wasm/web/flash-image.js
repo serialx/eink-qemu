@@ -43,9 +43,27 @@ globalThis.FlashImage = (() => {
         }
         return partitions;
     }
+    // Check against the bytes actually downloaded, before adding erased flash.
+    function appSegments(bytes) {
+        const incomplete = () => { throw new Error('The firmware file is incomplete. Download it again.'); };
+        if (bytes.length < 24) incomplete();
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const segments = [];
+        let at = 24;
+        for (let i = 0; i < bytes[1]; i++) {
+            if (at + 8 > bytes.length) incomplete();
+            const address = view.getUint32(at, true), length = view.getUint32(at + 4, true);
+            at += 8;
+            if (at + length > bytes.length) incomplete();
+            segments.push({address, offset: at, length});
+            at += length;
+        }
+        return segments;
+    }
     function composeApp(input, {machine, boot, partitions, nvs = null, selectOta = false}) {
         const bytes = new Uint8Array(input), layout = appLayout(machine);
-        if (bytes.length < 24 || bytes[0] !== 0xe9) throw new Error('Expected an ESP application image.');
+        if (bytes[0] !== 0xe9) throw new Error('Expected an ESP application image.');
+        appSegments(bytes);
         const chip = bytes[12] | bytes[13] << 8;
         selectMachine(chip, machine);
         if (bytes.length > layout.appSize) throw new Error(`App image exceeds the ${machine} app partition (${layout.appSize} bytes).`);
@@ -68,11 +86,13 @@ globalThis.FlashImage = (() => {
         flash.set(boot, 0);
         flash.set(partitions, 0x8000);
         if (nvs) flash.set(nvs, nvsPartition.offset);
-        if (machine === 'picco' || selectOta) {
+        if (machine === 'picco' || machine === 'eego_a4' || selectOta) {
             // Select valid ota_0; Picco's factory recovery slot remains erased.
             const view = new DataView(flash.buffer);
             view.setUint32(layout.otaOffset, 1, true);
-            view.setUint32(layout.otaOffset + 24, 2, true);
+            // A4 follows Arduino boot_app0: a second sequence of zero and erased state.
+            if (machine === 'eego_a4') view.setUint32(layout.otaOffset + 0x1000, 0, true);
+            else view.setUint32(layout.otaOffset + 24, 2, true);
             view.setUint32(layout.otaOffset + 28, 0x4743989a, true);
         }
         flash.set(bytes, layout.appOffset);
@@ -89,6 +109,13 @@ globalThis.FlashImage = (() => {
         const capacity = flashSize(machine);
         if (bytes.length > capacity) throw new Error(`Merged firmware exceeds ${capacity >> 20} MiB flash on ${machine}.`);
         const partitions = readPartitions(bytes, capacity, 0x8000);
+        if (bytes.length !== 0x1000000 && bytes.length !== 0x2000000) {
+            for (const p of partitions) {
+                if (p.type === 0 && bytes[p.offset] === 0xe9) {
+                    appSegments(bytes.subarray(p.offset, p.offset + p.size));
+                }
+            }
+        }
         const app = partitions.some(p => p.type === 0 && p.offset + 24 <= bytes.length &&
             bytes[p.offset] === 0xe9 && view.getUint16(p.offset + 12, true) === chip);
         if (!app) throw new Error('Merged firmware has no matching application image.');
@@ -96,6 +123,25 @@ globalThis.FlashImage = (() => {
         const flash = new Uint8Array(capacity).fill(0xff);
         flash.set(bytes);
         return flash;
+    }
+    /** Match the OTA app descriptor before writing saved settings. A full
+        dump belongs to the user, even if its settings happen to be blank. */
+    function blankSettingsPage(flash, machine, inputSize, profile) {
+        const seed = profile.nvs_seed;
+        if (inputSize === 0x1000000 || inputSize === 0x2000000 ||
+            !seed.machines.includes(machine)) return null;
+        const parts = readPartitions(flash, flash.length, 0x8000);
+        const app = parts.find(p => p.type === 0 && p.subtype === 0x10);
+        const nvs = parts.find(p => p.type === 1 && p.subtype === 2);
+        if (!app || app.size < 112 || flash[app.offset] !== 0xe9 ||
+            flash[app.offset + 12] !== 9 || flash[app.offset + 13] !== 0 ||
+            !nvs || nvs.size < 4096 || nvs.size % 4096) return null;
+        const desc = flash.subarray(app.offset + 32, app.offset + 112);
+        const field = offset => new TextDecoder().decode(desc.subarray(offset, offset + 32)).split('\0')[0];
+        if (new DataView(desc.buffer, desc.byteOffset).getUint32(0, true) !== 0xabcd5432 ||
+            field(16) !== profile.detect.version || field(48) !== profile.detect.project) return null;
+        if (!flash.subarray(nvs.offset, nvs.offset + nvs.size).every(b => b === 0xff)) return null;
+        return flash.subarray(nvs.offset, nvs.offset + 4096);
     }
     /** Whether every string occurs in `bytes` followed by a NUL, as C strings
         are stored in an app image (how a firmware profile recognises its app). */
@@ -110,5 +156,33 @@ globalThis.FlashImage = (() => {
             return false;
         });
     }
-    return Object.freeze({flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
+    // Match touchmap.py on each launch. Ignore stale markers in inactive OTA slots.
+    function a4Profile(flash, globalA4, china) {
+        const parts = readPartitions(flash, flash.length, 0x8000);
+        const slots = parts.filter(p => p.type === 0 && p.subtype >= 0x10 && p.subtype < 0x20)
+            .sort((a, b) => a.subtype - b.subtype);
+        let target = parts.find(p => p.type === 0 && p.subtype === 0) ?? slots[0];
+        const ota = parts.find(p => p.type === 1 && p.subtype === 0);
+        if (slots.length && ota) {
+            const view = new DataView(flash.buffer, flash.byteOffset, flash.byteLength);
+            let newest = 0;
+            for (const at of [ota.offset, ota.offset + 4096]) {
+                if (at + 32 > ota.offset + ota.size) continue;
+                const seq = view.getUint32(at, true), state = view.getUint32(at + 24, true);
+                if (seq <= newest || seq === 0xffffffff || state === 3 || state === 4) continue;
+                // ESP-IDF stores CRC32 of the little-endian sequence, seeded with 0xffffffff.
+                let crc = seq;
+                for (let i = 0; i < 32; i++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+                if ((~crc >>> 0) !== view.getUint32(at + 28, true)) continue;
+                newest = seq;
+                target = slots[(seq - 1) % slots.length];
+            }
+        }
+        if (!target) return null;
+        const app = flash.subarray(target.offset, target.offset + target.size);
+        const project = new TextDecoder().decode(app.subarray(80, 112)).split('\0')[0];
+        if (project === globalA4.detect.project) return globalA4;
+        return hasCStrings(app, china.detect.image_strings) ? china : null;
+    }
+    return Object.freeze({appSegments, a4Profile, blankSettingsPage, flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
 })();

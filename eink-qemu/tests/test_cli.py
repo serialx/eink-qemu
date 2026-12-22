@@ -106,6 +106,10 @@ class Cli(unittest.TestCase):
                 self.assertEqual(len(flash), (32 if board == 'sticky' else 16) << 20)
                 offset = 0xe0000 if board == 'picco' else 0x10000
                 self.assertEqual(flash[offset:offset + 64], app.read_bytes())
+                if board == 'eego_a4':
+                    self.assertEqual(flash[0xe000:0xe004], (1).to_bytes(4, 'little'))
+                    self.assertEqual(flash[0xe01c:0xe020], bytes.fromhex('9a984347'))
+                    self.assertEqual(flash[0xf000:0xf004], bytes(4))
                 (build / 'bootloader.bin').write_bytes(flash[:0x8000])
                 (build / 'partitions.bin').write_bytes(flash[0x8000:0x8c00])
                 merged = self.tmp / f'merged-{board}.bin'
@@ -118,6 +122,70 @@ class Cli(unittest.TestCase):
                     self.assertIn(f'for {board},', result.stdout)
                     self.assertEqual(out.read_bytes(), flash)
                     self.assertEqual(mkflash.make_flash(source), flash)
+
+    def assert_incomplete(self, source):
+        from importlib import import_module
+        mkflash = import_module('eink-qemu.mkflash')
+        with self.assertRaisesRegex(ValueError, 'incomplete.*Download it again'):
+            mkflash.make_flash(source)
+        result = cli('flash', str(source), str(self.tmp / 'out.bin'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stderr, 'incomplete.*Download it again')
+
+    def test_explicit_machine_warns_only_on_conflicting_filename(self):
+        out = self.tmp / 'out.bin'
+        for chip, name, board, hint in [
+            (9, 'crosspoint-2.1.0-eego_a4', 'sticky', 'eego_a4'),
+            (9, 'reterminal_sticky_1_2_0', 'eego_a4', 'sticky'),
+            (5, 'X3', 'x4', 'x3'), (9, 'firmware', 'picco', None), (9, 'picco', 'picco', None),
+        ]:
+            source = self.tmp / (name + '.bin')
+            source.write_bytes(app_image(chip))
+            for cmd in ([CLI, 'flash'], [sys.executable, ROOT / 'eink-qemu/mkflash.py']):
+                result = subprocess.run([*cmd, source, out, '--machine', board], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(out.stat().st_size, (32 if board == 'sticky' else 16) << 20)
+                if hint:
+                    self.assertIn(f'suggests {hint}, using --machine {board}', result.stderr)
+                else:
+                    self.assertNotIn('suggests', result.stderr)
+        source = self.tmp / 'crosspoint-2.1.0-eego_a4.bin'
+        result = cli('run', str(source), '--machine', 'sticky', '--panel', 'uc8179', '--out', str(self.tmp / 'run'))
+        self.assertIn('suggests eego_a4, using --machine sticky', result.stderr)
+
+    def test_incomplete_segments_before_padding(self):
+        from importlib import import_module
+        mkflash = import_module('eink-qemu.mkflash')
+        for chip in (5, 9):
+            app = self.tmp / 'app.bin'
+            app.write_bytes(app_image(chip))
+            image = mkflash.make_flash(app)
+            merged = self.tmp / 'merged.bin'
+            build = self.tmp / str(chip)
+            build.mkdir()
+            (build / 'bootloader.bin').write_bytes(image[:0x8000])
+            (build / 'partitions.bin').write_bytes(image[0x8000:0x8c00])
+            for length in (12, 28, 40):
+                short = app_image(chip)[:length]
+                app.write_bytes(short)
+                self.assert_incomplete(app)
+                (build / 'app.bin').write_bytes(short)
+                self.assert_incomplete(build)
+                for slot in (0x10000, 0x650000):
+                    merged.write_bytes(image[:slot] + short)
+                    self.assert_incomplete(merged)
+
+    def test_opaque_sticky_dump(self):
+        from importlib import import_module
+        mkflash = import_module('eink-qemu.mkflash')
+        source = self.tmp / 'eego_a4.bin'
+        source.write_bytes(bytes(range(256)) * (0x2000000 // 256))
+        out = self.tmp / 'flash.bin'
+        result = cli('flash', str(source), str(out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('dump for sticky', result.stdout)
+        self.assertEqual(out.read_bytes(), source.read_bytes())
+        self.assertEqual(mkflash.make_flash(source), source.read_bytes())
 
     def test_sticky_extra_flash(self):
         from importlib import import_module
@@ -147,6 +215,36 @@ class Cli(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '32 MiB'):
             mkflash.make_flash(merged)
 
+    def test_seeed_first_run(self):
+        from importlib import import_module
+        mkflash = import_module('eink-qemu.mkflash')
+        source = self.tmp / 'sticky.bin'
+        out = self.tmp / 'flash.bin'
+        image = bytearray(b'\xff' * 0x90100)
+        image[:64] = app_image(9)
+        image[0x8000:0x8c00] = mkflash.partition_table(text=(
+            'nvs,data,nvs,0x9000,0x7d000\napp0,app,ota_0,0x90000,0x600000\n'))
+        image[0x90000:0x90040] = app_image(9)
+        image[0x90020:0x90024] = b'\x32\x54\xcd\xab'
+        image[0x90030:0x90050] = b'1.2.0'.ljust(32, b'\0')
+        image[0x90050:0x90070] = b'reterminal_template'.ljust(32, b'\0')
+        for case in ('seed', 'off', 'other', 'occupied'):
+            with self.subTest(case=case):
+                data = image.copy()
+                if case == 'other':
+                    data[0x90050] = ord('X')
+                if case == 'occupied':
+                    data[0x85fff] = 0
+                source.write_bytes(data)
+                result = cli('flash', str(source), str(out), *(['--no-seed'] if case == 'off' else []))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                actual = out.read_bytes()
+                self.assertEqual(actual, mkflash.make_flash(source, seed=case != 'off'))
+                self.assertEqual(actual[:0x9000], data[:0x9000])
+                self.assertEqual(actual[0x86000:len(data)], data[0x86000:])
+                self.assertEqual(actual[0x9000:0x86000] != data[0x9000:0x86000], case == 'seed')
+                self.assertEqual('NVS: Seeed' in result.stdout, case == 'seed')
+
     def test_vendor_images(self):
         from importlib import import_module
         mkflash = import_module('eink-qemu.mkflash')
@@ -163,6 +261,11 @@ class Cli(unittest.TestCase):
                 result = cli('flash', source, str(out), '--machine', board)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(out.read_bytes(), mkflash.make_flash(source, board))
+                if key in ('EEGO_APP', 'EEGO_FACTORY'):
+                    data = Path(source).read_bytes()
+                    short = self.tmp / 'short-eego.bin'
+                    short.write_bytes(data[:len(data) // 2])
+                    self.assert_incomplete(short)
                 if key == 'EEGO_FACTORY':
                     self.assertEqual(out.read_bytes()[0x8000:0x8c00],
                                      mkflash.partition_table(mkflash.BOOT_DIR / 'partitions-eego-a4.csv'))

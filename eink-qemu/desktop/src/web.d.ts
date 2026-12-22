@@ -4,9 +4,17 @@
 // the web build's index.html (vite.config.ts).
 type Machine = 'x3' | 'x4' | 'x4pro' | 'picco' | 'eego_a4' | 'sticky';
 declare const FlashImage: {
+  blankSettingsPage(flash: Uint8Array, machine: Machine, inputSize: number, profile: {
+    detect: { project: string; version: string }; nvs_seed: { machines: string[] };
+  }): Uint8Array | null;
+  appSegments(bytes: Uint8Array): { address: number; offset: number; length: number }[];
   flashSize(machine: Machine): number;
   selectMachine(chip: number, selected?: string): Machine;
   appLayout(machine: Machine): { bootAsset: string; partitionAsset: string; partitionTable: string };
+  a4Profile(flash: Uint8Array,
+    globalA4: { detect: { project: string }; touch_map: string },
+    china: { detect: { image_strings: string[] }; touch_map: string }
+  ): { touch_map: string; machine_options?: Record<string, string> } | null;
   hasCStrings(bytes: Uint8Array, strings: string[]): boolean;
   expandMerged(bytes: Uint8Array, selected?: string): Uint8Array | null | false;
   composeApp(app: Uint8Array, options: {
