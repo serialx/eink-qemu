@@ -16,9 +16,12 @@ export function deviceOf(chip: FirmwareInfo['chip'], path: string, remembered?: 
   return devices[0] ?? null;
 }
 
-/** Resolve legacy Auto settings identically for the firmware card and boot. */
-export function selectedDevice(device: Settings['device'], firmware: Pick<FirmwareInfo, 'chip' | 'name' | 'size'> | null): Machine | null {
-  return device === 'auto' ? deviceOf(firmware?.chip ?? null, firmware?.name ?? '', undefined, firmware?.size) : device;
+/** Recheck the current file when starting. The firmware card may have only metadata. */
+export function selectedDevice(device: Settings['device'], firmware: Pick<FirmwareInfo, 'chip' | 'name' | 'size'> | null,
+  image?: Uint8Array): Machine | null {
+  if (device !== 'auto') return device;
+  const recorded = image && FlashImage.imageRecord(image).machine;
+  return recorded ?? deviceOf(firmware?.chip ?? null, firmware?.name ?? '', undefined, firmware?.size);
 }
 
 export const shortNames: Record<Machine, string> = {

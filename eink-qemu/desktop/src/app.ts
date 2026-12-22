@@ -65,7 +65,11 @@ function paintControls() {
   const idle = session.state === 'idle' && !pending;
   const running = session.state === 'running';
   appEl.classList.toggle('live', session.state !== 'idle' || pending);
-  paintSetup(setup, idle);
+  if (setup && setup.settings.device === 'auto' && session.machine) {
+    paintSetup({ ...setup, settings: { ...setup.settings, device: session.machine } }, idle);
+  } else {
+    paintSetup(setup, idle);
+  }
   button('start').disabled = !idle;
   button('stop').disabled = !(running || session.state === 'starting');
   button('reset').disabled = !running;
@@ -145,7 +149,7 @@ async function start() {
   try {
     status('Loading firmware…');
     const input = await api.readFirmware();
-    const device = selectedDevice(settings.device, setup?.firmware ?? null) ?? 'auto';
+    const device = selectedDevice(settings.device, setup?.firmware ?? null, input) ?? 'auto';
     const seed = !$<HTMLInputElement>('sticky-guide').checked;
     const { flash, machine, composed, composition: composedFrom, offline } = await prepareFlash(input, device, status, seed);
     const composition = composedFrom ? `${composedFrom} · ` : '';

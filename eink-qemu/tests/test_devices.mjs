@@ -1,6 +1,7 @@
 // Run with: node --test eink-qemu/tests/test_devices.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import '../wasm/web/flash-image.js';
 import { readFileSync } from 'node:fs';
 import { deviceOf, devicesOf, selectedDevice, screenSize, panelFor } from '../desktop/src/devices.ts';
 
@@ -73,4 +74,24 @@ test('portrait sizes and panel defaults survive switching between S3 boards', ()
   assert.equal(panelFor('sticky', 'ssd2677'), 'ssd2677');
   assert.equal(panelFor('x4pro', 'ssd2677'), 'uc8279-68');
   assert.equal(panelFor('x4pro', 'uc8179'), 'uc8179');
+});
+
+test('Auto rechecks the current image record before filename and chip on every start', () => {
+  const image = new Uint8Array(0x8c40);
+  for (const [chip, recorded, hint, fallback] of [
+    ['ESP32-C3', 'x4', 'x3', 'x3'],
+    ['ESP32-S3', 'picco', 'eego_a4', 'x4pro'],
+    ['ESP32-S3', 'eego_a4', 'picco', 'x4pro'],
+  ]) {
+    const firmware = {chip, name: 'flash.bin', size: 0x1000000};
+    image.fill(0xff);
+    assert.equal(selectedDevice('auto', firmware, image), fallback);
+    image.set(new TextEncoder().encode(`eink-qemu machine=${recorded}\n`), 0x8c00);
+    assert.equal(selectedDevice('auto', firmware, image), recorded);
+    firmware.name = hint + '.bin';
+    assert.equal(selectedDevice('auto', firmware, image), recorded);
+    assert.equal(selectedDevice(fallback, firmware, image), fallback);
+    image.fill(0xff);
+    assert.equal(selectedDevice('auto', firmware, image), hint);
+  }
 });
