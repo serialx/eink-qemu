@@ -60,8 +60,10 @@ if not rom_only:
     if chip not in (5, 9):
         sys.exit('Expected a composed ESP32-C3 or ESP32-S3 firmware image')
     sys.path.insert(0, str(root / 'eink-qemu'))
-    import mkflash
-    firmware_machine = os.environ.get('X4MACHINE') or mkflash.device(Path(args[0]), chip, len(image))
+    from touchmap import inspect_flash
+    firmware_machine, offline = inspect_flash(Path(args[0]))
+    if offline and os.environ.get('WIFI_ASSETS'):
+        sys.exit(2)
 measurements = {}
 reference = os.environ.get('REFERENCE_PPM')
 # Turbo compares image content and boot milestones, never guest timestamps.
@@ -95,6 +97,11 @@ def run(machine, flash, firmware=False):
                 ['sh', str(root / 'eink-qemu/turbo-args.sh'), machine, os.environ.get('X4PANEL', '')],
                 text=True).splitlines()
         machine_args = machine
+        if machine == 'eego_a4' and firmware:
+            from touchmap import launch_options
+            machine_args, mapping = launch_options(flash, [])
+            if mapping:
+                timing += ['-global', 'gslx680.touch-map=' + mapping]
         if machine in ('x4', 'x4pro', 'sticky') and os.environ.get('X4PANEL'):
             machine_args += ',panel=' + os.environ['X4PANEL']
         command = [str(Path(native) / ('qemu-system-' + arch)),
@@ -178,7 +185,7 @@ def run(machine, flash, firmware=False):
                     counts = re.findall(r'WASM_JIT compiled_tbs=(\d+)', text)
                     compiled = int(counts[-1]) if counts else 0
                     if require_jit and firmware and compiled == 0:
-                        raise RuntimeError('Home reached without any JIT-compiled TBs')
+                        raise RuntimeError('No JIT-compiled TBs at the panel checkpoint')
                     if firmware and reference and shot.read_bytes() != Path(reference).read_bytes():
                         raise RuntimeError(f'Panel differs from native reference {reference}')
                     screenshot_time = time.monotonic() - start
@@ -223,12 +230,16 @@ try:
         run(firmware_machine, evidence / 'flash.bin', firmware=True)
     if firmware_machine != 'x4pro':
         run('x4pro', evidence / 'blank.bin')
+    if rom_only:
+        run('eego_a4', evidence / 'blank.bin')
+        blank = evidence / 'blank-sticky.bin'
+        blank.write_bytes(bytes(32 * 1024 * 1024))
+        run('sticky', blank)
 except Exception as exc:
     sys.exit(str(exc))
 (evidence / 'measurements.json').write_text(json.dumps(measurements, indent=2) + '\n')
-print('PASS: X4 Pro blank-flash ROM and panel screendump' if rom_only else
-      f'PASS: {firmware_machine} Home refresh and settled panel screendump' +
-      ('; X4 Pro blank-flash ROM also passed' if firmware_machine == 'x3' else ''))
+print('PASS: X4 Pro, EEGO A4 and Sticky blank-flash ROM and panel screendumps' if rom_only else
+      f'PASS: {firmware_machine} log milestone, memory report and nonuniform panel screendump')
 if os.environ.get('WEB_URL') and not os.environ.get('NATIVE_QEMU'):
     if rom_only:
         sys.exit('WEB_URL requires the X3 firmware and SD arguments, not --rom-only')

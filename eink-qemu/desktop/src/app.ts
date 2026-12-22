@@ -91,7 +91,7 @@ function onSession(info: SessionInfo) {
     createScreen(info.machine);
   }
   if (info.state === 'running' && previous !== 'running') {
-    status(`${deviceLabel()} · ${timingLabel()} · Booting…`);
+    status(startNotice || `${deviceLabel()} · ${timingLabel()} · Booting…`);
     void sdRefresh();
   }
   if (info.state === 'idle' && previous !== 'idle') {
@@ -126,6 +126,7 @@ async function manageBridge(trigger: HTMLElement) {
   try { paintBridgeInspection(await api.bridge.inspect()); } catch (error) { fail(errorMessage(error)); }
 }
 
+let startNotice = '';
 async function start() {
   if (pending || session.state !== 'idle') return;
   if (!firmware) {
@@ -148,7 +149,8 @@ async function start() {
     const seed = !$<HTMLInputElement>('sticky-guide').checked;
     const { flash, machine, composed, composition: composedFrom, offline } = await prepareFlash(input, device, status, seed);
     const composition = composedFrom ? `${composedFrom} · ` : '';
-    if (composed || offline) {
+    startNotice = composed ? '' : composedFrom ?? '';
+    if (composition) {
       appendLines([composition.replace(/ · $/, '')]);
       api.note(composition.replace(/ · $/, ''));
     }
@@ -163,7 +165,7 @@ async function start() {
     // Keep Start disabled while the backend waits for bridge inspection,
     // before a native session exists to report its starting state.
     onSession(await api.start(flash, {
-      machine, panel: panelFor(machine, settings.panel), wifi: settings.wifi && !offline, wifiMode: settings.wifiMode, turbo: settings.turbo,
+      machine, panel: panelFor(machine, settings.panel, settings.stickyPanel), wifi: settings.wifi && !offline, wifiMode: settings.wifiMode, turbo: settings.turbo,
       ghosting: hasGhosting(machine) && settings.ghosting,
     }));
     pending = false;
@@ -998,7 +1000,7 @@ export async function boot(backend: Backend) {
     choose: () => void chooseFirmware(),
     recent: (path) => { if (session.state === 'idle' && !pending) void useFirmware(api.recentFirmware(path)); },
     device: async (device) => { if (await save({ device }) && firmware) void start(); },
-    panel: async (panel) => { if (await save({ panel }) && firmware) void start(); },
+    panel: async (panel) => { if (await save(panel === 'ssd1677' || panel === 'ssd2677' ? { stickyPanel: panel } : { panel }) && firmware) void start(); },
     option: (option, on) => void save({ [option]: on }),
     wifiMode: async (wifiMode) => {
       if (await save({ wifiMode }) && wifiMode === 'bridge' && api.bridge) await manageBridge(button('flash'));

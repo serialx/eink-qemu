@@ -20,7 +20,6 @@ import {
 
 const params = new URLSearchParams(location.search);
 const deviceOverride = MACHINES.find((device) => device === params.get('device'));
-const PANELS: Settings['panel'][] = ['uc8279-68', 'uc8179', 'ssd1677', 'ssd2677'];
 const MiB = 1024 ** 2;
 const notSupported = (what: string) => Promise.reject(new AppError('ENOTSUP', `${what} is not available in the browser.`));
 const errorMessage = (error: unknown) => (error as Error)?.message ?? String(error);
@@ -51,11 +50,14 @@ function saveBlob(bytes: Uint8Array, name: string) {
 
 /* Settings: the URL first (?device= ?panel= ?wifi=off ?ghosting=0 ?turbo=0),
    then what this browser saved, then the defaults. */
-const KEYS = { device: 'eink-qemu-device', panel: 'eink-qemu-panel', wifi: 'eink-qemu-wifi', ghosting: 'eink-qemu-ghosting', turbo: 'eink-qemu-turbo' };
+const KEYS = { device: 'eink-qemu-device', panel: 'eink-qemu-panel', stickyPanel: 'eink-qemu-sticky-panel', wifi: 'eink-qemu-wifi', ghosting: 'eink-qemu-ghosting', turbo: 'eink-qemu-turbo' };
 const saved = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 function loadSettings(): Settings {
   const device = params.get('device') ?? saved(KEYS.device);
-  const panel = params.get('panel') ?? saved(KEYS.panel);
+  const legacy = saved(KEYS.panel);
+  const requested = params.get('panel');
+  const panel = requested?.startsWith('uc') ? requested : legacy;
+  const stickyPanel = params.get('stickyPanel') ?? (requested?.startsWith('ssd') ? requested : saved(KEYS.stickyPanel) ?? legacy);
   const on = (name: 'wifi' | 'ghosting' | 'turbo') => {
     const given = params.get(name);
     if (given !== null) return given !== '0' && given !== 'off';
@@ -64,7 +66,8 @@ function loadSettings(): Settings {
   };
   return {
     device: device === 'auto' || MACHINES.includes(device as Machine) ? device as Settings['device'] : 'auto',
-    panel: PANELS.includes(panel as Settings['panel']) ? panel as Settings['panel'] : 'uc8279-68',
+    panel: panel === 'uc8179' ? panel : 'uc8279-68',
+    stickyPanel: stickyPanel === 'ssd2677' ? stickyPanel : 'ssd1677',
     wifi: on('wifi'), wifiMode: 'nat', ghosting: on('ghosting'), turbo: on('turbo'),
     firmware: null, card: null, elf: null, elfAuto: false,
   };
@@ -173,7 +176,8 @@ async function useFile(file: File, keep = true): Promise<Setup> {
   const head = new Uint8Array(await file.slice(0, HEAD).arrayBuffer());
   const info = { ...describeFirmware(file.name, file.size, head, file.lastModified || null), path: keptId(file) };
   const remembered = recent.find((r) => r.id === info.path)?.device;
-  settings.device = deviceOverride ?? deviceOf(info.chip, file.name, remembered, file.size) ?? 'auto';
+  const selected = remembered && remembered !== 'auto' ? remembered : FlashImage.imageRecord(head).machine ?? undefined;
+  settings.device = deviceOverride ?? deviceOf(info.chip, file.name, selected, file.size) ?? 'auto';
   firmware = { source: { kind: 'file', file }, info, bytes: null };
   if (keep) {
     // The list changes now; the copy is kept in the background.
@@ -611,7 +615,7 @@ export const browser: Backend = {
         const bytes = await fetchBytes(flash);
         const name = flash.split('/').pop() || flash;
         firmware = { source: { kind: 'url', url: flash }, info: describeFirmware(name, bytes.length, bytes.subarray(0, HEAD), null), bytes };
-        settings.device = deviceOverride ?? deviceOf(firmware.info.chip, name, undefined, bytes.length) ?? 'auto';
+        settings.device = deviceOverride ?? deviceOf(firmware.info.chip, name, FlashImage.imageRecord(bytes).machine ?? undefined, bytes.length) ?? 'auto';
       } catch (error) { problems.push(`Firmware: ${errorMessage(error)}`); }
     } else if (recent.length) {
       // The firmware last chosen in this browser, ready for Start.
@@ -637,7 +641,7 @@ export const browser: Backend = {
       firmwareStore.device(id, device).catch(() => {});
     }
     try {
-      for (const key of ['device', 'panel', 'wifi', 'ghosting', 'turbo'] as const) {
+      for (const key of ['device', 'panel', 'stickyPanel', 'wifi', 'ghosting', 'turbo'] as const) {
         if (!(key in patch)) continue;
         const value = settings[key];
         localStorage.setItem(KEYS[key], typeof value === 'boolean' ? (value ? '1' : '0') : value);

@@ -25,10 +25,15 @@ test('choosing a Sticky panel preserves the saved X4 Pro panel', async t => {
   });
   t.after(() => hooks.deregister());
   const {browser} = await import('../desktop/src/backend-browser.ts');
-  const panel = async device => panelFor(device, (await browser.settings({device})).panel);
+  const panel = async device => {
+    const settings = await browser.settings({device});
+    return panelFor(device, settings.panel, settings.stickyPanel);
+  };
   assert.equal(await panel('x4pro'), 'uc8179');
   assert.equal(await panel('sticky'), 'ssd1677');
-  await browser.settings({panel: 'ssd2677'});
+  await browser.settings({stickyPanel: 'ssd2677'});
+  assert.equal(storage.get('eink-qemu-panel'), 'uc8179');
+  assert.equal(storage.get('eink-qemu-sticky-panel'), 'ssd2677');
   assert.equal(await panel('x4pro'), 'uc8179');
   assert.equal(await panel('sticky'), 'ssd2677');
 });
