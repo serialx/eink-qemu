@@ -24,6 +24,7 @@ struct SHT4xState {
     uint8_t reply[6];
     unsigned pos;
     bool pending;
+    bool powered;
 };
 
 static void sht4x_word(uint8_t *dst, uint16_t value)
@@ -45,7 +46,7 @@ static int sht4x_event(I2CSlave *dev, enum i2c_event event)
     SHT4xState *s = SHT4X(dev);
 
     if ((event == I2C_START_SEND || event == I2C_START_RECV) &&
-        qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) < s->ready_us) {
+        (!s->powered || qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) < s->ready_us)) {
         return -1;
     }
     if (event == I2C_START_RECV) {
@@ -115,12 +116,15 @@ static uint8_t sht4x_recv(I2CSlave *dev)
     return s->pos < sizeof(s->reply) ? s->reply[s->pos++] : 0xff;
 }
 
-static void sht4x_reset(Object *obj, ResetType type)
+static void sht4x_power(void *opaque, int n, int level)
 {
-    SHT4xState *s = SHT4X(obj);
+    SHT4xState *s = opaque;
 
-    s->pending = false;
-    s->ready_us = 0;
+    s->powered = level;
+    if (!level) {
+        s->pending = false;
+        s->ready_us = 0;
+    }
 }
 
 static void sht4x_environment(Object *obj, Visitor *v, const char *name,
@@ -135,6 +139,8 @@ static void sht4x_init(Object *obj)
 
     s->temperature_mc = 23000;
     s->humidity_mpct = 45000;
+    s->powered = true;
+    qdev_init_gpio_in_named(DEVICE(obj), sht4x_power, "power", 1);
     object_property_add(obj, "temperature-mc", "int32", sht4x_environment,
                         sht4x_environment, NULL, &s->temperature_mc);
     object_property_add(obj, "humidity-mpct", "int32", sht4x_environment,
@@ -148,7 +154,6 @@ static void sht4x_class_init(ObjectClass *klass, const void *data)
     sc->event = sht4x_event;
     sc->send = sht4x_send;
     sc->recv = sht4x_recv;
-    RESETTABLE_CLASS(klass)->phases.hold = sht4x_reset;
 }
 
 static const TypeInfo sht4x_types[] = {
