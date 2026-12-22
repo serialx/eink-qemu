@@ -118,12 +118,18 @@ class Panel(Qtest):
 
 @unittest.skipUnless(XTENSA.exists(), 'build qemu-system-xtensa first')
 class StickyPanels(unittest.TestCase):
-    def test_ssd2677_psr_shutdown_disables_power_on(self):
+    def test_ssd2677_psr_shutdown_disables_power_commands(self):
         q = Panel(self)
         q.send(0, 0x2d, 9)  # SHD_N clear
         q.advance(2000000)
         q.send(4)
         self.assertFalse(q.prop('busy'))
+        q.send(2)
+        self.assertFalse(q.prop('busy'))
+        q.send(0, 0x2f, 9)
+        q.advance(1000000)
+        q.send(4)
+        self.assertTrue(q.prop('busy'))
 
     def test_identity_gpio_and_spi(self):
         for model, revision in [('ssd1677', [255]), ('ssd2677', [7, 1, 1])]:
@@ -142,10 +148,14 @@ class StickyPanels(unittest.TestCase):
         q = Panel(self, props=',busy-ms=3')
         q.power_on()
         q.send(0, 0x2e, 9)  # RST_N clear
-        q.advance(10000000)
+        self.assertTrue(q.prop('busy'))
+        q.advance(2000000)
+        self.assertFalse(q.prop('busy'))
         q.send(0x12)
         q.advance(5000000)
         self.assertEqual(q.counters(), (0, 0))
+        q.power_on()
+        q.refresh(3000000)
 
     def test_portrait_matches_ssd1677(self):
         q = Panel(self, 'ssd1677')

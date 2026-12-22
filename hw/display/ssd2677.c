@@ -35,6 +35,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(Ssd2677State, SSD2677)
 #define GROUP_SIZE 11
 #define LUT_HEADER 7
 #define LUT_SIZE (LUT_HEADER + 6 * LUT_GROUPS * GROUP_SIZE)
+#define PSR_SHD_N 0x02
+#define PSR_RST_N 0x01
 
 enum { HOLD = -1, BLACK, DARK, LIGHT, WHITE };
 
@@ -215,12 +217,13 @@ static void ssd2677_command(Ssd2677State *s, uint8_t cmd)
     s->pos = 0;
     switch (cmd) {
     case 0x02:
-        s->powered = false;
-        ssd2677_busy(s, (uint64_t)s->pof_ms * 1000);
-        break;
     case 0x04:
-        s->powered = true;
-        ssd2677_busy(s, (uint64_t)s->pon_ms * 1000);
+        if (s->psr & PSR_SHD_N) {
+            uint64_t ms = cmd == 0x04 ? s->pon_ms : s->pof_ms;
+
+            s->powered = cmd == 0x04;
+            ssd2677_busy(s, ms * 1000);
+        }
         break;
     case 0x12:
         if (s->powered) {
@@ -270,6 +273,8 @@ static void ssd2677_write_ram(Ssd2677State *s, uint8_t data)
     }
 }
 
+static void ssd2677_reset_regs(Ssd2677State *s);
+
 static void ssd2677_data(Ssd2677State *s, uint8_t data)
 {
     uint8_t *a = s->args;
@@ -295,6 +300,10 @@ static void ssd2677_data(Ssd2677State *s, uint8_t data)
     case 0x00:
         if (s->pos == 1) {
             s->psr = data;
+            if (!(data & PSR_RST_N)) {
+                ssd2677_reset_regs(s);
+                ssd2677_busy(s, 2000);
+            }
         } else if (s->pos == 2) {
             ssd2677_busy(s, 1000);
         }
