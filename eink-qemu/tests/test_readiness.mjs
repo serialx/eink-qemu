@@ -380,3 +380,22 @@ test('a missing UI marker falls back after two minutes since the last draw', () 
     assert.match(seen.at(-1), /Ready .*90\.00 s/);
   }
 });
+
+test('the guide can finish when the last progress frame precedes the marker', () => {
+  let now = 0;
+  const { r } = fresh(() => now);
+  r.restart();
+  r.feed(['app_init: Project name: reterminal_template', 'app_main: Device bound status: false']);
+  now = 39000;
+  r.screen();
+  now += 5;
+  r.feed(['boot: UI ready (launcher/guide flow done)']);
+  now = 44000;
+  r.screen();
+  now += 19999;
+  r.tick();
+  assert.equal(r.bootSeconds, null);
+  now++;
+  r.tick();
+  assert.equal(r.bootSeconds, 44);
+});

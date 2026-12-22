@@ -64,7 +64,7 @@ pub struct Flash {
     pub image: Vec<u8>,
     /// The ESP chip in the image's header: 5 (ESP32-C3) or 9 (ESP32-S3).
     pub chip: u16,
-    /// The board it runs on: requested, hinted by the filename, or the chip's default.
+    /// The board it runs on: requested, detected from the image or filename, or the chip's default.
     pub machine: String,
     /// The app image the flash was composed from, for matching an ELF.
     pub app: Option<PathBuf>,
@@ -478,7 +478,7 @@ fn app_partition(entries: &[Entry], picco: bool) -> Option<Entry> {
 /// Follow OTA selection so inactive images cannot affect calibration or NVS.
 pub(crate) fn boot_app(image: &[u8]) -> &[u8] {
     let Some(table) = image.get(TABLE_OFFSET..TABLE_OFFSET + TABLE_SIZE) else { return image };
-    let Ok(parts) = read_partitions_for(table, image.len().max(FLASH_SIZE)) else { return image };
+    let Ok(parts) = read_partitions_for(table, image.len().max(2 * FLASH_SIZE)) else { return image };
     let mut target = app_partition(&parts, false);
     let mut slots: Vec<_> = parts.iter().copied().filter(|p| p.0 == 0 && (0x10..0x20).contains(&p.1)).collect();
     slots.sort_unstable();
@@ -611,8 +611,8 @@ pub fn make_flash_with(source: &Path, machine: Option<&str>, partitions: Option<
 }
 
 pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Option<&Path>, seed: bool) -> Result<Flash, String> {
-    let pick = |chip: u16, path: &Path, size: usize| {
-        machine.unwrap_or_else(|| Chip::from_id(chip).unwrap().device(path, None, size)).to_string()
+    let pick = |chip: u16, path: &Path, image: &[u8]| {
+        machine.unwrap_or_else(|| Chip::from_id(chip).unwrap().image_device(path, None, image)).to_string()
     };
     let given = |board: &str| partitions.map(|p| read_partition_file_for(p, flash_size(board))).transpose();
     let given_name = || partitions.map(|p| format!("from {}", p.display())).unwrap_or_default();
@@ -620,7 +620,7 @@ pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Optio
         let (app_path, boot, table_path) = build_files(source)?;
         let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
         let (app, boot) = (read(&app_path)?, read(&boot)?);
-        let board = pick(detect_chip(&app, machine)?, &app_path, app.len());
+        let board = pick(detect_chip(&app, machine)?, &app_path, &app);
         check_app(&app, false)?;
         let (table, partitions) = match given(&board)? {
             Some(table) => (table, given_name()),
@@ -641,7 +641,7 @@ pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Optio
     };
     let merged = data.get(TABLE_OFFSET..TABLE_OFFSET + 2) == Some(&[0xAA, 0x50]);
     let recorded = if dump || merged { image_record(&data).machine } else { None };
-    let board = machine.or(recorded).map(str::to_owned).unwrap_or_else(|| pick(chip, source, data.len()));
+    let board = machine.or(recorded).map(str::to_owned).unwrap_or_else(|| pick(chip, source, &data));
     if !machines(chip).contains(&board.as_str()) {
         return Err(format!("{board} does not take an {} image", chip_name(chip)));
     }

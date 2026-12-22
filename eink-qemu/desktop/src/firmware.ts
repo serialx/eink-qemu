@@ -3,6 +3,7 @@
    on erased NVS. Full dumps pass through. Images are validated before QEMU sees them. CrossPoint's NVS entry
    (its profile, eink-qemu/profiles/crosspoint.json) goes only into apps that
    carry its strings, on the boards it names. */
+import { vendorDevice } from './devices.ts';
 import '@web/xota.js';
 import '@web/flash-image.js';
 import seeed from '../../profiles/seeed.json' with { type: 'json' };
@@ -38,7 +39,11 @@ export async function prepareFlash(input: Uint8Array, device: string, progress: 
     bytes = await XOTA.decode(bytes);
   }
   const record = FlashImage.imageRecord(bytes);
-  if (device === 'auto') device = record.machine ?? (bytes.length > 0x1000000 ? 'sticky' : 'auto');
+  if (device === 'auto') {
+    if (record.machine) device = record.machine;
+    else if (bytes.length > 0x1000000) device = 'sticky';
+    else if (chipOf(bytes) === 9) device = vendorDevice(bytes) ?? 'auto';
+  }
   const merged = !xota && FlashImage.expandMerged(bytes, device);
   if (merged) {
     await validateFlash(merged);

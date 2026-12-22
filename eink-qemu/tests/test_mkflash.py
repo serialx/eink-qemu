@@ -48,6 +48,16 @@ class MkflashTest(unittest.TestCase):
         struct.pack_into('<H', data, 12, chip)
         return bytes(data) + b'app payload'
 
+    def test_vendor_without_filename_hint(self):
+        for data, board in [(b'EEGOREADER-A4\0airpage.eegoread.cn\0', 'eego_a4'),
+                            (b'eegoread_firmware\0', 'eego_a4'), (b'reterminal_template\0', 'sticky')]:
+            app = self.app(9).ljust(80, b'\0') + data.ljust(32, b'\0')
+            image = mkflash.make_flash(self.write('firmware', app))
+            if board == 'sticky':
+                self.assertEqual(len(image), 32 << 20)
+            else:
+                self.assertEqual(mkflash.image_record(image)[0], board)
+
     def crosspoint_app(self):
         # CrossPoint's X3 build holds its NVS namespace and key as C strings.
         return self.app(5) + b'cphw\0dev_det\0'

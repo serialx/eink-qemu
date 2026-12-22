@@ -919,8 +919,8 @@ async function onDrop(files: FileRef[], x: number, y: number) {
   if (target === 'sd') {
     await sdRun(() => sdUpload(files.map((file) => file.ref)));
   } else if (target === 'firmware') {
-    if (files.length !== 1 || !/\.(bin|xota)$/i.test(files[0].name)) {
-      status('Drop one firmware file: a .bin, or an X4 Pro .xota update.');
+    if (files.length !== 1 || (files[0].name.includes('.') && !/\.(bin|xota)$/i.test(files[0].name))) {
+      status('Drop one ESP firmware image or an X4 Pro .xota update.');
       return;
     }
     await useFirmware(api.useFirmware(files[0].ref));

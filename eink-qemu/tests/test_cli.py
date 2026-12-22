@@ -351,6 +351,15 @@ class Cli(unittest.TestCase):
                 result = cli('flash', source, str(out), '--machine', board)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(out.read_bytes(), mkflash.make_flash(source, board))
+                # Both vendor download servers can return uninformative names.
+                generic = self.tmp / 'firmware'
+                generic.write_bytes(Path(source).read_bytes())
+                expected = out.read_bytes()
+                out.unlink()
+                result = cli('flash', str(generic), str(out))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(out.read_bytes(), expected)
+                self.assertEqual(mkflash.make_flash(generic), expected)
                 if key in ('EEGO_APP', 'EEGO_FACTORY'):
                     data = Path(source).read_bytes()
                     short = self.tmp / 'short-eego.bin'

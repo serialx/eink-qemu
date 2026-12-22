@@ -95,3 +95,15 @@ test('Auto rechecks the current image record before filename and chip on every s
     assert.equal(selectedDevice('auto', firmware, image), hint);
   }
 });
+
+test('vendor downloads with generic names follow the boot app after filename hints', () => {
+  for (const [marker, board] of [['EEGOREADER-A4\0airpage.eegoread.cn\0', 'eego_a4'],
+    ['eegoread_firmware', 'eego_a4'], ['reterminal_template', 'sticky']]) {
+    const image = new Uint8Array(128);
+    image.set(new TextEncoder().encode(marker), 80);
+    const info = { chip: 'ESP32-S3', name: 'firmware', size: image.length };
+    assert.equal(selectedDevice('auto', info, image), board);
+    assert.equal(selectedDevice('auto', { ...info, name: 'x4pro.bin' }, image), 'x4pro');
+    assert.equal(selectedDevice('picco', info, image), 'picco');
+  }
+});

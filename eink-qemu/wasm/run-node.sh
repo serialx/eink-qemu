@@ -22,8 +22,11 @@ flash=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 sd=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 shift 2
 inspection=$(python3 "$ROOT/eink-qemu/touchmap.py" --inspect "$flash") || exit 2
-machine=${inspection%:*}
-offline=${inspection#*:}
+offline=${inspection%%:*}
+settings=${inspection#*:}
+panel=${settings%%:*}
+machine_args=${settings#*:}
+machine=${machine_args%%,*}
 if [ "$offline" = 1 ] && [ -n "${WIFI_ASSETS:-}" ]; then exit 2; fi
 case "$machine" in
     x3|x4) arch=riscv32; shift_bits=0; accel=tcg,tb-size=64 ;;
@@ -49,17 +52,13 @@ if [ "${TURBO:-0}" = 1 ]; then
     timing=(-icount "shift=$shift_bits,sleep=off")
     while IFS= read -r arg; do
         timing+=("$arg")
-    done < <(sh "$ROOT/eink-qemu/turbo-args.sh" "$machine" "${X4PANEL:-}")
+    done < <(sh "$ROOT/eink-qemu/turbo-args.sh" "$machine" "$panel")
 fi
-machine_args=$machine
 if [ "$machine" = eego_a4 ]; then
     profile=$(python3 "$ROOT/eink-qemu/touchmap.py" "$flash.run" "$@")
-    machine_args=${profile%%:*}
-    touch_map=${profile#*:}
+    machine_args=${profile%:*}
+    touch_map=${profile##*:}
     [ -z "$touch_map" ] || set -- -global "gslx680.touch-map=$touch_map" "$@"
-fi
-if { [ "$machine" = sticky ] || [ "$machine" = x4pro ] || [ "$machine" = x4 ]; } && [ -n "${X4PANEL:-}" ]; then
-    machine_args="$machine,panel=$X4PANEL"
 fi
 console=(-serial null -global driver=misc.esp32s3.usb_serial_jtag,property=chardev,value=cdc)
 if [ "$machine" = sticky ]; then console=(-serial chardev:cdc); fi

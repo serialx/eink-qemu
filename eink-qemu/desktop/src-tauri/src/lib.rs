@@ -171,11 +171,20 @@ fn locks_dir(app: &tauri::AppHandle) -> PathBuf {
 fn check_firmware(path: &Path) -> Result<FileInfo, AppError> {
     let meta = std::fs::metadata(path).map_err(|_| AppError::new("ENOENT", format!("{} does not exist.", path.display())))?;
     let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase());
-    if !matches!(extension.as_deref(), Some("bin" | "xota")) {
-        return Err(AppError::new("EINVAL", "Choose one firmware file: a .bin, or an X4 Pro .xota update."));
-    }
     if !meta.is_file() || meta.len() > MAX_FIRMWARE {
         return Err(AppError::new("EINVAL", "Firmware must be a file of at most 64 MiB."));
+    }
+    // The EEGOREAD download endpoint can save the file as just "firmware".
+    if extension.is_none() {
+        use std::io::Read;
+        let mut header = [0; 24];
+        std::fs::File::open(path)?.read_exact(&mut header)
+            .map_err(|_| AppError::new("EINVAL", "Expected an ESP firmware image."))?;
+        if firmware::chip(path, &header).is_none() {
+            return Err(AppError::new("EINVAL", "Expected an ESP firmware image."));
+        }
+    } else if !matches!(extension.as_deref(), Some("bin" | "xota")) {
+        return Err(AppError::new("EINVAL", "Choose an ESP firmware image or an X4 Pro .xota update."));
     }
     file_info(path).ok_or_else(|| AppError::new("EINVAL", "Unreadable firmware path."))
 }
@@ -184,7 +193,7 @@ fn check_firmware(path: &Path) -> Result<FileInfo, AppError> {
 /// extension. Keep their prepared image selected so Stop → Start can boot
 /// again, with the build's bootloader and partition table intact.
 fn automation_firmware(source: &Path, flash: &Path) -> Result<PathBuf, AppError> {
-    let path = if check_firmware(source).is_ok() { source } else { flash };
+    let path = if source.extension().is_some() && check_firmware(source).is_ok() { source } else { flash };
     check_firmware(path)?;
     // Preserve a symlink's supported filename extension.
     std::path::absolute(path).map_err(Into::into)
@@ -375,7 +384,7 @@ async fn setup(app: &App, detect: bool) -> Result<Setup, AppError> {
 }
 
 /// Make `path` the firmware. Its device is the one it ran on before, else
-/// its image record, filename hint or chip default. Its ELF is the one beside it that
+/// its image record, size, filename, vendor profile or chip default. Its ELF is the one beside it that
 /// built it, else the one chosen for it before.
 async fn choose_firmware(app: &App, path: PathBuf) -> Result<Setup, AppError> {
     let image = read_image(&path).await?;
@@ -388,7 +397,7 @@ async fn choose_firmware(app: &App, path: PathBuf) -> Result<Setup, AppError> {
         let remembered = before.as_ref().map(|r| r.device.as_str());
         if let Some(chip) = chip {
             let explicit = remembered.filter(|d| chip.devices().contains(d));
-            settings.device = chip.device(&path, explicit.or(record.machine), image.len()).to_string();
+            settings.device = chip.image_device(&path, explicit.or(record.machine), &image).to_string();
         } else if let Some(device) = remembered.filter(|&d| d != "auto") {
             settings.device = device.to_string();
         }
@@ -430,7 +439,7 @@ async fn firmware_setup(app: State<'_, App>, detect: bool) -> Result<Setup, AppE
 /// Choose the firmware in a native dialog. None when cancelled.
 #[tauri::command]
 async fn firmware_pick(handle: tauri::AppHandle, app: State<'_, App>) -> Result<Option<Setup>, AppError> {
-    let Some(path) = pick(&handle, Pick::Open { title: "Choose firmware", filter: Some(("Firmware", &["bin", "xota"])) })
+    let Some(path) = pick(&handle, Pick::Open { title: "Choose firmware", filter: None })
         .await
         .into_iter()
         .next()
@@ -1241,6 +1250,16 @@ mod automation_tests {
             validate_start(&mut options, mib << 20).unwrap();
             assert_eq!(options.panel, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn extensionless_download_needs_a_valid_esp_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("firmware");
+        std::fs::write(&path, b"not firmware").unwrap();
+        assert!(check_firmware(&path).is_err());
+        std::fs::write(&path, test_app(1)).unwrap();
+        assert_eq!(read_image(&path).await.unwrap(), test_app(1));
     }
 
     #[tokio::test]

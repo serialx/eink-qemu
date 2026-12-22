@@ -13,18 +13,21 @@ set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 img=$1; sd=${2:-sd.img}; shift; [ $# -gt 0 ] && shift
 inspection=$(python3 "$here/eink-qemu/touchmap.py" --inspect "$img") || exit 2
-X4MACHINE=${inspection%:*}
-offline=${inspection#*:}
+offline=${inspection%%:*}
+settings=${inspection#*:}
+panel=${settings%%:*}
+machine_args=${settings#*:}
+machine=${machine_args%%,*}
 [ -f "$sd" ] || python3 "$here/eink-qemu/mksd.py" "$sd"
 # QEMU writes to the flash image (NVS, OTA data); run a copy to keep the source clean.
 cp "$img" "$img.run"
 icount_shift=0
-if [ "$X4MACHINE" = x3 ] || [ "$X4MACHINE" = x4 ]; then
+if [ "$machine" = x3 ] || [ "$machine" = x4 ]; then
   qemu=$here/build/qemu-system-riscv32
-  echo "eink-qemu: $X4MACHINE (ESP32-C3); keys: arrows, Enter, Backspace, P" >&2
+  echo "eink-qemu: $machine (ESP32-C3); keys: arrows, Enter, Backspace, P" >&2
 else
   qemu=$here/build/qemu-system-xtensa
-  [ "$X4MACHINE" != picco ] || icount_shift=2
+  [ "$machine" != picco ] || icount_shift=2
 fi
 # release archives have the binaries in bin/ instead of build/
 [ -x "$qemu" ] || qemu=$here/bin/${qemu##*/}
@@ -79,21 +82,17 @@ case "${X4TURBO:-0}" in
   1)
     # The helper emits whitespace-free arguments, one per line.
     set -- -icount shift=$icount_shift,sleep=off \
-      $(sh "$here/eink-qemu/turbo-args.sh" "$X4MACHINE" "${X4PANEL:-}") "$@"
+      $(sh "$here/eink-qemu/turbo-args.sh" "$machine" "$panel") "$@"
     ;;
   *) echo 'X4TURBO must be 0 or 1' >&2; exit 2 ;;
 esac
-machine_args=$X4MACHINE
-if [ "$X4MACHINE" = eego_a4 ]; then
+if [ "$machine" = eego_a4 ]; then
   profile=$(python3 "$here/eink-qemu/touchmap.py" "$img.run" "$@")
-  machine_args=${profile%%:*}
-  touch_map=${profile#*:}
+  machine_args=${profile%:*}
+  touch_map=${profile##*:}
   [ -z "$touch_map" ] || set -- -global "gslx680.touch-map=$touch_map" "$@"
 fi
-if { [ "$X4MACHINE" = sticky ] || [ "$X4MACHINE" = x4pro ] || [ "$X4MACHINE" = x4 ]; } && [ -n "${X4PANEL:-}" ]; then
-  machine_args="$machine_args,panel=$X4PANEL"
-fi
-if [ "$X4MACHINE" = sticky ]; then : "${X4CONSOLE:=uart0}"; fi
+if [ "$machine" = sticky ]; then : "${X4CONSOLE:=uart0}"; fi
 case "${X4CONSOLE:-usb}" in
   usb) set -- -serial null -global driver=misc.esp32s3.usb_serial_jtag,property=chardev,value=cdc "$@" ;;
   uart0) set -- -serial chardev:cdc "$@" ;;

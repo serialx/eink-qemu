@@ -225,7 +225,7 @@ globalThis.FlashImage = (() => {
             const view = new DataView(flash.buffer, flash.byteOffset, flash.byteLength);
             let newest = 0;
             for (const at of [ota.offset, ota.offset + 4096]) {
-                if (at + 32 > ota.offset + ota.size) continue;
+                if (at + 32 > ota.offset + ota.size || at + 32 > flash.length) continue;
                 const seq = view.getUint32(at, true), state = view.getUint32(at + 24, true);
                 if (seq <= newest || seq === 0xffffffff || state === 3 || state === 4) continue;
                 // ESP-IDF stores CRC32 of the little-endian sequence, seeded with 0xffffffff.
@@ -238,13 +238,18 @@ globalThis.FlashImage = (() => {
         }
         return target;
     }
+    // Downloads may be bare apps or unpadded merged images. The table
+    // can describe partitions beyond the end of the download.
+    function activeApp(flash) {
+        if (flash[0x8000] !== 0xaa || flash[0x8001] !== 0x50) return flash;
+        const target = bootApp(flash, readPartitions(flash, flashSize('sticky'), 0x8000));
+        return target ? flash.subarray(target.offset, target.offset + target.size) : new Uint8Array();
+    }
     function a4Profile(flash, globalA4, china) {
-        const target = bootApp(flash, readPartitions(flash, flash.length, 0x8000));
-        if (!target) return null;
-        const app = flash.subarray(target.offset, target.offset + target.size);
+        const app = activeApp(flash);
         const project = new TextDecoder().decode(app.subarray(80, 112)).split('\0')[0];
         if (project === globalA4.detect.project) return globalA4;
         return hasCStrings(app, china.detect.image_strings) ? china : null;
     }
-    return Object.freeze({imageRecord, writeRecord, appSegments, a4Profile, blankSettingsPage, flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
+    return Object.freeze({imageRecord, writeRecord, appSegments, activeApp, a4Profile, blankSettingsPage, flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
 })();

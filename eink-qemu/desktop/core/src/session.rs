@@ -145,11 +145,11 @@ pub struct StartOptions {
     pub extra: Vec<String>,
 }
 
-fn apply_profile(args: &mut Vec<String>, machine: &str, image: &[u8], extra: &[String]) {
+fn apply_profile(args: &mut Vec<String>, machine: &str, image: &[u8], extra: &[String]) -> Option<f64> {
     if machine != "eego_a4" {
-        return;
+        return None;
     }
-    let Some(profile) = crate::profiles::eego_profile(image) else { return };
+    let profile = crate::profiles::eego_profile(image)?;
     let index = args.iter().position(|s| s == "-machine").expect("session machine") + 1;
     for (key, value) in &profile.machine_options {
         let prefix = format!("{key}=");
@@ -160,6 +160,7 @@ fn apply_profile(args: &mut Vec<String>, machine: &str, image: &[u8], extra: &[S
     if !extra.iter().any(|s| s.contains("gslx680") && s.contains("touch-map")) {
         args.extend(["-global".into(), format!("gslx680.touch-map={}", profile.touch_map)]);
     }
+    profile.guest_quiet_s
 }
 
 pub const OFFLINE_NOTICE: &str = "This image has made-up Seeed account settings, so Wi-Fi stays off. Compose it with --no-seed to use Wi-Fi.";
@@ -263,6 +264,7 @@ const MAX_LINE: usize = 16 * 1024;
 const RUN_PREFIX: &str = "eink-qemu-";
 
 struct Run {
+    guest_quiet_s: Option<f64>,
     id: u64,
     machine: String,
     qmp: Option<Qmp>,
@@ -662,6 +664,11 @@ impl Session {
         self.current().map(|run| run.command.clone())
     }
 
+    /// Optional guest-time alternative to the script's normal quiet interval.
+    pub(crate) fn guest_quiet_s(&self) -> Option<f64> {
+        self.current()?.guest_quiet_s
+    }
+
     /// The running board.
     pub fn machine(&self) -> Option<String> {
         self.current().map(|run| run.machine.clone())
@@ -913,7 +920,7 @@ impl Session {
         let mut args = self
             .args(options, &flash_path, card, &qmp_listener.chardev(), &display_listener.address(), network)
             .map_err(failed)?;
-        apply_profile(&mut args, &options.machine, &flash, &options.extra);
+        let guest_quiet_s = apply_profile(&mut args, &options.machine, &flash, &options.extra);
         let trace = match trace {
             Ok((plugin, elf)) => {
                 let out = dir.path().join("heaptrace.bin");
@@ -1064,6 +1071,7 @@ impl Session {
         let (paused, mut paused_rx) = watch::channel(false);
         let gate = Arc::new(Mutex::new(()));
         let run = Run {
+            guest_quiet_s,
             id,
             machine: options.machine.clone(),
             qmp: None,
@@ -1599,6 +1607,15 @@ mod wifi_tests {
         flash[0x8c00..0x8c00 + record.len()].copy_from_slice(record);
         assert_eq!(image_wifi(&flash, true, false), Ok(false));
         assert_eq!(image_wifi(&flash, true, true), Err(OFFLINE_NOTICE));
+    }
+
+    #[test]
+    fn only_china_uses_guest_quiet() {
+        let mut args = vec!["-machine".into(), "eego_a4".into()];
+        let markers = b"EEGOREADER-A4\0airpage.eegoread.cn\0";
+        assert_eq!(apply_profile(&mut args, "eego_a4", markers, &[]), Some(20.0));
+        assert_eq!(apply_profile(&mut args, "sticky", markers, &[]), None);
+        assert_eq!(apply_profile(&mut args, "eego_a4", b"", &[]), None);
     }
 
     #[test]
