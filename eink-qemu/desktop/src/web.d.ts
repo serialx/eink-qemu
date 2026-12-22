@@ -10,6 +10,7 @@ declare const FlashImage: {
   flashSize(machine: Machine): number;
   selectMachine(chip: number, selected?: string): Machine;
   appLayout(machine: Machine): { bootAsset: string; partitionAsset: string; partitionTable: string };
+  linearTouch(flash: Uint8Array, detect: { image_strings: string[]; exclude_project: string }): boolean;
   hasCStrings(bytes: Uint8Array, strings: string[]): boolean;
   expandMerged(bytes: Uint8Array, selected?: string): Uint8Array | null | false;
   composeApp(app: Uint8Array, options: {

@@ -131,5 +131,32 @@ globalThis.FlashImage = (() => {
             return false;
         });
     }
-    return Object.freeze({blankSettingsPage, flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
+    // Match touchmap.py on each launch. Ignore stale markers in inactive OTA slots.
+    function linearTouch(flash, detect) {
+        const parts = readPartitions(flash, flash.length, 0x8000);
+        const slots = parts.filter(p => p.type === 0 && p.subtype >= 0x10 && p.subtype < 0x20)
+            .sort((a, b) => a.subtype - b.subtype);
+        let target = parts.find(p => p.type === 0 && p.subtype === 0) ?? slots[0];
+        const ota = parts.find(p => p.type === 1 && p.subtype === 0);
+        if (slots.length && ota) {
+            const view = new DataView(flash.buffer, flash.byteOffset, flash.byteLength);
+            let newest = 0;
+            for (const at of [ota.offset, ota.offset + 4096]) {
+                if (at + 32 > ota.offset + ota.size) continue;
+                const seq = view.getUint32(at, true), state = view.getUint32(at + 24, true);
+                if (seq <= newest || seq === 0xffffffff || state === 3 || state === 4) continue;
+                // ESP-IDF stores CRC32 of the little-endian sequence, seeded with 0xffffffff.
+                let crc = seq;
+                for (let i = 0; i < 32; i++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+                if ((~crc >>> 0) !== view.getUint32(at + 28, true)) continue;
+                newest = seq;
+                target = slots[(seq - 1) % slots.length];
+            }
+        }
+        if (!target) return false;
+        const app = flash.subarray(target.offset, target.offset + target.size);
+        const project = new TextDecoder().decode(app.subarray(80, 112)).split('\0')[0];
+        return project !== detect.exclude_project && hasCStrings(app, detect.image_strings);
+    }
+    return Object.freeze({linearTouch, blankSettingsPage, flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
 })();

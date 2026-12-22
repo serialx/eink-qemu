@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import vm from 'node:vm';
 import {test} from 'node:test';
 
-async function boot(machine, panel, turbo = false, wifi = false) {
+async function boot(machine, panel, turbo = false, wifi = false, fullRange = false) {
     const listeners = {}, scripts = [];
     const window = {addEventListener: (name, fn) => { listeners[name] = fn; }};
     const parent = {location: {search: ''}, postMessage() {}};
@@ -17,7 +17,7 @@ async function boot(machine, panel, turbo = false, wifi = false) {
             createElement: () => ({}), body: {append: script => scripts.push(script.src)}}});
     vm.runInContext(readFileSync(new URL('./runtime.js', import.meta.url), 'utf8'), context);
     await listeners.message({source: parent, origin: 'http://localhost',
-        data: {type: 'boot', machine, panel, turbo, wifi}});
+        data: {type: 'boot', machine, panel, turbo, wifi, fullRange}});
     return {args: Array.from(window.Module.arguments), scripts, context};
 }
 
@@ -138,5 +138,25 @@ test('Node auto-detects S3 filenames, routes UART0 and sends the selected turbo 
         assert.equal(args[args.indexOf('-serial') + 1], board === 'eego_a4' ? 'null' : 'chardev:cdc');
         assert.ok(args.includes(`${panel}.busy-ms=1`));
         assert.ok(args.includes('ssi-sd.read-access-us=0'));
+        if (board === 'eego_a4') {
+            const data = Buffer.alloc(0x11000, 0xff);
+            header.copy(data);
+            data.writeUInt32LE(0x100050aa, 0x8000);
+            data.writeUInt32LE(0x10000, 0x8004);
+            data.writeUInt32LE(0x770000, 0x8008);
+            data.write('EEGOREADER-A4\0airpage.eegoread.cn\0', 0x10200);
+            writeFileSync(file, data);
+            const run = extra => execFileSync('bash', [launcher, file, sd, ...extra],
+                {env, encoding: 'utf8', timeout: 5000});
+            assert.match(run([]), /gslx680\.full-range=on/);
+            assert.doesNotMatch(run(['-global', 'gslx680.full-range=off']), /gslx680\.full-range=on/);
+        }
+    }
+});
+
+test('linear GSLX680 coordinates are opt-in and specific to A4', async () => {
+    for (const [machine, linear] of [['eego_a4', true], ['eego_a4', false], ['sticky', true]]) {
+        const {args} = await boot(machine, undefined, false, false, linear);
+        assert.equal(args.includes('gslx680.full-range=on'), machine === 'eego_a4' && linear);
     }
 });
