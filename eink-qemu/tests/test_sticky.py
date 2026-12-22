@@ -51,6 +51,17 @@ class Sticky(boot.StockBootHarness):
         self.write(GPIO + 0x14, 1 << 7)
         self.assertTrue(self.read(GPIO + 0x40) & (1 << 8))
 
+    def test_remove_supply_after_shutdown(self):
+        self.qmp('qom-set', path='/machine', property='external-power',
+                 value=True)
+        self.write(GPIO + 0x2c, HOLD | LOCK)
+        self.command('clock_step 2000000')
+        self.assertTrue(self.powered())
+        self.qmp('qom-set', path='/machine', property='external-power',
+                 value=False)
+        self.command('clock_step 2000000')
+        self.assertFalse(self.powered())
+
 
 class StickyCard(boot.StockBootHarness):
     machine = 'sticky'
