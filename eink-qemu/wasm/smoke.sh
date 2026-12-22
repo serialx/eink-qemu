@@ -77,9 +77,10 @@ if turbo and not rom_only and not os.environ.get('NATIVE_QEMU') and not referenc
 def run(machine, flash, firmware=False):
     milestone = re.compile(os.environ.get('HOME_MILESTONE',
         r'Wait complete:\s+(?:8279|X3)_DRF' if machine == 'x3' else
-        r'Wait complete:\s+(?:A4 )?refresh' if machine in ('sticky', 'eego_a4', 'x4', 'picco') else
+        r'\[EPD\] Sticky CMD 0x70 reply' if machine == 'sticky' else
+        r'Wait complete:\s+(?:A4 )?refresh' if machine in ('eego_a4', 'x4', 'picco') else
         r'Wait complete:\s+(?:8179|8279x4)_DRF'))
-    milestone_count = int(os.environ.get('HOME_MILESTONE_COUNT', '3'))
+    milestone_count = int(os.environ.get('HOME_MILESTONE_COUNT', '1' if machine == 'sticky' else '3'))
     log_path = evidence / (machine + '.log')
     shot = evidence / (machine + '.ppm')
     shot.unlink(missing_ok=True)

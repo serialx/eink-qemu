@@ -247,14 +247,18 @@ smoke: try {
         window.addEventListener('message', ({origin, data}) => {
             if (origin !== location.origin || data.type !== 'log') return;
             window.smokeLogLines = (window.smokeLogLines || 0) + 1;
-            if (/Wait complete:\s+(?:(?:8179|8279|8279x4|X3)_DRF|(?:A4 )?refresh)/.test(data.line)) {
+            // Sticky 2.1.0 logs its panel probe but no individual refresh waits.
+            const sticky = ${board === 'sticky'};
+            if (sticky ? data.line.includes('[MEM] Free:') :
+                /Wait complete:\s+(?:(?:8179|8279|8279x4|X3)_DRF|(?:A4 )?refresh)/.test(data.line)) {
                 window.smokeRefreshes = (window.smokeRefreshes || 0) + 1;
-                if (window.smokeRefreshes === 3) {
+                if (window.smokeRefreshes === (sticky ? 1 : 3)) {
                     window.smokeHomeEpoch = Date.now();
                     if (${homeCheckpoint}) {
                         document.querySelector('iframe').contentWindow.command('stop\nscreendump /smoke-home.ppm panel');
                     }
                     console.debug('smoke:home');
+                    if (sticky) return;
                 }
             }
             if (window.smokeHomeEpoch && !window.smokeSettledEpoch && data.line.includes('[MEM]')) {
