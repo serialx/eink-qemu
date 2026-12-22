@@ -202,3 +202,11 @@ class Winbond(boot.StockBootHarness):
         self.command('clock_step 10000000')
         self.assertEqual(self.transfer(0x13, 0x1010000), 0x12345678)
         self.assertEqual(self.transfer(5) & 3, 0)
+
+    def test_page_program_wraps_in_page(self):
+        self.transfer(6)
+        self.transfer(0x12, 0x10100fe, 0x12345678)
+        self.command('clock_step 10000000')
+        self.assertEqual(self.transfer(0x13, 0x10100fc), 0x5678ffff)
+        self.assertEqual(self.transfer(0x13, 0x1010000), 0xffff1234)
+        self.assertEqual(self.transfer(0x13, 0x1010100), 0xffffffff)
