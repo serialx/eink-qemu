@@ -120,7 +120,7 @@ static hwaddr ble_et_addr(Esp32s3BleState *s, unsigned index)
     hwaddr base = 0x3fc00000 + (map & 0x3ffff) * 4;
 
     if (!(s->regs[R_WINDOW_ENABLE / 4] & 1) || (map >> 18) ||
-        base < 0x3fc80000 || base > 0x3fd00000 - 16 * 16) {
+        base < 0x3fc88000 || base > 0x3fd00000 - 16 * 16) {
         return 0;
     }
     return base + 16 * index;

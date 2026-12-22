@@ -41,7 +41,7 @@ static void backup_copy(S3BackupState *s)
     uint32_t dst = ctrl & SAVE ? ram : apb;
 
     if (((apb | ram) & 3) || apb < 0x60033000 || apb > 0x60034000 - len ||
-        ram < 0x3fc80000 || ram > 0x3fd00000 - len) {
+        ram < 0x3fc88000 || ram > 0x3fd00000 - len) {
         return;
     }
     for (uint32_t i = 0; i < len; i += 4) {
