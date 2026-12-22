@@ -52,11 +52,11 @@ The old `?panel=ssd2677` link also works. Sticky, X4 Pro and X4 Classic
 save their panel choices separately. The URL overrides saved settings for one visit.
 
 For **X4 Classic**, load `crosspoint-2.1.0-x4c.bin` or the Licorice X4CLA
-full image. The default is UC8279. Use `?device=x4c&panel=uc8179` or
-`?device=x4c&panel=ssd1677` to switch. Use Esc or Backspace, Enter, ← and →
+full image. Each **Start** begins again from the chosen file. The default
+is UC8279. Try `?device=x4c&panel=uc8179` for UC8179. Use Esc or Backspace, Enter, ← and →
 for the four front keys, ↑ and ↓ for the sides and P for Power.
 To run the same board under Node, use
-`X4MACHINE=x4c X4PANEL=ssd1677 eink-qemu/wasm/run-node.sh flash.bin sd.img`.
+`X4MACHINE=x4c X4PANEL=uc8179 eink-qemu/wasm/run-node.sh flash.bin sd.img`.
 
 An explicit board or remembered choice takes priority over the record at
 0x8c00, then the filename, active app markers and chip defaults apply. The launchers reject
@@ -97,7 +97,7 @@ ink artifacts and idle drift; capture after refresh completion.
 
 The X4 Pro defaults to UC8279 revision `0x68` in native, Node, desktop and
 browser launchers. For the legacy panel, use
-`X4PANEL=uc8179 eink-qemu/wasm/run-node.sh flash.bin sd.img`, or choose
+`X4PANEL=uc8179 eink-qemu/wasm/run-node.sh flash.bin sd.img`, or stop the reader and choose
 **Display panel → UC8179** in the browser (`?panel=uc8179&turbo=0`).
 Saved browser choices and explicit overrides take precedence. Panel selection
 is separate from chip detection; Auto cannot determine a panel revision from

@@ -63,10 +63,11 @@ are rejected. The page checks segment lengths before padding and verifies
 the partition table MD5 when present. Merged images keep their own layout. Short images get an erased tail.
 The hosted copy is https://serialx.github.io/eink-qemu/ (no firmware included).
 X4 Pro defaults to UC8279 revision 0x68. Use ?turbo=0 for measured timing.
-Select UC8179 under Display panel in the firmware card, or use ?panel=uc8179, for the older panel.
-X4 Classic defaults to UC8279. Try ?device=x4c&panel=uc8179 or
-?device=x4c&panel=ssd1677. On blank NVS the emulator sets the factory
-panel type. On saved images it updates only an existing factory panel entry.
+Stop the reader before choosing Display panel in the firmware card.
+Selecting a panel starts it again. Use ?panel=uc8179 for the older panel.
+X4 Classic defaults to UC8279. Try ?device=x4c&panel=uc8179 for UC8179.
+On blank NVS the emulator sets the factory panel type. On saved images
+it updates only an existing factory panel entry.
 Sticky, X4 Classic and X4 Pro remember separate choices. URL options override them for one visit.
 Auto detects the chip, not the panel revision.
 UC8279-0x68 has measured panel waits but has not had its optical ghosting fitted.
@@ -157,7 +158,8 @@ while the key is down: hold it for a long press, which many firmwares use to
 sleep or power off. The action and required hold time depend on the firmware.
 Reset resets the machine. Stop pauses
 the guest, copies the current SD image, and removes the iframe and its workers.
-Start then boots again with that SD image. "Save a copy of the SD card" pauses
+Each Start uses that SD image and the original firmware file.
+"Save a copy of the SD card" pauses
 the guest, copies the card, and resumes execution. The SD card is saved in this browser
 and restored on refresh or your next visit to the same site. File explorer
 changes save immediately; running device changes save every 10 seconds and

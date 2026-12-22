@@ -211,7 +211,7 @@ pub struct RunArgs {
     /// Copy a host file or folder onto the card before boot: HOST or HOST=/CARD/DIR (default /). Repeatable.
     #[arg(long, value_name = "HOST[=DIR]")]
     pub put: Vec<String>,
-    /// Board: x3, x4, x4pro, x4c, picco, eego_a4 or sticky. Default: filename hint, then active app marker, else the chip's default (ESP32-C3 = x3, ESP32-S3 = x4pro).
+    /// Board: x3, x4, x4pro, x4c, picco, eego_a4 or sticky. Default: saved board record, then filename hint, then active app marker, else the chip's default (ESP32-C3 = x3, ESP32-S3 = x4pro).
     #[arg(long, value_parser = ["x3", "x4", "x4pro", "x4c", "picco", "eego_a4", "sticky"])]
     pub machine: Option<String>,
     /// Display panel for X4 (default ssd1677) or Sticky (default ssd1677), or X4 Pro and X4 Classic (default uc8279-68).

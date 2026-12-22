@@ -86,8 +86,9 @@ appears for X3, X4 Pro, A4 and the UC panels on X4 Classic.
 These persist in `settings.json`, with the SD card, in the app's config
 directory. Theme and zoom stay in the WebView's storage, as on the page, with
 the desktop's panel widths; that storage is shared by every instance.
-Choosing a firmware starts it, as in the browser; changing its device or
-panel restarts it. X4 Classic offers UC8279 (default), UC8179 and SSD1677.
+Choosing firmware starts the reader, as in the browser. Stop it before
+choosing **Display panel** in the firmware card. Selecting a panel starts
+it again. X4 Classic offers UC8279 (default), UC8179 and SSD1677.
 Its choice is independent of X4 Pro and Sticky. Preview the layout with
 `?demo&device=x4c`.
 

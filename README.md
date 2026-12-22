@@ -49,7 +49,8 @@ Otherwise the default is X4 Pro for ESP32-S3 and X3 for ESP32-C3.
    untested.
 2. Choose the **Firmware**: a release app `.bin` (a CrossPoint release, for
    example), a merged firmware `.bin`, an X4 Pro `.xota` update, or a 16 or 32 MiB
-   flash dump. The emulator starts as soon as the file loads.
+   flash dump. The emulator starts as soon as the file loads. Each **Start**
+   begins again from the chosen file.
 3. An `x4` filename token without `x3` selects X4. On S3, `picco` selects Picco,
    `x4c`, `x4cla`, `x4classic` or `x4` followed by `classic` selects X4 Classic,
    `sticky` selects Sticky and `eego` or `eegoread` selects A4. Images over
@@ -65,9 +66,10 @@ your own card image, and download the card.
 
 For **X4 Classic** (`?device=x4c`), press Esc or Backspace for Back, Enter
 for Confirm and ← or → for the other front keys. ↑ and ↓ are the left
-and right side keys. Press P for Power. Choose **Display panel** in the
-firmware card or open `?device=x4c&panel=ssd1677`. Each board remembers
-its own panel.
+and right side keys. Press P for Power. Stop the reader, then choose
+**Display panel** in the firmware card. Selecting a panel starts the
+reader again. Each board remembers its own panel. A link such as
+`?device=x4c&panel=uc8179` overrides it for one visit.
 
 For **EEGOREAD A4** (`?device=eego_a4`), use ↑ and ↓ for the two right
 buttons, P for Power on top, and Esc, H or Home for the touch key below
@@ -157,7 +159,8 @@ eink-qemu/run.sh flash.bin sd.img        # SDL window, firmware log on stdout
 
 For the **X4 Classic**, try [CrossPoint 2.1.0](https://github.com/crosspoint-reader/crosspoint-reader/releases/download/2.1.0/crosspoint-2.1.0-x4c.bin)
 or the maker’s [Licorice 20261124 full image](https://overseas-cdn-file.xteink.com/admin_uploads/firmware/full/202611/24/51f9576c-a41e-4ffd-926c-90d47dba9b03/Licorice%2020261124-X4CLA-PROD-1124_135235_full-29A80203.bin).
-CrossInk and Crust also publish X4 Classic builds.
+CrossInk and Crust also publish X4 Classic builds. If CrossInk starts
+asleep, press P, then Back to close What’s New.
 See the [board notes](EINK-QEMU.md#xteink-x4-classic) for wiring and limitations.
 
 | Download | SHA-256 |
@@ -167,7 +170,7 @@ See the [board notes](EINK-QEMU.md#xteink-x4-classic) for wiring and limitations
 
 ```sh
 python3 eink-qemu/mkflash.py crosspoint-2.1.0-x4c.bin flash.bin
-X4PANEL=ssd1677 eink-qemu/run.sh flash.bin sd.img
+eink-qemu/run.sh flash.bin sd.img
 eink-qemu/cli run crosspoint-2.1.0-x4c.bin --panel uc8179 ready shot:home
 ```
 
@@ -178,7 +181,9 @@ app bytes stay intact.
 
 On the first Licorice boot, press Back to close the Chinese factory menu.
 For English, press Confirm, Right, Confirm. Press Back at the Bluetooth
-QR code to open Home. Reuse the saved flash to keep the setup.
+QR code to open Home. To keep the setup after leaving QEMU, copy
+`flash.bin.run` to `configured.bin` before the next launch. Start with
+`eink-qemu/run.sh configured.bin sd.img` next time.
 
 For a C3 X4, use `eink-qemu run firmware.bin --machine x4 --panel uc8179`
 or set `X4MACHINE=x4 X4PANEL=uc8179` with the native or Node launcher.
@@ -211,8 +216,9 @@ card. If an earlier format failed, retry with a fresh filename in place
 of `sd.img`. To start with books, build a card from a folder with
 `python3 eink-qemu/mksd.py sd.img 2050 books/`.
 
-**Controls:** arrow keys are Up and Down, and `P` is Power. Click in the window
-to touch. On the X3, Left, Right, Enter (Confirm) and Backspace (Back) work too.
+Use ↑ and ↓ for Up and Down and `P` for Power. Click the
+screen on touchscreen devices. X3, X4 and X4 Classic also take Left,
+Right, Enter (Confirm) and Esc or Backspace (Back).
 The QEMU monitor is at `socat - unix:/tmp/eink-qemu-mon.sock`.
 
 ### Scripted runs and tests

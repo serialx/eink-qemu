@@ -111,7 +111,8 @@ Case-insensitive filename tokens of ASCII letters and digits
 select X4 with `x4` but no `x3`, X3 with `x3` but no `x4`, or Picco with
 `picco` on S3; both `x3` and `x4`, or neither, use the default. Folder names,
 `x4pro` as an X4 hint, and hints for another chip are ignored. `--machine`
-overrides the filename and default. On S3, `x4c`, `x4cla`, `x4classic` or
+takes priority over a saved board record, which wins over the filename.
+On S3, `x4c`, `x4cla`, `x4classic` or
 `x4` followed by `classic` selects X4 Classic. Without a name hint, a unique
 CrossPoint or Licorice board marker in the active app identifies the board.
 
@@ -188,7 +189,7 @@ why, and the same command, `--out` included, can be run again (for
 ### The X4 Classic
 
 ```sh
-eink-qemu/cli run crosspoint-2.1.0-x4c.bin --panel ssd1677 ready shot:home press:down wait-screen shot:next
+eink-qemu/cli run crosspoint-2.1.0-x4c.bin --panel uc8179 ready shot:home press:down wait-screen shot:next
 eink-qemu/cli run Licorice.bin --machine x4c ready shot:setup
 ```
 
@@ -197,8 +198,8 @@ Use the X4CLA full image for Licorice. X4 Classic defaults to UC8279.
 change it on a saved image. Other settings and the original file stay intact.
 
 Press Back at the Chinese factory menu. For English, press Confirm, Right,
-Confirm. Press Back at the Bluetooth QR code to reach Home. A saved flash
-keeps this setup. A run from the original download starts fresh.
+Confirm. Press Back at the Bluetooth QR code to reach Home. A `reset`
+keeps the setup within the run. A new run starts from its input file.
 
 ### The X4 Pro
 
@@ -683,7 +684,7 @@ than calling it dead.
 
 ## Other commands
 
-- `eink-qemu flash FIRMWARE OUT [--machine M] [--partitions CSV|BIN]` writes the 16 MiB flash image.
+- `eink-qemu flash FIRMWARE OUT [--machine M] [--panel PANEL] [--partitions CSV|BIN]` writes a 16 MiB flash image (32 MiB for Sticky).
 - `eink-qemu sd new|ls|put|get|mkdir|rm IMG ...` makes and edits card images.
 - `eink-qemu report DIR` writes `report.html` again.
 
