@@ -47,6 +47,7 @@ config XTENSA_ESP32S3
     select TMP105
     select ESP_RGB
     select BM8563
+    select CW2015
     select CW2017
     select GSLX680
     select GT911
