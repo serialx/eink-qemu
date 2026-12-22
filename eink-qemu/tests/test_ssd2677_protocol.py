@@ -169,6 +169,14 @@ class StickyPanels(unittest.TestCase):
         q.refresh(90 * 16667000)
         self.assertEqual(q.pixels(*points), expected)
 
+    def test_ssd2677_gpio_temperature_waits_for_ready(self):
+        q = Panel(self, irq='sda-out')
+        q.send(0x40)
+        self.assertTrue(q.prop('busy'))
+        q.read_gpio()  # No valid response yet. Do not consume the result.
+        q.advance(2000000)
+        self.assertEqual(q.read_gpio(), 25)
+
     def test_complete_stream_and_scan_direction(self):
         q = Panel(self, props=',busy-ms=1')
         q.send(0x61, 3, 32, 2, 168)
