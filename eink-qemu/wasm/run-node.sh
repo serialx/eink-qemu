@@ -21,23 +21,10 @@ fi
 flash=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 sd=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 shift 2
-chip=$(od -An -tu1 -j12 -N1 "$flash" | tr -d ' ')
-machine=${X4MACHINE:-}
-if [ -z "$machine" ]; then
-    tokens=$(printf '%s' "${flash##*/}" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C tr -cs 'a-z0-9' '-')
-    if [ "$(wc -c < "$flash")" -gt 16777216 ]; then
-        machine=sticky
-    elif [ "$chip" = 5 ]; then
-        case "-$tokens-" in *-x3-*) machine=x3 ;; *-x4-*) machine=x4 ;; *) machine=x3 ;; esac
-    else
-        case "-$tokens-" in
-            *-picco-*) machine=picco ;;
-            *-sticky-*) machine=sticky ;;
-            *-eego-*|*-eegoread-*) machine=eego_a4 ;;
-            *) machine=x4pro ;;
-        esac
-    fi
-fi
+inspection=$(python3 "$ROOT/eink-qemu/touchmap.py" --inspect "$flash") || exit 2
+machine=${inspection%:*}
+offline=${inspection#*:}
+if [ "$offline" = 1 ] && [ -n "${WIFI_ASSETS:-}" ]; then exit 2; fi
 case "$machine" in
     x3|x4) arch=riscv32; shift_bits=0; accel=tcg,tb-size=64 ;;
     x4pro|sticky|eego_a4) arch=xtensa; shift_bits=0; accel=tcg,tb-size=64 ;;
@@ -53,7 +40,9 @@ chmod u+w "$flash.run"
 timing=(-icount "shift=$shift_bits,sleep=${RUN_NODE_SLEEP:-on}")
 # Keep the radio hardware present even without a host network adapter.
 network=(-nic hubport,hubid=0,model=esp32_wifi)
-if [ -n "${WIFI_ASSETS:-}" ]; then
+if [ "$offline" = 1 ]; then
+    network=(-nic none)
+elif [ -n "${WIFI_ASSETS:-}" ]; then
     network=(-nic browser,model=esp32_wifi)
 fi
 if [ "${TURBO:-0}" = 1 ]; then
