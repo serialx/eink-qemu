@@ -233,6 +233,38 @@ class XtensaCosts(unittest.TestCase):
                                               machine=machine, app_cpu=True),
                                  [42])
 
+    def test_masked_wait_timeout(self):
+        # After several ms masked, APP should have a full turn to sample
+        # before PRO replies. Synchronize once with both CPUs unmasked,
+        # then force a timer exit just before PRO publishes another word.
+        setup = [
+            'rsr a2, PRID', 'bbsi a2, 13, app',
+            'rsil a2, 3', 'movi a13, 0x600c0000',
+            'movi a3, 2', 's32i a3, a13, 0', 'memw',
+            'poll: l32i a3, a6, 0', 'beqz a3, poll',
+            'movi a3, 42', 's32i a3, a6, 4', 'memw',
+            'rsil a2, 0', 'movi a3, 1', 's32i a3, a6, 8', 'memw',
+            'sync: l32i a3, a6, 12', 'beqz a3, sync',
+            'rsil a2, 3', 'movi a3, 1', 's32i a3, a6, 16', 'memw',
+            'rsr a3, CCOUNT', 'addi a3, a3, 80', 'wsr a3, CCOMPARE0',
+            'rsync', 'movi a3, 50', 'delay: addi a3, a3, -1',
+            'bnez a3, delay', 'movi a3, 42', 's32i a3, a6, 20', 'j done',
+            'app: movi a3, 80000', 'spin: addi a3, a3, -1', 'bnez a3, spin',
+            'movi a3, 1', 's32i a3, a6, 0', 'memw',
+            'movi a3, 200', 'wait1: addi a3, a3, -1', 'bnez a3, wait1',
+            'l32i a3, a6, 4', 's32i a3, a8, 0', 'memw',
+            'wait2: l32i a3, a6, 8', 'beqz a3, wait2',
+            'movi a3, 1', 's32i a3, a6, 12', 'memw',
+            'wait3: l32i a3, a6, 16', 'beqz a3, wait3',
+            'l32i a3, a6, 20', 's32i a3, a8, 4', 'memw',
+            'movi a3, 1', 's32i a3, a8, 8', 'j done',
+        ]
+        for machine in ('eego_a4', 'sticky'):
+            with self.subTest(machine=machine):
+                self.assertEqual(self.execute(['nop', 'nop'], setup=setup,
+                                              machine=machine, app_cpu=True),
+                                 [0, 42])
+
     def test_clock_change_across_deep_sleep(self):
         # Warm at 240 MHz and switch to 160 immediately before sleep.
         # A timer wake resets to 80 MHz. Switch back to 160 after wake.
