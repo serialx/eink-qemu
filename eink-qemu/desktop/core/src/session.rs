@@ -137,13 +137,16 @@ pub struct StartOptions {
     /// the board's default (1500).
     #[serde(default)]
     pub power_hold_ms: Option<u32>,
-    /// Where the firmware log comes from: "usb" (USB Serial/JTAG, the
-    /// default; ESP-IDF mirrors its console there by default) or "uart0".
+    /// Firmware log override. Defaults to UART0 on Sticky, USB Serial/JTAG elsewhere.
     #[serde(default)]
     pub console: Option<String>,
     /// More QEMU arguments, appended as given.
     #[serde(default)]
     pub extra: Vec<String>,
+}
+
+pub fn default_console(machine: &str) -> &'static str {
+    if machine == "sticky" { "uart0" } else { "usb" }
 }
 
 /// Where the QEMU binaries are, the -L data directory when packaged, and
@@ -628,7 +631,7 @@ impl Session {
         self.current().map(|run| run.command.clone())
     }
 
-    /// The running board ("x3", "x4", "x4pro", "picco").
+    /// The running board.
     pub fn machine(&self) -> Option<String> {
         self.current().map(|run| run.machine.clone())
     }
@@ -774,7 +777,7 @@ impl Session {
         let x4_ultrachip = machine == "x4" && options.panel != "ssd1677";
         args.extend([
             "-machine".into(),
-            if machine == "x4pro" || x4_ultrachip {
+            if matches!(machine, "x4pro" | "sticky") || x4_ultrachip {
                 format!("{machine},panel={}", options.panel)
             } else {
                 machine.to_string()
@@ -790,13 +793,18 @@ impl Session {
         if options.turbo {
             let turbo: serde_json::Map<String, Value> = serde_json::from_str(TURBO_ARGS)
                 .map_err(|_| AppError::new("EQEMU", "Invalid turbo resources; run prepare-resources.sh again."))?;
-            let list = turbo.get(if x4_ultrachip { "x4-uc" } else { machine }).and_then(Value::as_array)
+            let key = match machine {
+                "x4" if x4_ultrachip => "x4-uc",
+                "sticky" if options.panel == "ssd2677" => "sticky-2677",
+                _ => machine,
+            };
+            let list = turbo.get(key).and_then(Value::as_array)
                 .ok_or_else(|| AppError::new("EQEMU", "Invalid turbo resources; run prepare-resources.sh again."))?;
             args.extend(list.iter().filter_map(|arg| arg.as_str().map(String::from)));
         }
-        if machine == "x3" || machine == "x4pro" || x4_ultrachip {
+        if matches!(machine, "x3" | "x4pro" | "eego_a4") || x4_ultrachip {
             // uc8279-68, the default X4 Pro panel, is a UC8179 subtype.
-            let panel = if machine == "x3" { "uc8279" } else { "uc8179" };
+            let panel = match machine { "x3" => "uc8279", "eego_a4" => "uc8279c-a4", _ => "uc8179" };
             args.extend(["-global".into(), format!("{panel}.ghosting={}", if options.ghosting { "on" } else { "off" })]);
             if let Some(animate) = options.animate {
                 args.extend(["-global".into(), format!("{panel}.animate={}", if animate { "on" } else { "off" })]);
@@ -811,7 +819,7 @@ impl Session {
             "-drive".into(), format!("file={},if=sd,format=raw,id=sd-card", escape(&card.to_string_lossy())),
             "-chardev".into(), "stdio,id=cdc,mux=off".into(),
         ]);
-        match options.console.as_deref().unwrap_or("usb") {
+        match options.console.as_deref().unwrap_or_else(|| default_console(machine)) {
             "usb" => args.extend([
                 "-serial".into(), "null".into(),
                 "-global".into(), "driver=misc.esp32s3.usb_serial_jtag,property=chardev,value=cdc".into(),
@@ -1058,11 +1066,12 @@ impl Session {
                     };
                     let result = match input {
                         Input::Key(key, down) if key == "Home" => {
-                            if machine != "x4pro" || home == down {
+                            if !matches!(machine.as_str(), "x4pro" | "eego_a4") || home == down {
                                 continue;
                             }
                             home = down;
-                            qmp.execute("qom-set", Some(json!({"path": "/machine/gt911", "property": "home", "value": down}))).await
+                            let path = if machine == "eego_a4" { "/machine/gslx680" } else { "/machine/gt911" };
+                            qmp.execute("qom-set", Some(json!({"path": path, "property": "home", "value": down}))).await
                         }
                         Input::Key(key, down) => {
                             let Some(qcode) = qcode(&key) else { continue };
@@ -1197,7 +1206,7 @@ impl Session {
     }
 
     async fn reset_device(&self, run: &Run) -> Result<(), String> {
-        if run.machine == "x4pro" {
+        if matches!(run.machine.as_str(), "x4pro" | "eego_a4") {
             let _ = run.input.send(Input::Key("Home".into(), false));
         }
         run.qmp().execute("system_reset", None).await.map(|_| ())
@@ -1545,6 +1554,33 @@ mod wifi_tests {
         assert_eq!(serde_json::from_value::<StartOptions>(value.clone()).unwrap().wifi_mode, WifiMode::Bridge);
         value["wifiMode"] = json!("typo");
         assert!(serde_json::from_value::<StartOptions>(value).is_err());
+    }
+
+    #[tokio::test]
+    async fn a4_and_sticky_launch_options() {
+        struct Sink;
+        impl Events for Sink {}
+        let session = Session::new(Arc::new(Sink), QemuPaths { bin: ".".into(), share: None, plugins: ".".into() }, None);
+        for (machine, panel) in [("eego_a4", "uc8279c-a4"), ("sticky", "ssd1677"), ("sticky", "ssd2677")] {
+            let mut options = old_options();
+            options.machine = machine.into();
+            options.panel = panel.into();
+            options.turbo = true;
+            for console in [None, Some("usb"), Some("uart0")] {
+                options.console = console.map(String::from);
+                let args = session.args(&options, Path::new("flash"), Path::new("sd"), "port=1", "localhost:2", None).unwrap();
+                let arg = |opt: &str| &args[args.iter().position(|v| v == opt).unwrap() + 1];
+                let board = if machine == "sticky" { format!("sticky,panel={panel}") } else { machine.into() };
+                assert_eq!(arg("-machine"), &board);
+                assert_eq!(arg("-icount"), "shift=0,sleep=on");
+                assert!(args.contains(&format!("{panel}.busy-ms=1")));
+                assert!(args.contains(&"ssi-sd.read-access-us=0".into()));
+                assert!(!args.contains(&"dwc_sdmmc.timing=off".into()));
+                let uart = console.map_or(machine == "sticky", |c| c == "uart0");
+                assert_eq!(arg("-serial"), if uart { "chardev:cdc" } else { "null" });
+                assert_eq!(args.iter().any(|v| v.contains("usb_serial_jtag")), !uart);
+            }
+        }
     }
 
     #[tokio::test]

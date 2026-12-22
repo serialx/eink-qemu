@@ -208,8 +208,8 @@ pub struct RunArgs {
     /// Board: x3, x4, x4pro, picco, eego_a4 or sticky. Default: filename hint, else the chip's default (ESP32-C3 = x3, ESP32-S3 = x4pro).
     #[arg(long, value_parser = ["x3", "x4", "x4pro", "picco", "eego_a4", "sticky"])]
     pub machine: Option<String>,
-    /// Display panel for X4 (default ssd1677) or X4 Pro (default uc8279-68).
-    #[arg(long, value_parser = ["ssd1677", "uc8279-68", "uc8179"])]
+    /// Display panel for X4 (default ssd1677) or Sticky (default ssd1677), or X4 Pro (default uc8279-68).
+    #[arg(long, value_parser = ["ssd1677", "ssd2677", "uc8279-68", "uc8179"])]
     pub panel: Option<String>,
     /// Partition table for an app .bin or a build directory: the firmware's partitions.csv or its binary table.
     /// Default for an app: the bundled board layout.
@@ -219,9 +219,9 @@ pub struct RunArgs {
     /// off unless Power is still held when its app starts needs more (stock Xteink firmware: 3000).
     #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u32).range(0..=60_000))]
     pub power_hold: Option<u32>,
-    /// Where the firmware log comes from: usb (USB Serial/JTAG; ESP-IDF mirrors its console there by default) or uart0.
-    #[arg(long, default_value = "usb", value_parser = ["usb", "uart0"])]
-    pub console: String,
+    /// Firmware log source (default uart0 on Sticky, usb elsewhere).
+    #[arg(long, value_parser = ["usb", "uart0"])]
+    pub console: Option<String>,
     /// The firmware's ELF for heap sites and --trace: auto (beside the firmware), none, or a path.
     #[arg(long, value_name = "auto|none|PATH")]
     pub elf: Option<String>,
