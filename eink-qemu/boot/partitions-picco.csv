@@ -1,5 +1,5 @@
-# Picco build 2920: first four entries recovered from its OTA layout validator.
-# The spiffs tail is a simulator allocation; its vendor offset/size are unproven.
+# The first four entries match the BOOX Picco 3991 full image.
+# The emulator extends spiffs from the stock 0x80000 bytes to the end of flash.
 # Stock mounts LittleFS using the partition label "spiffs".
 # Name,   Type, SubType, Offset,   Size, Flags
 nvs,      data, nvs,     0x9000,   0xc000,

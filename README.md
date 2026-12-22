@@ -35,7 +35,7 @@ and Kohei Tokunaga's WebAssembly JIT. Where each piece came from is in
 | Xteink X4 Classic | ESP32-S3 | `x4c` | `qemu-system-xtensa` | Seven keys plus Reset, SDMMC, UC8279 (default), UC8179 or SSD1677. Timing is approximate. |
 | Xteink X3 | ESP32-C3 | `x3` | `qemu-system-riscv32` | Full board, SD, panel and CPU timing calibrated on a real X3 |
 | Xteink X4 | ESP32-C3 | `x4` | `qemu-system-riscv32` | SSD1677 (default), UC8179 or UC8279-68; SSD1677 refresh timing simplified |
-| BOOX Picco | ESP32-S3 | `picco` | `qemu-system-xtensa` | Runs firmware; panel waveforms and charging simplified |
+| BOOX Picco | ESP32-S3 | `picco` | `qemu-system-xtensa` | DEPG0397 with uploaded SSD1677 waveforms. Refresh timing and charging are approximate. |
 | EEGOREAD A4 | ESP32-S3 | `eego_a4` | `qemu-system-xtensa` | UC8279C, touch and Home, SPI card, ADC or CW2015 battery gauge, optional frontlight controller |
 | Seeed Studio reTerminal Sticky | ESP32-S3 | `sticky` | `qemu-system-xtensa` | SSD1677 or SSD2677, touch, shared SPI card bus, 32 MiB flash, UART0 |
 
@@ -200,10 +200,12 @@ See the [calibration report](eink-qemu/x4cal/README.md)
 for measured CPU, SDMMC, SPI, panel and sleep timing, and the remaining cache
 and optical limits. X4 Pro launchers use `icount shift=0` with these defaults.
 
-For the X4 or the Picco, name the board in both steps:
+For the X4 or the BOOX Picco, name the board in both steps. For this Picco
+example, save the [3991 app](https://firmware-us.boox.com/nanoreader/f36852531da2758dcfcf0b8020d7f13f.bin)
+as `picco-3991.bin`.
 
 ```sh
-python3 eink-qemu/mkflash.py --machine picco picco1.0.2920.bin flash-picco.bin
+python3 eink-qemu/mkflash.py --machine picco picco-3991.bin flash-picco.bin
 X4MACHINE=picco eink-qemu/run.sh flash-picco.bin sd.img
 ```
 

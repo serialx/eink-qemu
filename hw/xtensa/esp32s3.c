@@ -1933,6 +1933,8 @@ static void picco_machine_class_init(ObjectClass *oc, const void *data)
 {
     static GlobalProperty globals[] = {
         { "ssi_psram", "is_octal", "true" },
+        { "ssd1677", "waveform-drive", "true" },
+        { "ssd1677", "mono-otp", "true" },
         { "tma525c", "invert-x", "true" },
         { "tma525c", "invert-y", "true" },
     };
