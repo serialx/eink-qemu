@@ -257,7 +257,15 @@ class A4Panel(unittest.TestCase):
         self.refresh(784_100_000)
         panel = self.screen()
         a, b, c, d = (panel(0, y) for y in range(4))
-        self.assertTrue(a < b < c < d)
+        self.assertTrue(a < 20 < b < c < 235 < d)
+        self.assertAlmostEqual(b, 82, delta=2)
+        self.assertAlmostEqual(c, 156, delta=2)
+        self.wave(42, b'', group(50), group(-12, 2),
+                  group(-12, 4), group(-12))
+        self.refresh(677_000_000)
+        stock = self.screen()
+        self.assertTrue(a < stock(0, 1) < 21)
+        self.assertEqual(stock(0, 2), b)
 
     def test_new_only_and_inverse_old_with_turbo(self):
         self.start(',busy-ms=1,pon-ms=1,pof-ms=1,frame-us=1,ghosting=on')
