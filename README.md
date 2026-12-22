@@ -236,15 +236,23 @@ real X3 and fitted; see [eink-qemu/sdcal](eink-qemu/sdcal/README.md).
 **EEGOREAD A4** has a 552 × 768 screen, a GSLX680 touch controller
 and separate SPI buses for the panel and microSD. The frontlight registers
 are emulated. They do not change the colour of the displayed page.
+Only Power wakes the reader from automatic sleep. EEGOREAD global sleeps
+after 5 minutes by default, EEGOREAD China and CrossPoint after 10.
+With the default China settings, the reader switches off after 30 minutes
+asleep and starts again on its own 30 minutes later.
 
 **Seeed Studio reTerminal Sticky** has a 480 × 800 screen, GT911 touch,
 a battery gauge and a clock. The panel and microSD share one SPI bus.
 It also models temperature, humidity and motion sensors. The microphone,
 buzzer, phone pairing and cloud features are unavailable. With erased
-settings, Seeed 1.2.0 starts at the launcher offline. If you choose **Show
-Seeed’s first-run guide**, the guide stops at the pairing QR code.
-After two minutes without input, Seeed firmware turns off touch and goes
-to sleep. Press any of the three keys to wake it.
+settings, Seeed 1.2.0 opens the offline launcher after about 18 seconds
+of device time. If you choose **Show Seeed’s first-run guide**, the guide
+stops at the pairing QR code.
+
+Seeed firmware sleeps after 2 minutes without input and turns off touch.
+Any of the three keys wakes it. CrossPoint sleeps after 10 minutes by
+default and wakes only on AI / Power. On the SSD2677, CrossPoint 2.1.0
+can leave faint text when you turn back to a cover.
 
 On both boards, reloading the browser page keeps the card but discards
 settings saved in flash by the vendor firmware or CrossPoint.
