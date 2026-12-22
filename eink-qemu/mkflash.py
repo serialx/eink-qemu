@@ -258,6 +258,11 @@ def compose(app, boot, table, machine=None):
         sequence = subtype - 0x10 + 1
         struct.pack_into("<I", flash, ota[2], sequence)
         struct.pack_into("<II", flash, ota[2] + 24, 2, zlib.crc32(struct.pack("<I", sequence), 0xFFFFFFFF))
+    # The A4 factory image initializes both OTA sectors like Arduino boot_app0.bin.
+    if machine == "eego_a4" and target == (0, 0x10, 0x10000, 0x770000) and (1, 0, 0xe000, 0x2000) in entries:
+        struct.pack_into("<I", flash, 0xe000, 1)
+        struct.pack_into("<I", flash, 0xe01c, zlib.crc32(flash[0xe000:0xe004], 0xffffffff))
+        struct.pack_into("<I", flash, 0xf000, 0)
     seed = CROSSPOINT["nvs_seed"]
     board = machine or CHIPS[chip][0]
     nvs = next((p for p in entries if p[0] == 1 and p[1] == 2), None)

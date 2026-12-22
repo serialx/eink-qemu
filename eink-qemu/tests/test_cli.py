@@ -106,6 +106,10 @@ class Cli(unittest.TestCase):
                 self.assertEqual(len(flash), (32 if board == 'sticky' else 16) << 20)
                 offset = 0xe0000 if board == 'picco' else 0x10000
                 self.assertEqual(flash[offset:offset + 64], app.read_bytes())
+                if board == 'eego_a4':
+                    self.assertEqual(flash[0xe000:0xe004], (1).to_bytes(4, 'little'))
+                    self.assertEqual(flash[0xe01c:0xe020], bytes.fromhex('9a984347'))
+                    self.assertEqual(flash[0xf000:0xf004], bytes(4))
                 (build / 'bootloader.bin').write_bytes(flash[:0x8000])
                 (build / 'partitions.bin').write_bytes(flash[0x8000:0x8c00])
                 merged = self.tmp / f'merged-{board}.bin'

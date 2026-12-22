@@ -447,6 +447,14 @@ fn compose(app: &[u8], boot: &[u8], table: &[u8], machine: Option<&str>) -> Resu
         let crc = crc32(0xFFFF_FFFF, &sequence.to_le_bytes());
         flash[at + 28..at + 32].copy_from_slice(&crc.to_le_bytes());
     }
+    // The A4 factory image initializes both OTA sectors like Arduino boot_app0.bin.
+    if machine == Some("eego_a4") && (subtype, app_offset, app_size) == (0x10, 0x10000, 0x770000)
+        && entries.contains(&(1, 0, 0xe000, 0x2000))
+    {
+        flash[0xe000..0xe004].copy_from_slice(&1u32.to_le_bytes());
+        flash[0xe01c..0xe020].copy_from_slice(&crc32(u32::MAX, &1u32.to_le_bytes()).to_le_bytes());
+        flash[0xf000..0xf004].copy_from_slice(&0u32.to_le_bytes());
+    }
     let profile = &*crate::profiles::CROSSPOINT;
     let board = machine.unwrap_or(machines(chip)[0]);
     let mut seeded = None;
