@@ -51,6 +51,8 @@
  * UC8279-68 maps gates 120..599 to the visible panel and honors TRES and
  * partial RAM addressing. Register timing uses measured PLL=0x0d/0x0e/0x0f
  * profiles; other values use the 0x0e baseline. OTP has its own timing state.
+ * EEGO A4 (UC8279C) uses the same seven-byte groups with 768 sources
+ * and gates 0..551 visible. Gates 552..599 are padding.
  * Power commands assert BUSY. Booster, VCOM and temperature settings are
  * accepted without electrical effects. Optical parameters remain approximate.
  *
@@ -77,6 +79,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(Uc8179State, UC8179)
 
 #define W 800
 #define H 480
+#define A4_W 768
+#define A4_H 552
 #define H_ADDR 600
 #define WB (W / 8)
 #define OTP_SIZE 0x1000
@@ -113,6 +117,8 @@ struct Uc8179State {
     int64_t drift_deadline;
     uint32_t busy_ms;       /* fixed DRF BUSY time; 0 = the frames' duration */
     bool uc8279_68;
+    bool a4;
+    int visible_w, visible_h;
     uint32_t pon_ms;
     uint32_t pof_ms;
     uint32_t refresh_overhead_us;
@@ -166,8 +172,8 @@ struct Uc8179State {
 
     uint8_t otp[OTP_SIZE];
     uint8_t ram[2][H_ADDR][WB];
-    Uc8179Ink *ink;         /* H x W */
-    uint8_t cls[H][W];      /* OLD << 1 | NEW of the current refresh */
+    Uc8179Ink *ink;         /* visible_h x visible_w */
+    uint8_t cls[A4_H][W];      /* OLD << 1 | NEW of the current refresh */
     float (*frames)[4];     /* drive per class, + toward white */
     double t_refresh;       /* virtual seconds at the end of the last refresh */
     double t_drift;         /* drift applied up to here */
@@ -263,7 +269,7 @@ static int64_t uc8179_deadline(double seconds)
     return ns >= (double)INT64_MAX ? INT64_MAX : (int64_t)ns;
 }
 
-static unsigned uc8279_68_row_frames(Uc8179State *s, int row)
+static unsigned uc8279_row_frames(Uc8179State *s, int row)
 {
     unsigned frames = 0;
 
@@ -277,7 +283,7 @@ static unsigned uc8279_68_row_frames(Uc8179State *s, int row)
     return frames;
 }
 
-static int uc8279_68_lut_level(Uc8179State *s, int row, unsigned frame)
+static int uc8279_lut_level(Uc8179State *s, int row, unsigned frame)
 {
     for (int g = 0; g + 7 <= s->lut_n[row]; g += 7) {
         const uint8_t *p = s->lut[row] + g;
@@ -306,21 +312,21 @@ static int uc8279_68_lut_level(Uc8179State *s, int row, unsigned frame)
     return 0;
 }
 
-static unsigned uc8279_68_lut_frames(Uc8179State *s)
+static unsigned uc8279_lut_frames(Uc8179State *s)
 {
     static const int level[] = { 0, 1, -1, 0 };
     static const int row_of[] = { 4, 2, 3, 1 };
     unsigned frames = 0;
 
     for (int r = 0; r < LUT_ROWS; r++) {
-        frames = MAX(frames, uc8279_68_row_frames(s, r));
+        frames = MAX(frames, uc8279_row_frames(s, r));
     }
     s->anim_n = MIN(frames, MAX_FRAMES);
     for (int f = 0; f < s->anim_n; f++) {
-        int vcom = uc8279_68_lut_level(s, 0, f);
+        int vcom = uc8279_lut_level(s, 0, f);
 
         for (int k = 0; k < 4; k++) {
-            int source = uc8279_68_lut_level(s, row_of[k], f);
+            int source = uc8279_lut_level(s, row_of[k], f);
 
             s->frames[f][k] = level[vcom] - level[source];
         }
@@ -418,7 +424,7 @@ static void uc8179_relax(Uc8179State *s, double now, bool leak)
         return;
     }
 
-    for (int i = 0; i < H * W; i++) {
+    for (int i = 0; i < s->visible_h * s->visible_w; i++) {
         Uc8179Ink *k = &s->ink[i];
         if (leak) {
             k->qf *= rf;
@@ -464,10 +470,10 @@ static void uc8179_run_frame(Uc8179State *s, int f)
     const float *e = s->frames[f];
     bool edges = bloom && (e[0] != e[1] || e[0] != e[2] || e[0] != e[3]);
 
-    for (int y = 0; y < H; y++) {
+    for (int y = 0; y < s->visible_h; y++) {
         const uint8_t *c = s->cls[y];
-        for (int x = 0; x < W; x++) {
-            Uc8179Ink *k = &s->ink[y * W + x];
+        for (int x = 0; x < s->visible_w; x++) {
+            Uc8179Ink *k = &s->ink[y * s->visible_w + x];
             if (c[x] >= 4) {
                 continue;
             }
@@ -482,10 +488,10 @@ static void uc8179_run_frame(Uc8179State *s, int f)
             if (edges && driven) {
                 float nb = 0;
                 nb += x > 0 && c[x - 1] < 4 ? e[c[x - 1]] - e[c[x]] : 0;
-                nb += x < W - 1 && c[x + 1] < 4 ? e[c[x + 1]] - e[c[x]] : 0;
+                nb += x < s->visible_w - 1 && c[x + 1] < 4 ? e[c[x + 1]] - e[c[x]] : 0;
                 nb += y > 0 && s->cls[y - 1][x] < 4 ?
                       e[s->cls[y - 1][x]] - e[c[x]] : 0;
-                nb += y < H - 1 && s->cls[y + 1][x] < 4 ?
+                nb += y < s->visible_h - 1 && s->cls[y + 1][x] < 4 ?
                       e[s->cls[y + 1][x]] - e[c[x]] : 0;
                 d += bloom * nb;
             }
@@ -581,12 +587,12 @@ static uint64_t uc8179_refresh(Uc8179State *s)
     timer_del(&s->drift_timer);
     uc8179_relax(s, now, now > s->t_refresh);
     /* Apply the controller's gate-scan and source-shift directions. */
-    for (int y = 0; y < H; y++) {
-        int r = (s->psr & PSR_UD ? H - 1 - y : y) +
-                (s->uc8279_68 ? H_ADDR - H : 0);
-        for (int x = 0; x < W; x++) {
-            int c = s->psr & PSR_SHL ? x : W - 1 - x;
-            if (s->uc8279_68 &&
+    for (int y = 0; y < s->visible_h; y++) {
+        int r = (s->psr & PSR_UD ? s->visible_h - 1 - y : y) +
+                (s->uc8279_68 ? H_ADDR - s->visible_h : 0);
+        for (int x = 0; x < s->visible_w; x++) {
+            int c = s->psr & PSR_SHL ? x : s->visible_w - 1 - x;
+            if ((s->uc8279_68 || s->a4) &&
                 (r >= s->height || c >= s->width ||
                  (s->partial && (!s->window_valid ||
                   c < s->win[0] || c > s->win[1] ||
@@ -599,8 +605,8 @@ static uint64_t uc8179_refresh(Uc8179State *s)
             s->cls[y][x] = o << 1 | nw;
         }
     }
-    if ((s->psr & PSR_REG) && s->uc8279_68) {
-        frames = uc8279_68_lut_frames(s);
+    if ((s->psr & PSR_REG) && (s->uc8279_68 || s->a4)) {
+        frames = uc8279_lut_frames(s);
     } else {
         frames = s->anim_n = s->psr & PSR_REG ?
                  uc8179_lut_frames(s) : uc8179_otp_frames(s);
@@ -624,6 +630,9 @@ static uint64_t uc8179_refresh(Uc8179State *s)
 
 static void uc8179_command(Uc8179State *s, uint8_t c)
 {
+    if (s->a4) {
+        trace_uc8279c_command(c, s->cmd, s->pos, s->cdi);
+    }
     s->cmd = c;
     s->pos = 0;
     s->rd = NULL;
@@ -705,14 +714,14 @@ static void uc8179_data(Uc8179State *s, uint8_t v)
         break;
     case 0x61:
     case 0x90:
-        if (s->uc8279_68 && s->pos < sizeof(s->args)) {
+        if ((s->uc8279_68 || s->a4) && s->pos < sizeof(s->args)) {
             s->args[s->pos++] = v;
             if (s->cmd == 0x61 && s->pos == 4) {
-                s->width = MIN(W, (s->args[0] << 8 | s->args[1]) & ~7);
+                s->width = MIN(s->visible_w, (s->args[0] << 8 | s->args[1]) & ~7);
                 s->height = MIN(H_ADDR, s->args[2] << 8 | s->args[3]);
             } else if (s->cmd == 0x90 && s->pos == 9) {
                 s->win[0] = (s->args[0] << 8 | s->args[1]) & ~7;
-                s->win[1] = MIN(W - 1, (s->args[2] << 8 | s->args[3]) | 7);
+                s->win[1] = MIN(s->visible_w - 1, (s->args[2] << 8 | s->args[3]) | 7);
                 s->win[2] = s->args[4] << 8 | s->args[5];
                 s->win[3] = MIN(H_ADDR - 1, s->args[6] << 8 | s->args[7]);
                 s->window_valid = s->win[0] <= s->win[1] &&
@@ -727,7 +736,7 @@ static void uc8179_data(Uc8179State *s, uint8_t v)
         break;
     case 0x10:
     case 0x13:
-        if (s->uc8279_68) {
+        if (s->uc8279_68 || s->a4) {
             unsigned x = 0, y = 0, wb = s->width / 8, height = s->height;
 
             if (s->partial) {
@@ -868,7 +877,9 @@ static void uc8179_reset_regs(Uc8179State *s)
     s->cdi = 0x31;      /* N2OCP off */
     s->partial = false;
     s->window_valid = false;
-    s->width = W;
+    s->visible_w = s->a4 ? A4_W : W;
+    s->visible_h = s->a4 ? A4_H : H;
+    s->width = s->visible_w;
     s->height = H_ADDR;
     s->pll = s->uc8279_68 ? 0x0e : 0;
     s->otp_clock = false;
@@ -920,11 +931,11 @@ static bool uc8179_update_display(void *opaque)
     s->redraw = false;
     uint32_t *d = (uint32_t *)surface_data(surface);
     int stride = surface_stride(surface) / 4;
-    for (int y = 0; y < H; y++) {
-        for (int x = 0; x < W; x++) {
-            float p = MIN(1.0f, MAX(0.0f, s->ink[y * W + x].p));
+    for (int y = 0; y < s->visible_h; y++) {
+        for (int x = 0; x < s->visible_w; x++) {
+            float p = MIN(1.0f, MAX(0.0f, s->ink[y * s->visible_w + x].p));
             uint8_t g = s->shade[(int)(p * SHADES + 0.5f)];
-            int dx = s->portrait ? H - 1 - y : x, dy = s->portrait ? x : y;
+            int dx = s->portrait ? s->visible_h - 1 - y : x, dy = s->portrait ? x : y;
             d[dy * stride + dx] = rgb_to_pixel32(g, g, g);
         }
     }
@@ -967,8 +978,9 @@ static void uc8179_realize(SSIPeripheral *d, Error **errp)
         error_setg(errp, "uc8179: swing-frames must be at least 1");
         return;
     }
-    s->ink = g_new0(Uc8179Ink, H * W);
-    for (int i = 0; i < H * W; i++) {
+    uc8179_reset_regs(s);
+    s->ink = g_new0(Uc8179Ink, s->visible_h * s->visible_w);
+    for (int i = 0; i < s->visible_h * s->visible_w; i++) {
         s->ink[i].p = 1;
     }
     s->frames = g_malloc(MAX_FRAMES * sizeof(*s->frames));
@@ -979,10 +991,10 @@ static void uc8179_realize(SSIPeripheral *d, Error **errp)
         float v = y <= 0.0031308f ? 12.92f * y : 1.055f * powf(y, 1 / 2.4f) - 0.055f;
         s->shade[i] = MIN(255, (int)(v * 255 + 0.5f));
     }
-    uc8179_reset_regs(s);
     s->redraw = true;
     s->con = qemu_graphic_console_create(dev, 0, &uc8179_ops, s);
-    qemu_console_resize(s->con, s->portrait ? H : W, s->portrait ? W : H);
+    qemu_console_resize(s->con, s->portrait ? s->visible_h : s->visible_w,
+                        s->portrait ? s->visible_w : s->visible_h);
     timer_init_ns(&s->busy_timer, QEMU_CLOCK_VIRTUAL, uc8179_busy_done, s);
     timer_init_ns(&s->anim_timer, QEMU_CLOCK_VIRTUAL, uc8179_anim_tick, s);
     timer_init_ns(&s->drift_timer, QEMU_CLOCK_VIRTUAL, uc8179_drift_tick, s);
@@ -1092,10 +1104,26 @@ static const TypeInfo uc8279_68_info = {
     .instance_init = uc8279_68_init,
 };
 
+static void uc8279c_a4_init(Object *obj)
+{
+    Uc8179State *s = UC8179(obj);
+
+    s->a4 = true;
+    s->frame_us = 11632;
+    s->swing = 10;
+}
+
+static const TypeInfo uc8279c_a4_info = {
+    .name = "uc8279c-a4",
+    .parent = TYPE_UC8179,
+    .instance_init = uc8279c_a4_init,
+};
+
 static void uc8179_register_types(void)
 {
     type_register_static(&uc8179_info);
     type_register_static(&uc8279_68_info);
+    type_register_static(&uc8279c_a4_info);
 }
 
 type_init(uc8179_register_types)

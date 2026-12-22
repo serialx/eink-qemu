@@ -22,7 +22,7 @@ class StockBootHarness(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         flash = Path(self.directory.name) / 'flash.bin'
-        data = bytearray(b'\xff' * 0x1000000)
+        data = bytearray(b'\xff' * getattr(self, 'flash_size', 0x1000000))
         data[0x10000:0x10008] = bytes.fromhex('123456789abcdef0')
         flash.write_bytes(data)
         self.err = tempfile.TemporaryFile()
