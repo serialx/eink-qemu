@@ -33,6 +33,7 @@ export function keyboardKey(machine: string | null, code: string): string | unde
     if (machine === 'sticky' && (code === 'Enter' || code === 'NumpadEnter')) return 'Power';
     if (!['ArrowUp', 'ArrowDown', 'KeyP'].includes(code) && !(machine === 'eego_a4' && code === 'Home')) return;
   }
+  if (machine === 'x4c' && code === 'Home') return;
   return keyboard[code];
 }
 
@@ -44,13 +45,13 @@ export function keyHint(machine: string, name: string): string {
 export function keyTitle(machine: string, name: string): string {
   const title = `${keyLabel(machine, name)} (${keyHint(machine, name)})`;
   if (name === 'Power') return `${title} · P holds Power while the key is down; hold for a long press (many firmwares sleep or power off)`;
-  const front = machine === 'x3' || machine === 'x4' ? ['Back', 'Confirm', 'Left', 'Right'].indexOf(name) : -1;
+  const front = ['x3', 'x4', 'x4c'].includes(machine) ? ['Back', 'Confirm', 'Left', 'Right'].indexOf(name) : -1;
   return front >= 0 ? `${title} · front key ${front + 1} of 4, from the left` : title;
 }
 
 export function keyboardHint(machine: string): string {
   if (machine === 'sticky') return 'Keyboard: ↑ ↓ · P / Enter for AI / Power · hold for a long press · touch the screen';
-  return machine === 'x3' || machine === 'x4' ? 'Keyboard: arrows · Enter · Esc / Backspace · hold P for a long press'
+  return ['x3', 'x4', 'x4c'].includes(machine) ? 'Keyboard: arrows · Enter · Esc / Backspace · hold P for a long press'
     : machine === 'picco' ? 'Keyboard: ↑ ↓ · hold P for a long press · touch the screen'
     : 'Keyboard: ↑ ↓ · Esc / H / Home · hold P for a long press · touch the screen';
 }
@@ -60,12 +61,17 @@ export function keyLabel(machine: string, name: string) {
 }
 
 export function keyLayout(machine: Machine) {
+  if (machine === 'x4c') return [
+    ...['Back', 'Confirm', 'Left', 'Right'].map(name => ({ name, edge: 'front' })),
+    { name: 'Power', edge: 'right' }, { name: 'Up', edge: 'left' }, { name: 'Down', edge: 'right' },
+    { name: 'Reset', edge: 'top' },
+  ];
   if (machine === 'sticky' || machine === 'eego_a4') return [
     { name: 'Power', edge: machine === 'sticky' ? 'right' : 'top' },
     { name: 'Up', edge: 'right' }, { name: 'Down', edge: 'right' },
     machine === 'sticky' ? { name: 'Reset', edge: 'bottom' } : { name: 'Home', edge: 'front' },
   ];
-  const names = machine === 'x3' || machine === 'x4' ? ['Back', 'Confirm', 'Up', 'Down', 'Left', 'Right', 'Power']
+  const names = ['x3', 'x4'].includes(machine) ? ['Back', 'Confirm', 'Up', 'Down', 'Left', 'Right', 'Power']
     : machine === 'picco' ? ['Up', 'Down', 'Power'] : ['Home', 'Up', 'Down', 'Power'];
   return names.map(name => ({ name, edge: 'row' }));
 }
@@ -85,13 +91,14 @@ export function renderKeys(machine: Machine, bind?: (button: HTMLButtonElement, 
     button.dataset.key = name;
     button.dataset.edge = edge;
     if (name === 'Reset') {
-      button.title = 'Reset pinhole · restart the board';
+      button.title = machine === 'x4c' ? 'Reset button · restart the board' : 'Reset pinhole · restart the board';
       button.addEventListener('click', () => document.getElementById('reset')!.click());
     } else {
       button.title = keyTitle(machine, name);
-      button.dataset.kbd = keyHint(machine, name);
+      button.dataset.kbd = machine === 'x4c' && name === 'Back' ? 'Esc' : keyHint(machine, name);
       if (edge !== 'row') {
         const shortcuts: Record<string, string> = {
+          Back: 'Escape Backspace', Confirm: 'Enter', Left: 'ArrowLeft', Right: 'ArrowRight',
           Up: 'ArrowUp', Down: 'ArrowDown', Home: 'Escape H Home', Power: machine === 'sticky' ? 'P Enter' : 'P',
         };
         button.setAttribute('aria-keyshortcuts', shortcuts[name]);

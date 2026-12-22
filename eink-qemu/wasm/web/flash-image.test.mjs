@@ -1,6 +1,8 @@
 // node --test eink-qemu/wasm/web/flash-image.test.mjs
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import './flash-image.js';
@@ -75,10 +77,34 @@ function table(picco = false) {
     entries.forEach(([type, subtype, offset, size], i) => {
         const pos = i * 32;
         view.setUint16(pos, 0x50aa, true); bytes[pos + 2] = type; bytes[pos + 3] = subtype;
+        if (type === 1 && subtype === 2) bytes.set(new TextEncoder().encode('nvs\0'), pos + 12);
         view.setUint32(pos + 4, offset, true); view.setUint32(pos + 8, size, true);
     });
     return bytes;
 }
+test('X4 Classic writes only the factory u8 and its checksum on panel changes', () => {
+    const profile = JSON.parse(readFileSync(new URL('../../profiles/x4c.json', import.meta.url)));
+    const page = value => execFileSync(process.env.PYTHON || 'python3', ['-c',
+        'import sys, mknvs; sys.stdout.buffer.write(mknvs.image(4096, "hw_calib", {"screenType": int(sys.argv[1])}))',
+        String(value)], {cwd: fileURLToPath(new URL('../../', import.meta.url))});
+    const flash = FlashImage.composeApp(app(), {machine: 'x4c', boot: app(), partitions: table()});
+    const nvs = flash.subarray(0x9000, 0xa000), seed = page(2);
+    for (const [panel, value] of Object.entries(profile.panels)) {
+        FlashImage.setFactoryPanel(flash, profile, panel, seed);
+        assert.deepEqual(Buffer.from(nvs), page(value));
+    }
+    nvs[32] &= ~12; // Deleted entry, still holding its old bytes.
+    const saved = nvs.slice();
+    FlashImage.setFactoryPanel(flash, profile, 'uc8179', seed);
+    assert.deepEqual(nvs, saved);
+
+    const dump = value => execFileSync(process.env.PYTHON || 'python3',
+        ['-m', 'eink-qemu.tests.classic_nvs', String(value)], {cwd: fileURLToPath(new URL('../../../', import.meta.url))});
+    flash.set(dump(1), 0x8000);
+    FlashImage.setFactoryPanel(flash, profile, 'ssd1677', seed);
+    assert.deepEqual(Buffer.from(flash.subarray(0x8000, 0xe000)), dump(3));
+});
+
 test('Picco is an explicit S3 board with its own composition assets', () => {
     assert.equal(FlashImage.selectMachine(9, 'picco'), 'picco');
     assert.throws(() => FlashImage.selectMachine(5, 'picco'), /conflicts/);

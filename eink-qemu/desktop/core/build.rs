@@ -14,6 +14,8 @@ fn main() {
         ("x4", "x4", ""),
         ("x4-uc", "x4", "uc8179"),
         ("x4pro", "x4pro", ""),
+        ("x4c", "x4c", ""),
+        ("x4c-ssd", "x4c", "ssd1677"),
         ("picco", "picco", ""),
         ("eego_a4", "eego_a4", ""),
         ("sticky", "sticky", ""),

@@ -73,6 +73,47 @@ static void identity(void)
     assert(uc8179_transfer(&s->parent_obj, 0xff) == 0);
     drop(s);
 }
+static void chip_select(Uc8179State *s, bool level)
+{
+    uc8179_set_cs(&s->parent_obj, level);
+    s->parent_obj.cs = level; /* SSI stores CS after the callback. */
+}
+static void split_read(void)
+{
+    Uc8179State *s = make(true);
+    int line = 1;
+    s->sda_out = &line;
+    for (int falling = 0; falling < 2; falling++) {
+        s->shift_on_falling = falling;
+        for (int dc_first = 0; dc_first < 2; dc_first++) {
+            chip_select(s, false);
+            uc8179_set_dc(s, 0, 0);
+            uc8179_transfer(&s->parent_obj, 0x70);
+            if (dc_first) {
+                uc8179_set_dc(s, 0, 1);
+                assert(line == 0);
+            }
+            chip_select(s, true);
+            assert(line == 1);
+            if (!dc_first) {
+                uc8179_set_dc(s, 0, 1);
+                assert(line == 1);
+            }
+            chip_select(s, false);
+            unsigned id = 0;
+            for (int bit = 0; bit < 24; bit++) {
+                id = (id << 1) | line;
+                uc8179_set_sclk(s, 0, 1);
+                if (falling) assert(line == (id & 1));
+                uc8179_set_sclk(s, 0, 0);
+            }
+            assert(id == 0x000f68);
+            chip_select(s, true);
+            assert(line == 1);
+        }
+    }
+    drop(s);
+}
 static void timing(void)
 {
     Uc8179State *s = make(true);
@@ -180,6 +221,25 @@ static void addressing(void)
     assert(s->ink[0].p == 1);
     free(plane); drop(s);
 }
+static void start_offset(void)
+{
+    for (int reverse = 0; reverse < 2; reverse++) {
+        Uc8179State *s = make(true);
+        s->animate = false;
+        command(s, 0x00, (uint8_t[]){reverse ? 0x13 : 0x1f}, 1);
+        command(s, 0x61, (uint8_t[]){0,8,0,2}, 4);
+        command(s, 0x65, (uint8_t[]){0,16,0,4}, 4);
+        /* Asymmetric marks distinguish both axes within S16..23, G4..5. */
+        command(s, 0x13, (uint8_t[]){0x7f,0xfb}, 2);
+        command(s, 0x12, NULL, 0);
+        int g4 = (H - 5) * W + (reverse ? 18 : 16);
+        int g5 = (H - 6) * W + (reverse ? 23 : 21);
+        for (int i = 0; i < W*H; i++) {
+            assert(s->ink[i].p == (i == g4 || i == g5 ? 0 : 1));
+        }
+        finish(s); drop(s);
+    }
+}
 static void reset(void)
 {
     Uc8179State *s = make(true);
@@ -201,8 +261,15 @@ static void orientation(void)
         for (int shl = 0; shl < 2; shl++) {
             Uc8179State *s = make(true);
             s->animate = false;
-            s->psr = 0x13 | (ud ? PSR_UD : 0) | (shl ? PSR_SHL : 0);
-            s->ram[PLANE_NEW][120][0] = 0x7f;
+            uint8_t psr = 0x13 | (ud ? PSR_UD : 0) | (shl ? PSR_SHL : 0);
+            int first = ud ? 0 : 120;
+            int last = first + H - 1;
+            command(s, 0x00, (uint8_t[]){psr, 0x48}, 2);
+            command(s, 0x61, (uint8_t[]){3,32,2,88}, 4);
+            command(s, 0x65, (uint8_t[]){0,0,0,0}, 4);
+            command(s, 0x91, NULL, 0);
+            command(s, 0x90, (uint8_t[]){0,0,3,31,0,first,last>>8,last,1}, 9);
+            command(s, 0x13, (uint8_t[]){0x7f}, 1);
             command(s, 0x12, NULL, 0);
             int black = (ud ? H - 1 : 0) * W + (shl ? 0 : W - 1);
             for (int i = 0; i < W*H; i++) assert(s->ink[i].p == (i == black ? 0 : 1));
@@ -250,9 +317,11 @@ int main(int argc, char **argv)
 {
     assert(argc == 2);
     if (!strcmp(argv[1], "identity")) identity();
+    else if (!strcmp(argv[1], "split_read")) split_read();
     else if (!strcmp(argv[1], "timing")) timing();
     else if (!strcmp(argv[1], "lut")) lut();
     else if (!strcmp(argv[1], "addressing")) addressing();
+    else if (!strcmp(argv[1], "start_offset")) start_offset();
     else if (!strcmp(argv[1], "reset")) reset();
     else if (!strcmp(argv[1], "orientation")) orientation();
     else if (!strcmp(argv[1], "turbo")) turbo();
@@ -306,6 +375,9 @@ static void drop(Uc8179State *s) { free(s->ink); free(s->frames); free(s); }
     def test_measured_identity(self):
         self.check_case('identity')
 
+    def test_split_read_releases_and_reselects_sda(self):
+        self.check_case('split_read')
+
     def test_long_lut_keeps_virtual_deadlines_representable(self):
         self.check_case('long_lut')
 
@@ -317,6 +389,9 @@ static void drop(Uc8179State *s) { free(s->ink); free(s->frames); free(s); }
 
     def test_visible_gate_offset_and_partial_window(self):
         self.check_case('addressing')
+
+    def test_gate_and_source_start(self):
+        self.check_case('start_offset')
 
     def test_reset_cancels_busy_and_animation(self):
         self.check_case('reset')

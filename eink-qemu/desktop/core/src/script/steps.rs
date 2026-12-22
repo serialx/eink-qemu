@@ -26,9 +26,9 @@ Waiting
 Input (each is an action: later waits look only at what follows it; each
 first waits up to 3 s for the firmware's log to go quiet, see --input-quiet)
   press:KEY[:MS]             press and release a key (hold 150 ms of guest time)
-                             X3, X4: back confirm left right up down power
+                             X3, X4, X4 Classic: back confirm left right up down power
                              X4 Pro, A4: up down power home    Picco, Sticky: up down power
-  touch:X,Y[:MS]             tap the touchscreen (S3 boards) at pixels of the
+  touch:X,Y[:MS]             tap the touchscreen on a touch device at pixels of the
                              screenshot (origin top left), or percentages: touch:50%,90%
   swipe:DIR[:MS]             swipe left, right, up or down across the middle
   swipe:X1,Y1,X2,Y2[:MS]     swipe between two points (default 300 ms)

@@ -11,6 +11,17 @@ use std::sync::LazyLock;
 const CROSSPOINT_JSON: &str = include_str!("../../../profiles/crosspoint.json");
 const XTEINK_STOCK_JSON: &str = include_str!("../../../profiles/xteink-stock.json");
 
+#[derive(Deserialize)]
+pub struct FactoryPanel {
+    pub namespace: String,
+    pub key: String,
+    pub panels: BTreeMap<String, u8>,
+}
+
+pub static X4C: LazyLock<FactoryPanel> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../profiles/x4c.json")).expect("profiles/x4c.json")
+});
+
 /// CrossPoint Reader and its forks.
 pub struct CrossPoint {
     /// Strings (NUL-terminated in the image) that mark a CrossPoint app.
@@ -182,6 +193,29 @@ pub static XTEINK_STOCK: LazyLock<XteinkStock> = LazyLock::new(|| {
     let file: XteinkStockFile = serde_json::from_str(XTEINK_STOCK_JSON).expect("profiles/xteink-stock.json");
     XteinkStock { power_wait: regex(&file.ready.power_wait) }
 });
+
+/// The combined C3 release says "x4" on both boards. Only S3 markers
+/// identify a single board. Ignore ambiguous images, including duplicates.
+pub fn s3_board(app: &[u8]) -> Option<&'static str> {
+    static MARKERS: LazyLock<(regex::bytes::Regex, BTreeMap<String, String>)> = LazyLock::new(|| {
+        let mut markers = BTreeMap::new();
+        for source in [CROSSPOINT_JSON, XTEINK_STOCK_JSON] {
+            let profile: serde_json::Value = serde_json::from_str(source).unwrap();
+            for (board, marker) in profile["detect"]["board_markers"].as_object().unwrap() {
+                markers.insert(marker.as_str().unwrap().to_string(), board.clone());
+            }
+        }
+        let pattern = markers.keys().map(|s| regex::escape(s)).collect::<Vec<_>>().join("|");
+        (regex::bytes::Regex::new(&pattern).unwrap(), markers)
+    });
+    let segments = crate::flash::check_app(app, false).ok()?;
+    let mut found = segments.into_iter().flat_map(|data| MARKERS.0.find_iter(data));
+    let marker = std::str::from_utf8(found.next()?.as_bytes()).ok()?;
+    if found.next().is_some() {
+        return None;
+    }
+    MARKERS.1.get(marker).map(String::as_str)
+}
 
 fn has_strings(app: &[u8], strings: &[String]) -> bool {
     strings.iter().all(|s| {

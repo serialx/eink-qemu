@@ -11,7 +11,7 @@ import globalA4 from '../../profiles/eego-global.json' with { type: 'json' };
 import china from '../../profiles/eego-china.json' with { type: 'json' };
 import type { AttachHandlers, Backend, DropHandlers, FileRef, Screen } from './backend';
 import { firmwareStore, type KeptFirmware } from './firmware-store';
-import { devicesOf, selectedDevice, machines as MACHINES, screenSize, shortNames } from './devices';
+import { devicesOf, selectedDevice, linkedPanel, machines as MACHINES, screenSize, shortNames } from './devices';
 import { forwardKeyboard } from './keyboard';
 import {
   AppError, type CardInfo, type FirmwareInfo, type MadeCard, type SdListing, type SessionInfo,
@@ -50,14 +50,13 @@ function saveBlob(bytes: Uint8Array, name: string) {
 
 /* Settings: the URL first (?device= ?panel= ?wifi=off ?ghosting=0 ?turbo=0),
    then what this browser saved, then the defaults. */
-const KEYS = { device: 'eink-qemu-device', panel: 'eink-qemu-panel', stickyPanel: 'eink-qemu-sticky-panel', wifi: 'eink-qemu-wifi', ghosting: 'eink-qemu-ghosting', turbo: 'eink-qemu-turbo' };
+const KEYS = { device: 'eink-qemu-device', panel: 'eink-qemu-panel', x4cPanel: 'eink-qemu-x4c-panel', stickyPanel: 'eink-qemu-sticky-panel', wifi: 'eink-qemu-wifi', ghosting: 'eink-qemu-ghosting', turbo: 'eink-qemu-turbo' };
 const saved = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 function loadSettings(): Settings {
   const device = params.get('device') ?? saved(KEYS.device);
-  const legacy = saved(KEYS.panel);
-  const requested = params.get('panel');
-  const panel = requested?.startsWith('uc') ? requested : legacy;
-  const stickyPanel = params.get('stickyPanel') ?? (requested?.startsWith('ssd') ? requested : saved(KEYS.stickyPanel) ?? legacy);
+  const panel = saved(KEYS.panel);
+  const x4cPanel = saved(KEYS.x4cPanel);
+  const stickyPanel = params.get('stickyPanel') ?? saved(KEYS.stickyPanel) ?? panel;
   const on = (name: 'wifi' | 'ghosting' | 'turbo') => {
     const given = params.get(name);
     if (given !== null) return given !== '0' && given !== 'off';
@@ -67,12 +66,26 @@ function loadSettings(): Settings {
   return {
     device: device === 'auto' || MACHINES.includes(device as Machine) ? device as Settings['device'] : 'auto',
     panel: panel === 'uc8179' ? panel : 'uc8279-68',
+    x4cPanel: x4cPanel === 'ssd1677' || x4cPanel === 'uc8179' ? x4cPanel : 'uc8279-68',
     stickyPanel: stickyPanel === 'ssd2677' ? stickyPanel : 'ssd1677',
     wifi: on('wifi'), wifiMode: 'nat', ghosting: on('ghosting'), turbo: on('turbo'),
     firmware: null, card: null, elf: null, elfAuto: false,
   };
 }
 let settings = loadSettings();
+// Use ?panel once, on the first compatible reader.
+// A saved device can belong to a different file.
+let pendingPanel = params.get('panel');
+function applyLinkedPanel(device: Settings['device']) {
+  if (!pendingPanel || device === 'auto') return;
+  if (device !== 'sticky' || !params.has('stickyPanel')) {
+    const choice = linkedPanel(device, pendingPanel);
+    if (!choice) return;
+    Object.assign(settings, choice);
+  }
+  pendingPanel = null;
+}
+if (deviceOverride) applyLinkedPanel(deviceOverride);
 
 /* Files: pickers and drops hand the page a token; the File or entry stays here. */
 type Source = { kind: 'file'; file: File } | { kind: 'entry'; entry: FileSystemEntry } | { kind: 'url'; url: string };
@@ -178,11 +191,11 @@ async function useFile(file: File, keep = true): Promise<Setup> {
   const remembered = recent.find((r) => r.id === info.path)?.device;
   const saved = remembered && remembered !== 'auto' && devicesOf(info.chip).includes(remembered) ? remembered : 'auto';
   const choice = deviceOverride ?? saved;
-  // China firmware has no distinctive descriptor. Its identifying strings
-  // can be anywhere in the app, beyond the metadata preview.
+  // Board markers can be anywhere in the app, beyond the metadata preview.
   const bytes = choice === 'auto' && info.chip === 'ESP32-S3' && file.size <= 16 * MiB
     ? new Uint8Array(await file.arrayBuffer()) : null;
   settings.device = selectedDevice(choice, info, bytes ?? head) ?? 'auto';
+  applyLinkedPanel(settings.device);
   firmware = { source: { kind: 'file', file }, info, bytes };
   if (keep) {
     // The list changes now; the copy is kept in the background.
@@ -621,6 +634,7 @@ export const browser: Backend = {
         const name = flash.split('/').pop() || flash;
         firmware = { source: { kind: 'url', url: flash }, info: describeFirmware(name, bytes.length, bytes.subarray(0, HEAD), null), bytes };
         settings.device = selectedDevice(deviceOverride ?? 'auto', firmware.info, bytes) ?? 'auto';
+        applyLinkedPanel(settings.device);
       } catch (error) { problems.push(`Firmware: ${errorMessage(error)}`); }
     } else if (recent.length) {
       // The firmware last chosen in this browser, ready for Start.
@@ -646,7 +660,7 @@ export const browser: Backend = {
       firmwareStore.device(id, device).catch(() => {});
     }
     try {
-      for (const key of ['device', 'panel', 'stickyPanel', 'wifi', 'ghosting', 'turbo'] as const) {
+      for (const key of ['device', 'panel', 'x4cPanel', 'stickyPanel', 'wifi', 'ghosting', 'turbo'] as const) {
         if (!(key in patch)) continue;
         const value = settings[key];
         localStorage.setItem(KEYS[key], typeof value === 'boolean' ? (value ? '1' : '0') : value);

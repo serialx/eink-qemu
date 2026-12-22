@@ -70,6 +70,16 @@ class MkflashTest(unittest.TestCase):
 
     def test_device_cases(self):
         cases = json.loads(Path(__file__).with_name('device-cases.json').read_text())
+        for marker, expected in cases['markers']:
+            app = bytearray(32)
+            app[:2] = b'\xe9\x01'
+            struct.pack_into('<I', app, 28, len(marker))
+            app += marker.encode() + b'CROSSPOINT-BOARD-V1:x4c;'
+            self.assertEqual(mkflash.device('app.bin', 9, image=app), expected)
+            self.assertEqual(mkflash.device('picco.bin', 9, image=app), 'picco')
+            self.assertEqual(mkflash.device('app.bin', 5, image=app), 'x3')
+            app[1] = 2
+            self.assertEqual(mkflash.device('app.bin', 9, image=app), 'x4pro')
         for name, c3, s3 in cases['names']:
             for prefix in cases['prefixes']:
                 path = prefix + name + '.bin'

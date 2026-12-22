@@ -4,7 +4,7 @@ eink-qemu is based on upstream **QEMU 11.1.2**, with ported Espressif SoC models
 and simulates the **Xteink X4 Pro** (ESP32-S3R8, 16 MB flash, 8 MB octal PSRAM) closely enough to run **any
 unmodified X4 Pro firmware**: the stock firmware, CrossInk, CrossDink, or a bare
 ESP-IDF/Arduino app. It also simulates the **Xteink X3** (ESP32-C3; see the X3
-section) for the CrossPoint X3/X4 binary, the [EEGOREAD A4](#eegoread-a4)
+section) for the CrossPoint X3/X4 binary, the **Xteink X4 Classic** (`x4c`), the [EEGOREAD A4](#eegoread-a4)
 and the [Seeed Studio reTerminal Sticky](#seeed-studio-reterminal-sticky). The goal is firmware development without the physical device:
 the screen, SD card, keys, touch, clock and battery behave like the board.
 The tools assume ESP-IDF and nothing else about the firmware; what they know
@@ -91,7 +91,8 @@ macOS: `brew install glib pixman ninja pkg-config python3 libgcrypt libpng libsl
 
 Any app `.bin`, merged image, build directory or flash dump works. An official
 CrossPoint release app is an easy start: the `crosspoint-<version>-x3-x4.bin`
-asset for X3 (ESP32-C3), or `crosspoint-<version>-x4pro.bin` for X4 Pro
+asset for X3 (ESP32-C3), `crosspoint-<version>-x4c.bin` for X4 Classic,
+or `crosspoint-<version>-x4pro.bin` for X4 Pro
 (ESP32-S3):
 
 ```sh
@@ -110,7 +111,7 @@ provenance, licenses and regeneration commands are in
 [eink-qemu/boot/](eink-qemu/boot/README.md). CrossPoint X3 images (those that
 carry its `cphw`/`dev_det` strings) get its cached device type in NVS.
 See [Sticky](#seeed-studio-reterminal-sticky) for the Seeed first-run settings.
-`--machine x3|x4|x4pro|picco|eego_a4|sticky` checks that the image matches
+`--machine x3|x4|x4pro|x4c|picco|eego_a4|sticky` checks that the image matches
 the requested machine.
 
 Other inputs:
@@ -118,7 +119,7 @@ Other inputs:
   merges its `bootloader.bin`, `partition*.bin` and app (`firmware.bin`, or the
   only other `.bin`) at 0x0, 0x8000 and the app's partition. Nested IDF
   boot/table directories work.
-- A complete 16 MiB (Sticky 32 MiB) flash image passes through unchanged:
+- A complete 16 MiB (Sticky 32 MiB) flash image retains its own layout:
   `python3 eink-qemu/mkflash.py dump.bin flash.bin`.
 - A real-device dump: `esptool.py --chip esp32s3 read_flash 0 0x1000000 flash.bin`
   for a 16 MiB board. Use `esptool.py --chip esp32s3 read_flash 0 0x2000000 flash.bin`
@@ -129,7 +130,13 @@ alone cannot identify the selected board, `mkflash.py` records it in the
 64 erased bytes at `0x8c00` just after the partition table. For example,
 `eink-qemu machine=x4` followed by a newline keeps `flash.bin` on the X4
 after a rename. For `run.sh` and `drive.py`, `X4MACHINE` takes priority over
-the record, which takes priority over the filename.
+the record, which takes priority over the filename. On S3 a single board
+marker in the active app can identify a file with a generic name.
+
+On X4 Classic, `X4PANEL` selects `uc8279-68` (default), `uc8179` or `ssd1677`.
+The tools populate erased NVS with the factory panel setting
+from `eink-qemu/profiles/x4c.json`. In existing NVS only a live
+`hw_calib/screenType` entry and its CRC change.
 
 Prefilling Seeed settings also records `machine=sticky offline=1`.
 Wi-Fi stays off when the image is reopened. To use Wi-Fi, compose the
@@ -396,7 +403,7 @@ bit, an `ESP_ERR_INVALID_STATE`, or a timeout in the log. Map new devices with
 
 The Emscripten build uses Kohei Tokunaga's **wasm64 TCG JIT backend**: cold
 translation blocks run through TCI, and hot blocks become Wasm modules at
-runtime. Both X3 (`qemu-system-riscv32.js`) and X4 Pro
+runtime. The builds cover C3 readers (`qemu-system-riscv32.js`) and S3 readers including X4 Classic
 (`qemu-system-xtensa.js`) are built. This replaces the older QEMU 9.2.2 TCI
 port on `serialx/wasm`; firmware images need no changes.
 
@@ -459,7 +466,8 @@ packaged `web-dist` for development; see
 
 Open `http://127.0.0.1:8000`, choose a release app `.bin`, a merged image or a
 16 or 32 MiB flash dump and optionally an SD image; for example
-`crosspoint-<ver>-x3-x4.bin` for X3 or `crosspoint-<ver>-x4pro.bin` for X4 Pro
+`crosspoint-<ver>-x3-x4.bin` for X3, `crosspoint-<ver>-x4c.bin` for X4 Classic
+or `crosspoint-<ver>-x4pro.bin` for X4 Pro
 from the [CrossPoint releases](https://github.com/crosspoint-reader/crosspoint-reader/releases).
 The browser adds the bundled bootloader and partition table, and CrossPoint's
 NVS entry for a CrossPoint X3 app; app bytes stay unchanged. No esptool or PlatformIO is needed.
@@ -487,7 +495,7 @@ selects the HMP monitor. Smoke tests copy both input images and save logs,
 measurements and PPM panel captures under `build-wasm/evidence/smoke`:
 
 ```sh
-eink-qemu/wasm/smoke.sh flash.bin sd.img  # X3 or X4 Pro Home, JIT and panel
+eink-qemu/wasm/smoke.sh flash.bin sd.img  # CrossPoint Home, JIT and panel
 eink-qemu/wasm/smoke.sh --rom-only       # no firmware; used in CI
 eink-qemu/wasm/package-web.sh           # package existing default-mode binaries
 ```
@@ -1050,6 +1058,54 @@ The X4 SSD1677 model supports framebuffer writes, RAM windows and active-high
 BUSY. Refresh timing is simplified and ghosting is not modeled. The console
 uses the device's 480x800 portrait orientation; TRMNL draws its setup interface
 in landscape.
+
+## Xteink X4 Classic
+
+The X4 Classic (X4C, X4 V2) is a button-only ESP32-S3 reader. It has no
+touch controller or frontlight. Use `-machine x4c` for the default UC8279
+revision 0x68, or select `-machine x4c,panel=uc8179` or
+`-machine x4c,panel=ssd1677`. The display is 480×800 in portrait mode.
+
+Start with the [CrossPoint 2.1.0 X4C app](https://github.com/crosspoint-reader/crosspoint-reader/releases/download/2.1.0/crosspoint-2.1.0-x4c.bin)
+(SHA-256 `ec3eeadc15388c5eaf456c2ec2ebdeea0f16116c0286db70e77b9aee8ceec461`).
+
+```sh
+python3 eink-qemu/mkflash.py crosspoint-2.1.0-x4c.bin flash-x4c.bin
+python3 eink-qemu/mksd.py sd.img
+build/qemu-system-xtensa -machine x4c -icount shift=0,sleep=on \
+  -drive file=flash-x4c.bin,if=mtd,format=raw -drive file=sd.img,if=sd,format=raw \
+  -serial null -chardev stdio,id=cdc \
+  -global driver=misc.esp32s3.usb_serial_jtag,property=chardev,value=cdc
+```
+
+The [FreeInk board notes](https://github.com/Free-Ink/freeink-sdk/blob/f588436f25c226d4d9e9de53ab042d1871a885ac/docs/xteink-x4c-support.md)
+give the pin assignments. Numbers below are GPIOs.
+
+| Hardware | Pins | Model |
+| --- | --- | --- |
+| ESP32-S3R8 | USB 19/20 | 16 MiB flash, 8 MiB octal PSRAM, USB console |
+| GPSPI2 display | SCLK 12, MOSI 11, CS 13, DC 14, reset 10, BUSY 18 | 800×480, half-duplex reads on MOSI, no MISO |
+| Side keys | Up 0, Down 7, Power 3 | Active low. GPIO0 keeps the flash boot strap as on X4 Pro. |
+| Front keys | Back 9, Confirm 8, Left 5, Right 2 | Independent active-low inputs |
+| Reset button | Top edge | Restarts the chip. Use `system_reset` in the monitor. |
+| SDMMC slot 1 | CLK 41, CMD 42, D0 40, enable 6 | One-bit bus. The active-low card power gate has no effect. |
+| I2C0 | SDA 39, SCL 38 | BM8563 clock at 0x51, CW2017 gauge at 0x63, QMI8658 IMU at 0x6B without an interrupt line |
+| Other | Main rail 1, charge status 21, input 4 | Rail assumed on. Charge status stays low (discharging). GPIO4 has no known function and floats high in the model. |
+
+Use the arrow keys, Esc or Backspace, Enter and P. The monitor accepts
+`qom-set /machine/x4c-keys confirm true` and `false` for press and release.
+The seven GPIO keys are RTC pads and can wake light or deep sleep when armed.
+The panel retains its image. A cold boot or a Power wake from deep sleep
+holds Power for 2500 ms by default (`-global x4c-keys.power-boot-ms=2500`).
+This gives Xteink Licorice time to finish its Power check on first start.
+
+The UC8279 and UC8179 idle with BUSY high. Command `0x70` returns
+`00 0F 68` or `00 00 01` in the first three bytes. The SSD1677 idles low
+and leaves MOSI pulled high (`FF FF FF`). [CrossPoint 2.1.0's probe](https://github.com/Free-Ink/freeink-sdk/blob/f588436f25c226d4d9e9de53ab042d1871a885ac/libs/hardware/XteinkDetect/src/XteinkDetect.cpp#L466-L523)
+needs the factory NVS entry `hw_calib/screenType` (u8, value 3) to select
+SSD1677 on that response. It defaults to UC8279 if the entry is absent.
+The machine never writes this entry. Panel timing uses the existing controller
+models and has not been measured on an X4 Classic.
 
 ## BOOX Picco (`-machine picco`, ESP32-S3)
 

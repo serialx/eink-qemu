@@ -134,7 +134,7 @@ pub struct StartOptions {
     pub animate: Option<bool>,
     /// How long the board holds Power pressed at a cold boot, in guest ms
     /// (firmware that turns itself off unless Power is held); None keeps
-    /// the board's default (3000 on Sticky, 1500 elsewhere).
+    /// the board's default (3000 on Sticky, 2500 on X4 Classic, 1500 elsewhere).
     #[serde(default)]
     pub power_hold_ms: Option<u32>,
     /// Firmware log override. Defaults to UART0 on Sticky, USB Serial/JTAG elsewhere.
@@ -813,10 +813,10 @@ impl Session {
         if let Some(share) = &self.qemu.share {
             args.extend(["-L".into(), share.to_string_lossy().into_owned()]);
         }
-        let x4_ultrachip = machine == "x4" && options.panel != "ssd1677";
+        let x4_ultrachip = matches!(machine, "x4" | "x4c") && options.panel != "ssd1677";
         args.extend([
             "-machine".into(),
-            if matches!(machine, "x4pro" | "sticky") || x4_ultrachip {
+            if matches!(machine, "x4pro" | "x4c" | "sticky") || x4_ultrachip {
                 format!("{machine},panel={}", options.panel)
             } else {
                 machine.to_string()
@@ -834,6 +834,7 @@ impl Session {
                 .map_err(|_| AppError::new("EQEMU", "Invalid turbo resources; run prepare-resources.sh again."))?;
             let key = match machine {
                 "x4" if x4_ultrachip => "x4-uc",
+                "x4c" if !x4_ultrachip => "x4c-ssd",
                 "sticky" if options.panel == "ssd2677" => "sticky-2677",
                 _ => machine,
             };
@@ -850,7 +851,7 @@ impl Session {
             }
         }
         if let Some(ms) = options.power_hold_ms {
-            let keys = if machine == "x3" || machine == "x4" { "x3-keys" } else { "x4pro-keys" };
+            let keys = match machine { "x3" | "x4" => "x3-keys", "x4c" => "x4c-keys", _ => "x4pro-keys" };
             args.extend(["-global".into(), format!("{keys}.power-boot-ms={ms}")]);
         }
         args.extend([
@@ -1640,6 +1641,29 @@ mod wifi_tests {
         global.extend_from_slice(markers);
         assert_eq!(launch("eego_a4", &global, &[]), ["-machine", "eego_a4", "-global", "gslx680.touch-map=five-point"]);
         assert_eq!(launch("eego_a4", &global, &["gslx680.touch-map=linear"]), ["-machine", "eego_a4"]);
+    }
+
+    #[tokio::test]
+    async fn classic_panel_and_power_options() {
+        struct Sink;
+        impl Events for Sink {}
+        let session = Session::new(Arc::new(Sink), QemuPaths { bin: ".".into(), share: None, plugins: ".".into() }, None);
+        let mut options = old_options();
+        options.machine = "x4c".into();
+        options.turbo = true;
+        for panel in ["uc8279-68", "uc8179", "ssd1677"] {
+            options.panel = panel.into();
+            let args = session.args(&options, Path::new("flash"), Path::new("sd"), "port=1", "localhost:2", None).unwrap();
+            assert!(args.contains(&format!("x4c,panel={panel}")));
+            assert!(args.contains(&"dwc_sdmmc.timing=off".into()));
+            assert_eq!(args.contains(&"ssd1677.busy-ms=1".into()), panel == "ssd1677");
+            assert_eq!(args.contains(&"uc8179.ghosting=off".into()), panel != "ssd1677");
+            assert_eq!(args.contains(&"uc8179.pon-ms=1".into()), panel != "ssd1677");
+            assert!(!args.iter().any(|a| a.contains("power-boot-ms")));
+        }
+        options.power_hold_ms = Some(3000);
+        let args = session.args(&options, Path::new("flash"), Path::new("sd"), "port=1", "localhost:2", None).unwrap();
+        assert!(args.contains(&"x4c-keys.power-boot-ms=3000".into()));
     }
 
     #[tokio::test]

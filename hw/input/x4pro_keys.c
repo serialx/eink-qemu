@@ -1,13 +1,13 @@
 /*
  * Xteink X4 Pro physical keys: Up (GPIO0), Down (GPIO7), Power (GPIO3),
- * active low with pull-ups. Power can be active high for the EEGOREAD A4. Driven from the host keyboard (Up/Down arrows, P)
- * and from QOM bool properties "up", "down", "power" for scripted presses:
+ * active low with pull-ups. X4 Classic adds Back, Confirm, Left and Right.
+ * Power can be active high for the EEGOREAD A4. Use the host keyboard
+ * or QOM bool properties for scripted presses e.g.
  *   qom-set /machine/x4pro-keys down true
- * "power-boot-ms" holds Power pressed that long when the RTC controller
- * signals a cold power-on ("boot" line 0), or a wake from deep sleep by a pad
- * ("boot" line 1) while Power is pressed or was pressed in the last 2 s:
- * the hand that turns the device on is still on the button while the
- * firmware checks it. Software resets, watchdog resets and timer wakes boot
+ * "power-boot-ms" holds Power after a cold start ("boot" line 0) or a pad
+ * wake from deep sleep ("boot" line 1) if Power is down or was pressed in
+ * the last 2 s with no other key down.
+ * Software resets, watchdog resets and timer wakes boot
  * with Power released. On Sticky, defer new direction presses until that
  * synthetic hold ends to avoid sending unintended Power combinations.
  * Keys already down at boot remain visible as intentional boot chords.
@@ -28,11 +28,15 @@
 #define TYPE_X4PRO_KEYS "x4pro-keys"
 OBJECT_DECLARE_SIMPLE_TYPE(X4ProKeysState, X4PRO_KEYS)
 
-enum { KEY_UP, KEY_DOWN, KEY_POWER, KEY_COUNT };
+enum {
+    KEY_UP, KEY_DOWN, KEY_POWER, KEY_BACK, KEY_CONFIRM, KEY_LEFT, KEY_RIGHT,
+    KEY_COUNT
+};
 
 struct X4ProKeysState {
     SysBusDevice parent_obj;
     QemuInputHandlerState *input;
+    int num_keys;
     qemu_irq out[KEY_COUNT];
     QEMUTimer boot_timer;
     uint32_t power_boot_ms;
@@ -44,14 +48,14 @@ struct X4ProKeysState {
     int64_t power_down_ms;      /* virtual ms Power was last pressed, or -1 */
 };
 
-/* A pad wake within this long of a Power press was that press. */
+/* Allow for Power being released before the reset completes. */
 #define POWER_WAKE_WINDOW_MS 2000
 
 static void keys_update(X4ProKeysState *s)
 {
-    for (int i = 0; i < KEY_COUNT; i++) {
+    for (int i = 0; i < s->num_keys; i++) {
         /* Release synthetic Power before publishing deferred key presses. */
-        int k = s->defer_boot_keys ? KEY_COUNT - 1 - i : i;
+        int k = s->defer_boot_keys ? s->num_keys - 1 - i : i;
         bool down = s->pressed[k] || (k == KEY_POWER && s->boot_hold);
 
         if (s->boot_hold && s->deferred[k]) {
@@ -78,17 +82,27 @@ static void keys_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
 {
     X4ProKeysState *s = X4PRO_KEYS(dev);
     QemuInputKeyEvent *key = &evt->key;
-    int qcode = qemu_input_linux_to_qcode(key->key);
-    int k = qcode == Q_KEY_CODE_UP ? KEY_UP : qcode == Q_KEY_CODE_DOWN ? KEY_DOWN
-          : qcode == Q_KEY_CODE_P ? KEY_POWER : -1;
+    int k;
 
-    if (k >= 0) {
+    switch (qemu_input_linux_to_qcode(key->key)) {
+    case Q_KEY_CODE_UP:        k = KEY_UP; break;
+    case Q_KEY_CODE_DOWN:      k = KEY_DOWN; break;
+    case Q_KEY_CODE_LEFT:      k = KEY_LEFT; break;
+    case Q_KEY_CODE_RIGHT:     k = KEY_RIGHT; break;
+    case Q_KEY_CODE_RET:
+    case Q_KEY_CODE_KP_ENTER:  k = KEY_CONFIRM; break;
+    case Q_KEY_CODE_BACKSPACE:
+    case Q_KEY_CODE_ESC:       k = KEY_BACK; break;
+    case Q_KEY_CODE_P:         k = KEY_POWER; break;
+    default:                   return;
+    }
+    if (k < s->num_keys) {
         keys_set(s, k, key->down);
     }
 }
 
 static const QemuInputHandler keys_handler = {
-    .name = "X4 Pro keys",
+    .name = "E-paper reader keys",
     .mask = INPUT_EVENT_MASK_KEY,
     .event = keys_event,
 };
@@ -99,6 +113,10 @@ static const QemuInputHandler keys_handler = {
 KEY_PROP(up, KEY_UP)
 KEY_PROP(down, KEY_DOWN)
 KEY_PROP(power, KEY_POWER)
+KEY_PROP(back, KEY_BACK)
+KEY_PROP(confirm, KEY_CONFIRM)
+KEY_PROP(left, KEY_LEFT)
+KEY_PROP(right, KEY_RIGHT)
 
 static void keys_boot_release(void *opaque)
 {
@@ -117,9 +135,16 @@ static void keys_boot(void *opaque, int n, int level)
     if (!level || !s->power_boot_ms) {
         return;
     }
-    if (n == 1 && !s->pressed[KEY_POWER] &&
-        (s->power_down_ms < 0 || now - s->power_down_ms > POWER_WAKE_WINDOW_MS)) {
-        return;
+    if (n == 1 && !s->pressed[KEY_POWER]) {
+        if (s->power_down_ms < 0 || now - s->power_down_ms > POWER_WAKE_WINDOW_MS) {
+            return;
+        }
+        /* A held key identifies the wake source better than a recent tap. */
+        for (int k = 0; k < s->num_keys; k++) {
+            if (s->pressed[k]) {
+                return;
+            }
+        }
     }
     memset(s->deferred, 0, sizeof(s->deferred));
     s->boot_hold = true;
@@ -154,9 +179,7 @@ static void keys_realize(DeviceState *dev, Error **errp)
 
     timer_init_ms(&s->boot_timer, QEMU_CLOCK_VIRTUAL, keys_boot_release, s);
     s->input = qemu_input_handler_register(dev, &keys_handler);
-    for (int k = 0; k < KEY_COUNT; k++) {
-        keys_set(s, k, false);
-    }
+    keys_update(s);
 }
 
 static void keys_unrealize(DeviceState *dev)
@@ -170,12 +193,25 @@ static void keys_unrealize(DeviceState *dev)
 static void keys_init(Object *obj)
 {
     X4ProKeysState *s = X4PRO_KEYS(obj);
-    qdev_init_gpio_out(DEVICE(obj), s->out, KEY_COUNT);
+    s->num_keys = KEY_POWER + 1;
+    qdev_init_gpio_out(DEVICE(obj), s->out, s->num_keys);
     qdev_init_gpio_in_named(DEVICE(obj), keys_boot, "boot", 2);
     s->power_down_ms = -1;
     object_property_add_bool(obj, "up", get_up, set_up);
     object_property_add_bool(obj, "down", get_down, set_down);
     object_property_add_bool(obj, "power", get_power, set_power);
+}
+
+static void x4c_keys_init(Object *obj)
+{
+    X4ProKeysState *s = X4PRO_KEYS(obj);
+
+    qdev_init_gpio_out(DEVICE(obj), &s->out[KEY_BACK], KEY_COUNT - KEY_BACK);
+    s->num_keys = KEY_COUNT;
+    object_property_add_bool(obj, "back", get_back, set_back);
+    object_property_add_bool(obj, "confirm", get_confirm, set_confirm);
+    object_property_add_bool(obj, "left", get_left, set_left);
+    object_property_add_bool(obj, "right", get_right, set_right);
 }
 
 static const Property keys_properties[] = {
@@ -204,9 +240,16 @@ static const TypeInfo keys_info = {
     .class_init = keys_class_init,
 };
 
+static const TypeInfo x4c_keys_info = {
+    .name = "x4c-keys",
+    .parent = TYPE_X4PRO_KEYS,
+    .instance_init = x4c_keys_init,
+};
+
 static void keys_register_types(void)
 {
     type_register_static(&keys_info);
+    type_register_static(&x4c_keys_info);
 }
 
 type_init(keys_register_types)

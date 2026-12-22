@@ -35,13 +35,14 @@ Open http://127.0.0.1:8000 and choose the firmware (the chip at the top of the
 page, or the button on the empty screen): any ESP32-C3 or ESP32-S3 app
 .bin, merged firmware .bin, an X4 Pro .xota update, or a 16 or 32 MiB flash dump;
 choosing the firmware starts the emulator (Start reruns it after Stop). The
-firmware card shows the file, the devices that take its chip, the X4 Pro or Sticky
+firmware card shows the file, the devices that take its chip, the X4 Pro, X4 Classic or Sticky
 display panel and, in the desktop app, the ELF for the Heap tab; the browser
 has no Heap tab, since reading the guest's memory needs native QEMU. Wi-Fi,
 Ghosting and Turbo are the icon toggles beside Start. CrossPoint Reader's
 release assets, for example:
   X3/X4:  crosspoint-<ver>-x3-x4.bin
   X4 Pro: crosspoint-<ver>-x4pro.bin
+  X4 Classic: crosspoint-<ver>-x4c.bin or the Licorice X4CLA full image
   A4:     crosspoint-<ver>-eego_a4.bin
   Sticky: crosspoint-<ver>-sticky.bin
   https://github.com/crosspoint-reader/crosspoint-reader/releases
@@ -62,8 +63,12 @@ are rejected. The page checks segment lengths before padding and verifies
 the partition table MD5 when present. Merged images keep their own layout. Short images get an erased tail.
 The hosted copy is https://serialx.github.io/eink-qemu/ (no firmware included).
 X4 Pro defaults to UC8279 revision 0x68. Use ?turbo=0 for measured timing.
-Select UC8179 under Display panel in the firmware card, or use ?panel=uc8179, for the older panel.
-Sticky and X4 Pro remember separate choices. URL options override them for one visit.
+Stop the reader before choosing Display panel in the firmware card.
+Selecting a panel starts it again. Use ?panel=uc8179 for the older panel.
+X4 Classic defaults to UC8279. Try ?device=x4c&panel=uc8179 for UC8179.
+On blank NVS the emulator sets the factory panel type. On saved images
+it updates only an existing factory panel entry.
+Sticky, X4 Classic and X4 Pro remember separate choices. URL options override them for one visit.
 Auto detects the chip, not the panel revision.
 UC8279-0x68 has measured panel waits but has not had its optical ghosting fitted.
 Ghosting starts ticked. Untick it before Start or use ?ghosting=0 for clean,
@@ -84,11 +89,13 @@ Each firmware's device is remembered between visits. New firmware defaults
 to X3 for ESP32-C3 and X4 Pro for ESP32-S3. Filename tokens of ASCII letters
 and digits ignore case and select X4 with x4 but no x3,
 X3 with x3 but no x4. S3 tokens in priority order are picco, sticky,
-then eego or eegoread. S3 images over 16 MiB require Sticky. Both x3 and x4, or neither,
+then eego or eegoread, x4pro, and x4c, x4cla, x4classic or x4 followed
+by classic for X4 Classic. Without a name hint the active app can identify
+the board by a CrossPoint or Licorice marker. S3 images over 16 MiB require Sticky. Both x3 and x4, or neither,
 use the C3 default; x4pro is a separate token. Folder names and hints for the
 other chip are ignored. An explicit choice or a remembered device wins over the board recorded at
 0x8c00. That record wins over the filename hint.
-The firmware card offers only the devices that take the firmware's chip. Use ?device=x3, ?device=x4, ?device=x4pro, ?device=picco, ?device=eego_a4 or ?device=sticky to
+The firmware card offers only the devices that take the firmware's chip. Use ?device=x3, ?device=x4, ?device=x4pro, ?device=x4c, ?device=picco, ?device=eego_a4 or ?device=sticky to
 select a board in a link; a device/chip mismatch is rejected before boot.
 Wi-Fi, Ghosting and Turbo are remembered too; ?wifi=off, ?ghosting=0 and
 ?turbo=0 override them for one visit.
@@ -136,21 +143,25 @@ is disabled because Emscripten SDL has one canvas. Browser Wi-Fi networking is
 enabled by default; see the Wi-Fi section below for downloads and limitations.
 
 The canvas and runtime iframe retain the native panel resolution: 528x792 for
-X3, 552x768 for A4 and 480x800 for X4/X4 Pro/Picco/Sticky. The page scales the iframe in whole physical-pixel
+X3, 552x768 for A4 and 480x800 for X4/X4 Pro/X4 Classic/Picco/Sticky. The page scales the iframe in whole physical-pixel
 multiples, adapting to browser zoom, monitor pixel density, and available width.
 On a 2x Retina display at 100% zoom, each panel pixel occupies a 2x2 block.
 If a narrow window cannot fit even one physical pixel per panel pixel, the
 device section scrolls horizontally. Avoid percentage sizing on the canvas:
 SDL adopts that size and resamples the framebuffer, producing moire in dithering.
 
-Use the on-screen controls or arrows, Enter, Backspace/Esc for Back on X3/X4,
-and P for Power. X4 Pro has a Home control (keyboard: Esc, H or Home) and
+Use the on-screen controls or arrows, Enter, Backspace/Esc for Back on X3, X4
+and X4 Classic, and P for Power. X4 Classic has two front rockers for
+Back/Confirm and Left/Right, with Up on the left and Down on the right.
+The Reset button on top restarts the board.
+X4 Pro has a Home control (keyboard: Esc, H or Home) and
 accepts pointer/touch input on its canvas. Picco has no Home key. P holds Power
 while the key is down: hold it for a long press, which many firmwares use to
 sleep or power off. The action and required hold time depend on the firmware.
 Reset resets the machine. Stop pauses
 the guest, copies the current SD image, and removes the iframe and its workers.
-Start then boots again with that SD image. "Save a copy of the SD card" pauses
+Each Start uses that SD image and the original firmware file.
+"Save a copy of the SD card" pauses
 the guest, copies the card, and resumes execution. The SD card is saved in this browser
 and restored on refresh or your next visit to the same site. File explorer
 changes save immediately; running device changes save every 10 seconds and
@@ -291,7 +302,7 @@ Node takes a composed flash image:
 
 For Node, smoke.sh /tmp/x4pro.bin sd.img checks a log milestone, a later
 [MEM] report, JIT activity and a nonuniform 480x800 panel. --turbo also
-compares against a fresh native turbo capture. --rom-only checks X4 Pro,
+compares against a fresh native turbo capture. --rom-only checks X4 Pro, X4 Classic,
 A4 and Sticky blank-flash ROM output and panel dimensions. The Node
 launcher requires a complete flash image. It reads the board and offline
 flag from the image at each start, with X4MACHINE overriding the board.

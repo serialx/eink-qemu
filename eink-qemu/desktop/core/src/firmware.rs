@@ -48,6 +48,9 @@ impl Chip {
         }
         if self == Self::S3 {
             let app = crate::flash::boot_app(image);
+            if let Some(board) = crate::profiles::s3_board(app) {
+                return board;
+            }
             let project = app.get(80..112).and_then(|s| s.split(|&b| b == 0).next());
             if project == Some(crate::profiles::SEEED.detect.project.as_bytes()) {
                 return "sticky";
@@ -62,7 +65,7 @@ impl Chip {
     /// A missing hint should never cause a warning about a default device.
     pub fn filename_device(self, path: &Path) -> Option<&'static str> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let tokens: Vec<_> = name.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+        let tokens: Vec<_> = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()).collect();
         let has = |token: &str| tokens.iter().any(|t| t.eq_ignore_ascii_case(token));
         match self {
             Self::C3 if has("x3") => Some("x3"),
@@ -71,6 +74,8 @@ impl Chip {
             Self::S3 if has("sticky") => Some("sticky"),
             Self::S3 if has("eego") || has("eegoread") => Some("eego_a4"),
             Self::S3 if has("x4pro") => Some("x4pro"),
+            Self::S3 if has("x4c") || has("x4cla") || has("x4classic") ||
+                tokens.windows(2).any(|pair| pair[0].eq_ignore_ascii_case("x4") && pair[1].eq_ignore_ascii_case("classic")) => Some("x4c"),
             _ => None,
         }
     }
@@ -79,7 +84,7 @@ impl Chip {
     pub fn devices(self) -> &'static [&'static str] {
         match self {
             Chip::C3 => &["x3", "x4"],
-            Chip::S3 => &["x4pro", "picco", "eego_a4", "sticky"],
+            Chip::S3 => &["x4pro", "x4c", "picco", "eego_a4", "sticky"],
         }
     }
 }
@@ -238,8 +243,22 @@ mod tests {
             prefixes: Vec<String>,
             remembered: Vec<Option<String>>,
             names: Vec<[String; 3]>,
+            markers: Vec<[String; 2]>,
         }
         let cases: Cases = serde_json::from_str(include_str!("../../../tests/device-cases.json")).unwrap();
+        for [marker, expected] in cases.markers {
+            let mut image = vec![0; 32];
+            image[..2].copy_from_slice(&[0xe9, 1]);
+            image[28..32].copy_from_slice(&(marker.len() as u32).to_le_bytes());
+            image.extend_from_slice(marker.as_bytes());
+            image.extend_from_slice(b"CROSSPOINT-BOARD-V1:x4c;");
+            let app = &image;
+            assert_eq!(Chip::S3.image_device(Path::new("app.bin"), None, app), expected);
+            assert_eq!(Chip::S3.image_device(Path::new("picco.bin"), None, app), "picco");
+            assert_eq!(Chip::C3.image_device(Path::new("app.bin"), None, app), "x3");
+            image[1] = 2; // The second segment is truncated.
+            assert_eq!(Chip::S3.image_device(Path::new("app.bin"), None, &image), "x4pro");
+        }
         for (index, chip) in [Chip::C3, Chip::S3].into_iter().enumerate() {
             for row in &cases.names {
                 for prefix in &cases.prefixes {

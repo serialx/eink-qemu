@@ -22,14 +22,25 @@ async function boot(machine, panel, turbo = false, wifi = false, touchMap, machi
 }
 
 test('panel selection reaches QEMU without changing CPU or input machine', async () => {
-    for (const machine of ['x3', 'x4', 'x4pro', 'picco']) {
+    for (const machine of ['x3', 'x4', 'x4pro', 'x4c', 'picco']) {
         for (const panel of [undefined, 'uc8179', 'uc8279-68']) {
             const {args, scripts} = await boot(machine, panel);
-            const expected = machine === 'x4pro' ? `x4pro,panel=${panel || 'uc8279-68'}` : machine;
+            const expected = ['x4pro', 'x4c'].includes(machine) ? `${machine},panel=${panel || 'uc8279-68'}` : machine;
             assert.equal(args[args.indexOf('-machine') + 1], expected);
             assert.ok(args.includes(`shift=${machine === 'picco' ? 2 : 0},sleep=on`));
             assert.equal(scripts[0], `qemu-system-${['x3', 'x4'].includes(machine) ? 'riscv32' : 'xtensa'}.js`);
         }
+    }
+});
+
+test('X4 Classic keeps SDMMC timing overrides with either panel family', async () => {
+    for (const panel of ['uc8179', 'uc8279-68', 'ssd1677']) {
+        const {args} = await boot('x4c', panel, true);
+        assert.ok(args.includes(`x4c,panel=${panel}`));
+        assert.ok(args.includes('dwc_sdmmc.timing=off'));
+        assert.equal(args.includes('ssd1677.busy-ms=1'), panel === 'ssd1677');
+        assert.equal(args.includes('uc8179.pon-ms=1'), panel !== 'ssd1677');
+        assert.equal(args.includes('uc8179.ghosting=on'), panel !== 'ssd1677');
     }
 });
 
@@ -79,7 +90,7 @@ test('new pixels on the canvas tell the page; repaints and blank frames do not',
 });
 
 test('turbo SPI card timings go only to the boards with an SPI card', async () => {
-    for (const machine of ['x3', 'x4', 'x4pro', 'picco']) {
+    for (const machine of ['x3', 'x4', 'x4pro', 'x4c', 'picco']) {
         const {args} = await boot(machine, undefined, true);
         assert.equal(args.includes('ssi-sd.read-access-us=0'), machine === 'x3' || machine === 'x4', machine);
     }

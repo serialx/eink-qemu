@@ -3,10 +3,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import '../wasm/web/flash-image.js';
 import { readFileSync } from 'node:fs';
-import { deviceOf, devicesOf, selectedDevice, screenSize, panelFor } from '../desktop/src/devices.ts';
+import { deviceOf, devicesOf, selectedDevice, screenSize, panelFor, linkedPanel } from '../desktop/src/devices.ts';
 
 test('shared Rust/TypeScript matrix: filename, folder and remembered-choice cases', () => {
   const cases = JSON.parse(readFileSync(new URL('./device-cases.json', import.meta.url)));
+  for (const [marker, expected] of cases.markers) {
+    const payload = new TextEncoder().encode(marker + 'CROSSPOINT-BOARD-V1:x4c;');
+    const bytes = new Uint8Array(32 + payload.length);
+    bytes.set([0xe9, 1]);
+    new DataView(bytes.buffer).setUint32(28, marker.length, true);
+    bytes.set(payload, 32);
+    assert.equal(deviceOf('ESP32-S3', 'app.bin', null, bytes.length, bytes), expected);
+    assert.equal(deviceOf('ESP32-S3', 'picco.bin', null, bytes.length, bytes), 'picco');
+    assert.equal(deviceOf('ESP32-C3', 'app.bin', null, bytes.length, bytes), 'x3');
+    bytes[1] = 2;
+    assert.equal(deviceOf('ESP32-S3', 'app.bin', null, bytes.length, bytes), 'x4pro');
+  }
   for (const [index, chip] of ['ESP32-C3', 'ESP32-S3'].entries()) {
     for (const [name, ...defaults] of cases.names) {
       for (const prefix of cases.prefixes) {
@@ -56,7 +68,7 @@ test('filename hints and saved choices match core/src/firmware.rs', () => {
 
 test('only boards for the chip are offered, default first', () => {
   assert.deepEqual(devicesOf('ESP32-C3'), ['x3', 'x4']);
-  assert.deepEqual(devicesOf('ESP32-S3'), ['x4pro', 'picco', 'eego_a4', 'sticky']);
+  assert.deepEqual(devicesOf('ESP32-S3'), ['x4pro', 'x4c', 'picco', 'eego_a4', 'sticky']);
   assert.deepEqual(devicesOf(null), []);
   assert.equal(deviceOf(null, 'x4.bin'), null);
 });
@@ -67,19 +79,30 @@ test('large S3 images suggest Sticky and explicit choices survive detection', ()
   assert.equal(selectedDevice('auto', { chip: 'ESP32-S3', name: 'dump.bin', size: 0x2000000 }), 'sticky');
 });
 
+test('a panel link changes only the reader identified from the file', () => {
+  const machine = selectedDevice('auto', { chip: 'ESP32-S3', name: 'book-x4c.bin', size: 64 });
+  assert.deepEqual(linkedPanel(machine, 'ssd1677'), { x4cPanel: 'ssd1677' });
+  assert.deepEqual(linkedPanel(machine, 'uc8179'), { x4cPanel: 'uc8179' });
+  assert.deepEqual(linkedPanel('x4pro', 'uc8179'), { panel: 'uc8179' });
+  assert.deepEqual(linkedPanel('sticky', 'ssd2677'), { stickyPanel: 'ssd2677' });
+  assert.equal(linkedPanel('x4pro', 'ssd1677'), null);
+});
+
 test('portrait sizes and panel defaults survive switching between S3 boards', () => {
   assert.deepEqual(screenSize('eego_a4'), [552, 768]);
   assert.deepEqual(screenSize('sticky'), [480, 800]);
-  assert.equal(panelFor('sticky', 'uc8179'), 'ssd1677');
-  assert.equal(panelFor('sticky', 'ssd2677'), 'ssd2677');
-  assert.equal(panelFor('x4pro', 'ssd2677'), 'uc8279-68');
-  assert.equal(panelFor('x4pro', 'uc8179'), 'uc8179');
+  assert.deepEqual(screenSize('x4c'), [480, 800]);
+  const settings = {panel: 'uc8179', x4cPanel: 'ssd1677', stickyPanel: 'ssd2677'};
+  assert.equal(panelFor('sticky', settings), 'ssd2677');
+  assert.equal(panelFor('x4c', settings), 'ssd1677');
+  assert.equal(panelFor('x4pro', settings), 'uc8179');
 });
 
 test('Auto rechecks the current image record before filename and chip on every start', () => {
   const image = new Uint8Array(0x8c40);
   for (const [chip, recorded, hint, fallback] of [
     ['ESP32-C3', 'x4', 'x3', 'x3'],
+    ['ESP32-S3', 'x4c', 'picco', 'x4pro'],
     ['ESP32-S3', 'picco', 'eego_a4', 'x4pro'],
     ['ESP32-S3', 'eego_a4', 'picco', 'x4pro'],
   ]) {

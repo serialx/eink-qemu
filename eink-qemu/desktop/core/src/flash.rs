@@ -360,6 +360,10 @@ fn read_partitions(table: &[u8]) -> Result<Vec<Entry>, String> {
 }
 
 fn read_partitions_for(table: &[u8], capacity: usize) -> Result<Vec<Entry>, String> {
+    Ok(partition_records(table, capacity)?.into_iter().map(|p| (p.kind, p.subtype, p.offset, p.size)).collect())
+}
+
+fn partition_records(table: &[u8], capacity: usize) -> Result<Vec<Part>, String> {
     if table.is_empty() || table.len() > 0x1000 || !table.len().is_multiple_of(ENTRY_SIZE) {
         return Err("invalid partition table size".into());
     }
@@ -383,7 +387,7 @@ fn read_partitions_for(table: &[u8], capacity: usize) -> Result<Vec<Entry>, Stri
         parts.push(Part { name, kind: record[2], subtype: record[3], offset: word(4), size: word(8), flags: word(28) });
     }
     verify(&parts, capacity)?;
-    Ok(parts.iter().map(|p| (p.kind, p.subtype, p.offset, p.size)).collect())
+    Ok(parts)
 }
 
 /// zlib's crc32 continued from `seed`, as the ESP-IDF NVS generator uses it.
@@ -434,6 +438,61 @@ pub fn nvs_image(size: usize, namespace: &str, values: &[(&str, u8)]) -> Vec<u8>
     page[32..64].copy_from_slice(&bitmap);
     page.resize(size, 0xFF);
     page
+}
+
+/// Update only live u8 entries in the factory namespace. A saved flash image can
+/// have other namespaces and several NVS pages after its first boot.
+fn set_x4c_panel(image: &mut [u8], panel: &str) -> Option<String> {
+    let profile = &*crate::profiles::X4C;
+    let &value = profile.panels.get(panel)?;
+    let table = image.get(TABLE_OFFSET..TABLE_OFFSET + TABLE_SIZE)?;
+    let Part { offset, size, .. } = partition_records(table, image.len()).ok()?.into_iter()
+        .find(|p| p.kind == 1 && p.subtype == 2 && p.name == b"nvs")?;
+    if size < 4096 || size % 4096 != 0 {
+        return None;
+    }
+    let nvs = &mut image[offset as usize..(offset + size) as usize];
+    let note = format!("{}/{}={value}", profile.namespace, profile.key);
+    if nvs.iter().all(|&b| b == 0xff) {
+        nvs[..4096].copy_from_slice(&nvs_image(4096, &profile.namespace, &[(&profile.key, value)]));
+        return Some(note);
+    }
+    let checksum = |entry: &[u8]| crc32(crc32(u32::MAX, &entry[..4]), &entry[8..]).to_le_bytes();
+    let mut namespace = None;
+    let mut matches = Vec::new();
+    for page in nvs.chunks_exact_mut(4096) {
+        if !matches!(u32::from_le_bytes(page[..4].try_into().unwrap()), 0xffff_fffe | 0xffff_fffc)
+            || page[28..32] != crc32(u32::MAX, &page[4..28]).to_le_bytes()
+        {
+            continue;
+        }
+        let (header, data) = page.split_at_mut(64);
+        let mut next = 0;
+        for (slot, entry) in data.chunks_exact_mut(32).enumerate() {
+            if slot < next || (header[32 + slot / 4] >> (2 * (slot % 4))) & 3 != 2 {
+                continue;
+            }
+            next = slot + entry[2] as usize;
+            if entry[1..3] != [1, 1] || entry[4..8] != checksum(entry) {
+                continue;
+            }
+            let name = entry[8..24].split(|&b| b == 0).next()?;
+            if entry[0] == 0 && name == profile.namespace.as_bytes() && (1..255).contains(&entry[24]) {
+                namespace = Some(entry[24]);
+            } else if name == profile.key.as_bytes() {
+                matches.push(entry);
+            }
+        }
+    }
+    let ns = namespace?;
+    let mut written = false;
+    for entry in matches.into_iter().filter(|e| e[0] == ns) {
+        entry[24] = value;
+        let crc = checksum(entry);
+        entry[4..8].copy_from_slice(&crc);
+        written = true;
+    }
+    written.then_some(note)
 }
 
 fn seed_seeed(image: &mut [u8], board: &str, parts: &[Entry]) -> Option<String> {
@@ -607,10 +666,19 @@ pub fn make_flash(source: &Path, machine: Option<&str>) -> Result<Flash, String>
 /// `make_flash` with a partition table (CSV or binary) for an app or build
 /// directory instead of the bundled or the build's own.
 pub fn make_flash_with(source: &Path, machine: Option<&str>, partitions: Option<&Path>) -> Result<Flash, String> {
-    make_flash_seeded(source, machine, partitions, true)
+    make_flash_seeded(source, machine, partitions, true, None)
 }
 
-pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Option<&Path>, seed: bool) -> Result<Flash, String> {
+pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Option<&Path>, seed: bool,
+                         panel: Option<&str>) -> Result<Flash, String> {
+    let mut flash = compose_source(source, machine, partitions, seed)?;
+    if flash.machine == "x4c" {
+        flash.nvs_seed = set_x4c_panel(&mut flash.image, panel.unwrap_or("uc8279-68"));
+    }
+    Ok(flash)
+}
+
+fn compose_source(source: &Path, machine: Option<&str>, partitions: Option<&Path>, seed: bool) -> Result<Flash, String> {
     let pick = |chip: u16, path: &Path, image: &[u8]| {
         machine.unwrap_or_else(|| Chip::from_id(chip).unwrap().image_device(path, None, image)).to_string()
     };
@@ -698,12 +766,12 @@ pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Optio
 /// segment inside the file, the checksum, and the appended SHA-256 when the
 /// header says there is one (the desktop page's validateApp).
 pub fn validate_app(bytes: &[u8]) -> Result<(), String> {
-    check_app(bytes, true)
+    check_app(bytes, true).map(|_| ())
 }
 
 // Merged images and build directories need segment bounds before padding.
 // Standalone releases additionally get the checksum and digest checks.
-fn check_app(bytes: &[u8], verify_integrity: bool) -> Result<(), String> {
+pub(crate) fn check_app(bytes: &[u8], verify_integrity: bool) -> Result<Vec<&[u8]>, String> {
     let invalid = |reason: &str| Err(format!("not a complete ESP application image: {reason}"));
     let incomplete = || invalid("truncated image. The firmware file is incomplete. Download it again.");
     if bytes.len() < 24 {
@@ -713,6 +781,7 @@ fn check_app(bytes: &[u8], verify_integrity: bool) -> Result<(), String> {
         return invalid("bad header or segment count");
     }
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let mut segments = Vec::new();
     let (mut offset, mut checksum) = (24usize, 0xEFu8);
     for _ in 0..bytes[1] {
         if offset + 8 > bytes.len() {
@@ -729,10 +798,11 @@ fn check_app(bytes: &[u8], verify_integrity: bool) -> Result<(), String> {
             }
             checksum = bytes[offset..offset + length].iter().fold(checksum, |c, b| c ^ b);
         }
+        segments.push(&bytes[offset..offset + length]);
         offset += length;
     }
     if !verify_integrity {
-        return Ok(());
+        return Ok(segments);
     }
     let checksum_at = offset / 16 * 16 + 15;
     if checksum_at >= bytes.len() {
@@ -742,7 +812,7 @@ fn check_app(bytes: &[u8], verify_integrity: bool) -> Result<(), String> {
         return invalid("checksum mismatch");
     }
     match bytes[23] {
-        0 => Ok(()),
+        0 => Ok(segments),
         1 => {
             let end = checksum_at + 1;
             if end + 32 > bytes.len() {
@@ -751,7 +821,7 @@ fn check_app(bytes: &[u8], verify_integrity: bool) -> Result<(), String> {
             if sha2::Sha256::digest(&bytes[..end])[..] != bytes[end..end + 32] {
                 return invalid("SHA-256 mismatch");
             }
-            Ok(())
+            Ok(segments)
         }
         _ => invalid("invalid appended-hash flag"),
     }

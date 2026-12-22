@@ -48,9 +48,10 @@
  *    per mille, with time constant "drift-s" since it was last driven.
  * Shown lightness is linear in position (L* from black to white), which puts
  * the vendor gray LUT's levels at even steps.
- * UC8279-68 maps gates 120..599 to the visible panel and honors TRES and
- * partial RAM addressing. Register timing uses measured PLL=0x0d/0x0e/0x0f
- * profiles; other values use the 0x0e baseline. OTP has its own timing state.
+ * UC8279-68 shows RAM rows 120..599 scanning down or 479..0 scanning up.
+ * It honors TRES, GSST and partial RAM addressing. Register timing uses
+ * measured PLL=0x0d/0x0e/0x0f profiles; other values use the 0x0e baseline.
+ * OTP has its own timing state.
  * EEGOREAD A4 (UC8279C) uses the same seven-byte groups with 768 sources
  * and gates 0..551 visible. Gates 552..599 are padding. GSST and CDI
  * polarity follow UC8179c C0.6 pp31 and 28. The PLL table is inferred
@@ -174,6 +175,7 @@ struct Uc8179State {
     uint32_t frame_us;
 
     /* bit-banged SPI on GPIO */
+    bool shift_on_falling;
     bool sclk;
     bool sda_in;
     uint8_t shift;
@@ -692,15 +694,22 @@ static uint64_t uc8179_refresh(Uc8179State *s)
     }
     timer_del(&s->drift_timer);
     uc8179_relax(s, now, now > s->t_refresh);
-    /* Apply the controller's gate-scan and source-shift directions. */
-    for (int y = 0; y < height; y++) {
-        int r = (s->psr & PSR_UD ? height - 1 - y : y) +
-                (s->uc8279_68 ? H_ADDR - height : 0);
+    /*
+     * The UC8279-68 scans the entire TRES range starting at GSST.
+     * The glass sees G479..G0, so reversing the scan moves the padding
+     * to the opposite end of RAM (UC8179c C0.6, PSR and GSST).
+     */
+    int gate_end = s->uc8279_68 ? s->gate_start + s->height
+                                : height - s->gate_start;
+    int source_end = s->uc8279_68 ? s->source_start + s->width
+                                  : width - s->source_start;
 
-        r -= s->gate_start;
+    for (int y = 0; y < height; y++) {
+        int gate = height - 1 - y;
+        int r = s->psr & PSR_UD ? gate - s->gate_start : gate_end - 1 - gate;
+
         for (int x = 0; x < width; x++) {
-            int c = (s->psr & PSR_SHL ? x : width - 1 - x) -
-                    s->source_start;
+            int c = s->psr & PSR_SHL ? x - s->source_start : source_end - 1 - x;
 
             if ((s->uc8279_68 || s->a4) && !uc8279_visible(s, c, r)) {
                 s->cls[y][x] = 4;
@@ -842,7 +851,7 @@ static void uc8179_data(Uc8179State *s, uint8_t v)
         }
         break;
     case 0x65:  /* GSST */
-        if (s->a4 && s->pos < 4) {
+        if ((s->uc8279_68 || s->a4) && s->pos < 4) {
             s->args[s->pos++] = v;
             if (s->pos == 4) {
                 s->source_start = (s->args[0] << 8 | s->args[1]) & 0x3f8;
@@ -965,9 +974,9 @@ static uint32_t uc8179_transfer(SSIPeripheral *dev, uint32_t data)
     return 0xff;
 }
 
-static void uc8179_present_bit(Uc8179State *s)
+static void uc8179_present_bit(Uc8179State *s, bool cs_high)
 {
-    if (uc8179_reading(s)) {
+    if (!cs_high && !s->power_cut && uc8179_reading(s)) {
         qemu_set_irq(s->sda_out, (uc8179_read_byte(s) >> (7 - s->bits)) & 1);
     } else {
         qemu_set_irq(s->sda_out, 1);
@@ -985,8 +994,8 @@ static void uc8179_set_sclk(void *opaque, int n, int level)
         return;
     }
     if (uc8179_reading(s)) {
-        /* A4 samples MOSI high, so keep the bit stable until SCLK falls. */
-        if (s->a4 ? !fall : !rise) {
+        /* Keep MOSI stable at the sampling edge. */
+        if ((s->a4 || s->shift_on_falling) ? !fall : !rise) {
             return;
         }
         if (++s->bits == 8) {
@@ -1003,7 +1012,7 @@ static void uc8179_set_sclk(void *opaque, int n, int level)
             uc8179_byte(s, s->shift);
         }
     }
-    uc8179_present_bit(s);
+    uc8179_present_bit(s, s->parent_obj.cs);
 }
 
 static void uc8179_set_sda(void *opaque, int n, int level)
@@ -1016,16 +1025,15 @@ static void uc8179_set_dc(void *opaque, int n, int level)
     Uc8179State *s = UC8179(opaque);
     s->dc = level != 0;
     s->bits = 0;
-    uc8179_present_bit(s);
+    uc8179_present_bit(s, s->parent_obj.cs);
 }
 
 static int uc8179_set_cs(SSIPeripheral *dev, bool level)
 {
     Uc8179State *s = UC8179(dev);
     s->bits = 0;
-    if (level) {
-        qemu_set_irq(s->sda_out, 1);
-    }
+    /* SSI stores parent_obj.cs after this callback. */
+    uc8179_present_bit(s, level);
     return 0;
 }
 
@@ -1207,6 +1215,7 @@ static const Property uc8179_properties[] = {
     DEFINE_PROP_UINT32("refresh-overhead-us", Uc8179State, refresh_overhead_us, 0),
     DEFINE_PROP_UINT32("otp-fast-us", Uc8179State, otp_fast_us, 0),
     DEFINE_PROP_UINT32("otp-full-us", Uc8179State, otp_full_us, 0),
+    DEFINE_PROP_BOOL("shift-on-falling", Uc8179State, shift_on_falling, false),
     DEFINE_PROP_BOOL("ghosting", Uc8179State, ghosting, false),
     DEFINE_PROP_BOOL("animate", Uc8179State, animate, true),
     DEFINE_PROP_BOOL("portrait", Uc8179State, portrait, true),

@@ -8,11 +8,21 @@ test('X4 Pro accepts Esc, H and Home as its capacitive Home key', () => {
   assert.equal(keyboardKey('x4pro', 'Backspace'), 'Back');
 });
 
-test('X3 and X4 keep Esc and Backspace as Back', () => {
-  for (const machine of ['x3', 'x4']) {
+test('X3, X4 and X4 Classic keep Esc and Backspace as Back', () => {
+  for (const machine of ['x3', 'x4', 'x4c']) {
     for (const code of ['Escape', 'Backspace']) assert.equal(keyboardKey(machine, code), 'Back');
     assert.equal(keyboardKey(machine, 'KeyH'), undefined);
   }
+});
+
+test('X4 Classic has two front rockers, side page keys and Reset on top', () => {
+  assert.equal(keyboardKey('x4c', 'Home'), undefined);
+  assert.equal(keyboardKey('x4c', 'KeyR'), undefined);
+  assert.doesNotMatch(keyboardHint('x4c'), /touch|Home/);
+  assert.deepEqual(keyLayout('x4c').map(({name, edge}) => [name, edge]), [
+    ['Back', 'front'], ['Confirm', 'front'], ['Left', 'front'], ['Right', 'front'],
+    ['Power', 'right'], ['Up', 'left'], ['Down', 'right'], ['Reset', 'top'],
+  ]);
 });
 
 test('Picco keeps its existing bindings without the new Home aliases', () => {
@@ -24,7 +34,7 @@ test('Picco keeps its existing bindings without the new Home aliases', () => {
 });
 
 test('all devices keep arrows, Enter and Power, and ignore unrelated keys', () => {
-  for (const machine of ['x3', 'x4', 'x4pro', 'picco']) {
+  for (const machine of ['x3', 'x4', 'x4pro', 'x4c', 'picco']) {
     for (const [code, name] of Object.entries({ ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Enter: 'Confirm', NumpadEnter: 'Confirm', KeyP: 'Power' })) {
       assert.equal(keyboardKey(machine, code), name);
     }
@@ -37,7 +47,7 @@ test('shared hints expose Home aliases and firmware-neutral Power hold semantics
   assert.match(keyboardHint('x4pro'), /Esc \/ H \/ Home/);
   assert.match(keyTitle('x4pro', 'Home'), /Esc \/ H \/ Home/);
   assert.equal(keyHint('x3', 'Back'), 'Esc / Backspace');
-  for (const machine of ['x3', 'x4', 'x4pro', 'picco']) {
+  for (const machine of ['x3', 'x4', 'x4pro', 'x4c', 'picco']) {
     assert.match(keyboardHint(machine), /hold P for a long press/);
     assert.match(keyTitle(machine, 'Power'), /while the key is down.*long press.*sleep or power off/);
     assert.doesNotMatch(keyTitle(machine, 'Power'), /CrossPoint/);
@@ -116,7 +126,7 @@ test('Sticky has a shared AI / Power key above the page keys and a bottom pinhol
 });
 
 test('key release follows the original physical code across button focus changes', () => {
-  for (const machine of ['sticky', 'eego_a4', 'x3', 'x4', 'x4pro', 'picco']) {
+  for (const machine of ['sticky', 'eego_a4', 'x3', 'x4', 'x4pro', 'x4c', 'picco']) {
     for (const code of ['Enter', 'NumpadEnter', 'Space']) {
       // Arriving on a button must not activate it. Leaving one must release
       // that button even if the shortcut outside it names a different key.

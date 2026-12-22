@@ -83,20 +83,20 @@ class Cli(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.tmp = Path(self.dir.name)
 
-    def test_ssd1677_requires_c3_x4(self):
+    def test_x4pro_rejects_ssd1677(self):
         app = self.tmp / 'app.bin'
         app.write_bytes(app_image(9))
         result = cli('run', str(app), '--machine', 'x4pro', '--panel', 'ssd1677',
                      '--out', str(self.tmp / 'run'))
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('--panel ssd1677 requires the x4 machine', result.stdout)
+        self.assertIn('--panel ssd1677 requires x4, x4c or sticky', result.stdout)
 
     def test_flash_matches_mkflash(self):
         sys.path.insert(0, str(ROOT))
         from importlib import import_module
         mkflash = import_module('eink-qemu.mkflash')
         out = self.tmp / 'flash.bin'
-        for chip, board in [(5, 'x3'), (5, 'x4'), (9, 'x4pro'), (9, 'picco'), (9, 'eego_a4'), (9, 'sticky')]:
+        for chip, board in [(5, 'x3'), (5, 'x4'), (9, 'x4pro'), (9, 'x4c'), (9, 'picco'), (9, 'eego_a4'), (9, 'sticky')]:
             with self.subTest(board=board):
                 build = self.tmp / board
                 build.mkdir()
@@ -122,6 +122,38 @@ class Cli(unittest.TestCase):
                     self.assertIn(f'for {board},', result.stdout)
                     self.assertEqual(out.read_bytes(), flash)
                     self.assertEqual(mkflash.make_flash(source), flash)
+
+    def test_classic_panel_in_saved_flash(self):
+        from importlib import import_module
+        mkflash = import_module('eink-qemu.mkflash')
+        mknvs = import_module('eink-qemu.mknvs')
+        app, dump, out = (self.tmp / name for name in ('x4c.bin', 'flash.bin', 'out.bin'))
+        app.write_bytes(app_image(9))
+        flash = bytearray(mkflash.make_flash(app))
+        def page(value):
+            return mknvs.image(4096, 'hw_calib', {'screenType': value})
+        self.assertEqual(flash[0x9000:0xa000], page(2))
+        for before, after in [
+            (b'\xff' * 4096, page(3)), (page(1), page(3)),
+            (mknvs.image(4096, 'other', {'screenType': 1}), None),
+            (mknvs.image(4096, 'hw_calib', {'other': 1}), None),
+        ]:
+            flash[0x9000:0xa000] = before
+            dump.write_bytes(flash)
+            result = cli('flash', str(dump), str(out), '--panel', 'ssd1677')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            flash[0x9000:0xa000] = after or before
+            self.assertEqual(out.read_bytes(), flash)
+            self.assertEqual(mkflash.make_flash(dump, panel='ssd1677'), flash)
+
+        saved = import_module('eink-qemu.tests.classic_nvs').saved
+        flash[0x8000:0xe000] = saved(1)
+        dump.write_bytes(flash)
+        result = cli('flash', str(dump), str(out), '--machine', 'x4c', '--panel', 'ssd1677')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        flash[0x8000:0xe000] = saved(3)
+        self.assertEqual(out.read_bytes(), flash)
+        self.assertEqual(mkflash.make_flash(dump, machine='x4c', panel='ssd1677'), flash)
 
     def assert_incomplete(self, source):
         from importlib import import_module
@@ -195,7 +227,7 @@ class Cli(unittest.TestCase):
         from importlib import import_module
         mkflash = import_module('eink-qemu.mkflash')
         flash, dest = self.tmp / 'flash.bin', self.tmp / 'copy.bin'
-        for board in ('x4', 'picco', 'eego_a4', 'sticky'):
+        for board in ('x4', 'x4c', 'picco', 'eego_a4', 'sticky'):
             src = self.tmp / (board + '.bin')
             src.write_bytes(app_image(5 if board == 'x4' else 9))
             flash.write_bytes(mkflash.make_flash(src))

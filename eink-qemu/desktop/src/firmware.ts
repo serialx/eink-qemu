@@ -1,11 +1,12 @@
 /* The browser page's prepareFlash: release apps and X4 Pro .xota updates are
    composed with the board's bundled boot assets; merged images can receive the Seeed first-run setting
-   on erased NVS. Full dumps pass through. Images are validated before QEMU sees them. CrossPoint's NVS entry
+   on erased NVS. X4 Classic gets its factory panel setting in NVS. Images are validated before QEMU sees them. CrossPoint's NVS entry
    (its profile, eink-qemu/profiles/crosspoint.json) goes only into apps that
    carry its strings, on the boards it names. */
 import { vendorDevice } from './devices.ts';
 import '@web/xota.js';
 import '@web/flash-image.js';
+import classic from '../../profiles/x4c.json' with { type: 'json' };
 import seeed from '../../profiles/seeed.json' with { type: 'json' };
 import crosspoint from '../../profiles/crosspoint.json' with { type: 'json' };
 
@@ -31,7 +32,17 @@ async function bootAsset(name: string): Promise<Uint8Array> {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-export async function prepareFlash(input: Uint8Array, device: string, progress: (text: string) => void, seedSettings = true): Promise<Flash> {
+export async function prepareFlash(input: Uint8Array, device: string, progress: (text: string) => void, seedSettings = true,
+  panel: keyof typeof classic.panels = 'uc8279-68'): Promise<Flash> {
+  const result = await composeFlash(input, device, progress, seedSettings);
+  if (result.machine === 'x4c') {
+    if (result.flash === input) result.flash = input.slice();
+    FlashImage.setFactoryPanel(result.flash, classic, panel, await bootAsset('nvs-x4c.bin'));
+  }
+  return result;
+}
+
+async function composeFlash(input: Uint8Array, device: string, progress: (text: string) => void, seedSettings: boolean): Promise<Flash> {
   let bytes = input;
   const xota = XOTA.isXota(bytes);
   if (xota) {

@@ -4,18 +4,20 @@
 usage: drive.py flash.bin sd.img log.txt STEP...
 steps:  wait:SECONDS     press:KEY[:MS]     touch:X,Y[:MS]    shot:FILE.png
         hmp:COMMAND      (any monitor command, output printed)
-KEY: up|down|power on S3 boards (also home on X4 Pro and EEGOREAD A4); back|confirm|left|right|up|down|power on the X3/X4.
-The machine follows the image's chip (X4MACHINE=x3|x4|x4pro|picco|eego_a4|sticky overrides).
-X4PANEL selects the display on X4 and Sticky (default ssd1677) and X4 Pro (default uc8279-68).
+KEY: up|down|power on S3 boards (also home on X4 Pro and EEGOREAD A4); back|confirm|left|right|up|down|power on X3, X4 and X4 Classic.
+The machine follows the image's chip (X4MACHINE=x3|x4|x4pro|x4c|picco|eego_a4|sticky overrides).
+X4PANEL selects the display on X4 and Sticky (default ssd1677) and X4 Pro and X4 Classic (default uc8279-68).
 X4CONSOLE selects uart0 (Sticky default) or usb (default elsewhere).
 The command-line tool (eink-qemu/cli, eink-qemu/desktop/cli/README.md) does
 this and more: waits on the log and the screen, heaps, comparisons."""
 import os, socket, subprocess, sys, time
-from touchmap import inspect_flash, launch_options, machine_options
+from touchmap import configure_x4c, inspect_flash, launch_options, machine_options
 
 here = os.path.dirname(os.path.abspath(__file__))
 img, sd, log, steps = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 machine, offline = inspect_flash(img)
+if machine == "x4c" and any(step.split(":")[:2] == ["press", "home"] for step in steps):
+    sys.exit("X4 Classic has no Home key")
 qemu = os.path.join(here, "..", "build", "qemu-system-riscv32" if machine in ("x3", "x4") else "qemu-system-xtensa")
 if not os.path.exists(qemu):    # release archives have the binaries in bin/
     qemu = os.path.join(here, "..", "bin", os.path.basename(qemu))
@@ -24,9 +26,12 @@ touch = "gslx680" if machine == "eego_a4" else "gt911"
 sock = f"/tmp/eink-qemu-{os.getpid()}.sock"
 if not os.path.exists(sd):
     subprocess.run([sys.executable, os.path.join(here, "mksd.py"), sd], check=True)
-subprocess.run(["cp", img, img + ".run"], check=True)
+subprocess.run(["cp", "-f", img, img + ".run"], check=True)
+os.chmod(img + ".run", os.stat(img + ".run").st_mode | 0o200)
 icount_shift = 2 if machine == "picco" else 0
 machine_args, panel = machine_options(machine)
+if machine == "x4c":
+    configure_x4c(img + ".run", panel)
 console = os.environ.get("X4CONSOLE") or ("uart0" if machine == "sticky" else "usb")
 if console not in ("usb", "uart0"):
     sys.exit("X4CONSOLE must be usb or uart0")
@@ -91,6 +96,8 @@ try:
             time.sleep(int(ms or 150) / 1000)
             hmp(f"qom-set /machine/{target} {key} false")
         elif kind == "touch":
+            if machine == "x4c":
+                sys.exit("X4 Classic has no touchscreen")
             xy, _, ms = arg.partition(":")
             x, y = map(int, xy.split(","))
             hmp(f"qom-set /machine/{touch} touch {x},{y}")

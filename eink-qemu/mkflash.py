@@ -2,13 +2,14 @@
 """Compose emulator flash from a release app, merged image, build dir, or dump.
 
 Standalone apps use the board's bundled table unless --partitions is given.
-Merged images retain their own layout. Full dumps pass through unchanged.
+Merged images retain their own layout. X4 Classic gets its factory panel setting in NVS.
 
 Only Python's standard library is needed. App bytes are never modified.
 """
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import struct
@@ -34,7 +35,7 @@ FLAGS = {"encrypted": 1, "readonly": 2}
 
 RECORD = TABLE_OFFSET + TABLE_SIZE
 RECORD_END = RECORD + 64
-BOARDS = {"x3": 5, "x4": 5, "x4pro": 9, "picco": 9, "eego_a4": 9, "sticky": 9}
+BOARDS = {"x3": 5, "x4": 5, "x4pro": 9, "x4c": 9, "picco": 9, "eego_a4": 9, "sticky": 9}
 
 
 def image_record(image, *, check_chip=False):
@@ -84,6 +85,17 @@ def device(path, chip, length=0, image=None):
     hint = filename_device(path, chip)
     if chip == 9 and not hint and image is not None:
         app = boot_app(image)
+        stock = json.loads((HERE / "profiles/xteink-stock.json").read_text())
+        try:
+            segments = check_segments(app) if app[:1] == b"\xe9" else []
+        except ValueError:
+            segments = []
+        matches = [board for profile in (CROSSPOINT, stock)
+                   for board, marker in profile["detect"]["board_markers"].items()
+                   for start, end in segments
+                   for _ in range(min(2, app.count(marker.encode(), start, end)))]
+        if len(matches) == 1:
+            return matches[0]
         if app[80:112].split(b"\0")[0] == SEEED["detect"]["project"].encode():
             return "sticky"
         if a4_profile(app):
@@ -92,16 +104,21 @@ def device(path, chip, length=0, image=None):
 
 
 def filename_device(path, chip):
-    tokens = {t.lower() for t in re.split("[^a-zA-Z0-9]+", Path(path).name)}
+    tokens = [t.lower() for t in re.findall("[a-zA-Z0-9]+", Path(path).name)]
     if chip == 5:
         return "x3" if "x3" in tokens else "x4" if "x4" in tokens else None
     if "picco" in tokens:
         return "picco"
     if "sticky" in tokens:
         return "sticky"
-    if {"eego", "eegoread"} & tokens:
+    if "eego" in tokens or "eegoread" in tokens:
         return "eego_a4"
-    return "x4pro" if "x4pro" in tokens else None
+    if "x4pro" in tokens:
+        return "x4pro"
+    if chip == 9 and (any(t in ("x4c", "x4cla", "x4classic") for t in tokens)
+                      or ("x4", "classic") in zip(tokens, tokens[1:])):
+        return "x4c"
+    return None
 
 
 def detect_chip(data, machine=None):
@@ -253,6 +270,11 @@ def read_partition_file(path, capacity=FLASH_SIZE):
 
 
 def read_partitions(table, capacity=FLASH_SIZE):
+    return [(kind, subtype, offset, size)
+            for _, kind, subtype, offset, size, _ in partition_records(table, capacity)]
+
+
+def partition_records(table, capacity):
     """Decode a binary partition table and check it with ESP-IDF's rules."""
     if not table or len(table) > 0x1000 or len(table) % ENTRY.size:
         raise ValueError("invalid partition table size")
@@ -270,7 +292,7 @@ def read_partitions(table, capacity=FLASH_SIZE):
             raise ValueError("invalid partition entry (bad magic)")
         parts.append((name.split(b"\0")[0], kind, subtype, offset, size, flags))
     verify_partitions(parts, capacity)
-    return [(kind, subtype, offset, size) for _, kind, subtype, offset, size, _ in parts]
+    return parts
 
 
 def app_partition(entries, picco=False):
@@ -291,18 +313,37 @@ def is_crosspoint(app):
 def check_segments(app):
     """Check the unpadded input so erased flash cannot hide a short download."""
     incomplete = "The firmware file is incomplete. Download it again."
+    segments = []
     pos = 24
     if len(app) < pos:
         raise ValueError(incomplete)
     for _ in range(app[1]):
         if pos + 8 > len(app):
             raise ValueError(incomplete)
+        start = pos + 8
         pos += 8 + struct.unpack_from("<I", app, pos + 4)[0]
         if pos > len(app):
             raise ValueError(incomplete)
+        segments.append((start, pos))
+    return segments
 
 
-def compose(app, boot, table, machine=None):
+def set_x4c_panel(image, panel):
+    profile = json.loads((HERE / "profiles/x4c.json").read_text())
+    if panel not in profile["panels"]:
+        raise ValueError(f"unknown X4 Classic panel: {panel}")
+    try:
+        parts = partition_records(image[TABLE_OFFSET:TABLE_OFFSET + TABLE_SIZE], len(image))
+    except ValueError:
+        return  # An opaque dump has no usable partition table.
+    for name, kind, subtype, offset, size, _ in parts:
+        if (name, kind, subtype) == (b"nvs", 1, 2):
+            mknvs.set_u8(memoryview(image)[offset:offset + size], profile["namespace"],
+                         profile["key"], profile["panels"][panel])
+            break
+
+
+def compose(app, boot, table, machine=None, panel="uc8279-68"):
     chip = detect_chip(app, machine)
     check_segments(app)
     if detect_chip(boot) != chip:
@@ -341,6 +382,8 @@ def compose(app, boot, table, machine=None):
     nvs = next((p for p in entries if p[0] == 1 and p[1] == 2), None)
     if board in seed["machines"] and is_crosspoint(app) and nvs:
         flash[nvs[2]:nvs[2] + nvs[3]] = mknvs.from_seed(nvs[3], seed)
+    if board == "x4c":
+        set_x4c_panel(flash, panel)
     write_record(flash, board, chip)
     return bytes(flash)
 
@@ -407,14 +450,14 @@ def seed_seeed(image, board, entries):
     return True
 
 
-def make_flash(source, machine=None, partitions=None, seed=True):
+def make_flash(source, machine=None, partitions=None, seed=True, panel="uc8279-68"):
     source = Path(source)
     if source.is_dir():
         path, boot, own = build_files(source)
         app = path.read_bytes()
         board = machine or device(path, detect_chip(app), len(app), app)
         table = read_partition_file(partitions, flash_size(board)) if partitions else own
-        return compose(app, boot, table, machine=board)
+        return compose(app, boot, table, machine=board, panel=panel)
     data = source.read_bytes()
     dump = len(data) in (FLASH_SIZE, 2 * FLASH_SIZE)
     if dump and not machine:
@@ -433,9 +476,13 @@ def make_flash(source, machine=None, partitions=None, seed=True):
         raise ValueError("--partitions is for an app .bin or a build directory; "
                          "a merged image or flash dump has its own table")
     if dump:
-        # Dumps may be encrypted or have no boot header. Preserve every byte.
+        # Dumps may be encrypted or have no boot header.
         if chip == 5 and board == "sticky":
             raise ValueError("firmware exceeds 16 MiB flash on ESP32-C3")
+        if board == "x4c":
+            image = bytearray(data)
+            set_x4c_panel(image, panel)
+            return bytes(image)
         return data.ljust(capacity, b"\xff")
     detect_chip(data, board)
     if merged:
@@ -453,6 +500,8 @@ def make_flash(source, machine=None, partitions=None, seed=True):
             raise ValueError('merged firmware has no matching application image')
         image = bytearray(data)
         image.extend(b'\xff' * (capacity - len(data)))
+        if board == "x4c":
+            set_x4c_panel(image, panel)
         offline = seed and seed_seeed(image, board, entries)
         write_record(image, board, chip, offline)
         return bytes(image)
@@ -460,7 +509,7 @@ def make_flash(source, machine=None, partitions=None, seed=True):
     if table is None:
         layout = {"picco": "partitions-picco.csv", "eego_a4": "partitions-eego-a4.csv"}
         table = partition_table(BOOT_DIR / layout.get(board, "partitions.csv"))
-    return compose(data, boot, table, board)
+    return compose(data, boot, table, board, panel)
 
 
 def main():
@@ -472,10 +521,12 @@ def main():
     parser.add_argument("--partitions", type=Path, metavar="CSV|BIN",
                         help="partition table for an app or build directory (default: "
                              "the bundled layout for this board)")
+    parser.add_argument("--panel", default=os.environ.get("X4PANEL") or "uc8279-68",
+                        help="X4 Classic factory panel (default: X4PANEL or uc8279-68)")
     parser.add_argument("--no-seed", action="store_true", help="leave Seeed NVS erased to show its first-run guide")
     args = parser.parse_args()
     try:
-        image = make_flash(args.source, args.machine, args.partitions, seed=not args.no_seed)
+        image = make_flash(args.source, args.machine, args.partitions, seed=not args.no_seed, panel=args.panel)
         if args.machine:
             path = build_files(args.source)[0] if args.source.is_dir() else args.source
             hint = filename_device(path, 5 if args.machine in ("x3", "x4") else 9)

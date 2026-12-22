@@ -2,10 +2,12 @@
 // Globals installed by the browser page's dependency-free modules
 // (../wasm/web): imported as modules here, or loaded as classic scripts by
 // the web build's index.html (vite.config.ts).
-type Machine = 'x3' | 'x4' | 'x4pro' | 'picco' | 'eego_a4' | 'sticky';
+type Machine = 'x3' | 'x4' | 'x4pro' | 'x4c' | 'picco' | 'eego_a4' | 'sticky';
 declare const FlashImage: {
   imageRecord(bytes: Uint8Array): { machine: Machine | null; offline: boolean };
   writeRecord(flash: Uint8Array, machine: Machine, offline?: boolean): void;
+  setFactoryPanel(flash: Uint8Array, profile: { namespace: string; key: string; panels: Record<string, number> },
+    panel: string, seed: Uint8Array): void;
   blankSettingsPage(flash: Uint8Array, machine: Machine, inputSize: number, profile: {
     detect: { project: string; version: string }; nvs_seed: { machines: string[] };
   }): Uint8Array | null;

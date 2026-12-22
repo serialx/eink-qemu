@@ -2,12 +2,15 @@
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
 import {test} from 'node:test';
+import '../wasm/web/flash-image.js';
 import {panelFor} from '../desktop/src/devices.ts';
 
-test('choosing a Sticky panel preserves the saved X4 Pro panel', async t => {
+function setup(t, query = '') {
   const storage = new Map([['eink-qemu-panel', 'uc8179']]);
+  const input = new EventTarget();
+  input.click = () => input.dispatchEvent(new Event('change'));
   const globals = {
-    window: {}, location: new URL('http://localhost/'),
+    window: new EventTarget(), document: {getElementById: () => input}, location: new URL('http://localhost/' + query),
     localStorage: {getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v)},
   };
   for (const [key, value] of Object.entries(globals)) {
@@ -24,14 +27,37 @@ test('choosing a Sticky panel preserves the saved X4 Pro panel', async t => {
     },
   });
   t.after(() => hooks.deregister());
+  return {storage, input};
+}
+
+test('a Pro file leaves an incompatible panel link for the next Sticky file', async t => {
+  const {input} = setup(t, '?panel=ssd2677');
+  const {browser} = await import('../desktop/src/backend-browser.ts?link');
+  const app = new Uint8Array(32);
+  app[0] = 0xe9;
+  app[12] = 9;
+  input.files = [new File([app], 'x4pro.bin')];
+  const pro = await browser.pickFirmware();
+  assert.equal(pro.settings.panel, 'uc8179');
+  assert.equal(pro.settings.stickyPanel, 'ssd1677');
+  input.files = [new File([app], 'sticky.bin')];
+  assert.equal((await browser.pickFirmware()).settings.stickyPanel, 'ssd2677');
+});
+
+test('X4 Classic, Sticky and X4 Pro keep independent panel choices', async t => {
+  const {storage} = setup(t);
   const {browser} = await import('../desktop/src/backend-browser.ts');
   const panel = async device => {
     const settings = await browser.settings({device});
-    return panelFor(device, settings.panel, settings.stickyPanel);
+    return panelFor(device, settings);
   };
   assert.equal(await panel('x4pro'), 'uc8179');
   assert.equal(await panel('sticky'), 'ssd1677');
   await browser.settings({stickyPanel: 'ssd2677'});
+  assert.equal(await panel('x4c'), 'uc8279-68');
+  await browser.settings({x4cPanel: 'ssd1677'});
+  assert.equal(await panel('x4c'), 'ssd1677');
+  assert.equal(storage.get('eink-qemu-x4c-panel'), 'ssd1677');
   assert.equal(storage.get('eink-qemu-panel'), 'uc8179');
   assert.equal(storage.get('eink-qemu-sticky-panel'), 'ssd2677');
   assert.equal(await panel('x4pro'), 'uc8179');

@@ -1690,6 +1690,7 @@ pub fn validate(steps: &[Step], machine: &str, traced: bool) -> Result<(), Strin
 pub fn key_path(machine: &str, key: &str) -> Result<(String, String), String> {
     let (object, keys): (&str, &[&str]) = match machine {
         "x3" | "x4" => ("x3-keys", &["back", "confirm", "left", "right", "up", "down", "power"]),
+        "x4c" => ("x4c-keys", &["back", "confirm", "left", "right", "up", "down", "power"]),
         "x4pro" => ("x4pro-keys", &["up", "down", "power", "home"]),
         "eego_a4" => ("eego_a4-keys", &["up", "down", "power", "home"]),
         "sticky" => ("sticky-keys", &["up", "down", "power"]),
@@ -1798,6 +1799,11 @@ mod tests {
     #[test]
     fn keys_by_board() {
         assert_eq!(key_path("x3", "confirm").unwrap(), ("/machine/x3-keys".into(), "confirm".into()));
+        for key in ["back", "confirm", "left", "right", "up", "down", "power"] {
+            assert_eq!(key_path("x4c", key).unwrap().0, "/machine/x4c-keys");
+        }
+        assert!(key_path("x4c", "home").is_err());
+        assert!(!has_touch("x4c"));
         assert_eq!(key_path("x4pro", "home").unwrap().0, "/machine/gt911");
         assert_eq!(key_path("eego_a4", "home").unwrap().0, "/machine/gslx680");
         assert!(key_path("sticky", "home").is_err());

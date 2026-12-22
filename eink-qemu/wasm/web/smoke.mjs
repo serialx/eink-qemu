@@ -66,6 +66,7 @@ async function verifyFlash(board, target) {
     const composer = fileURLToPath(new URL('../../mkflash.py', import.meta.url));
     try {
         const flags = target.searchParams.get('seed') === '0' ? ['--no-seed'] : [];
+        if (board === 'x4c') flags.push('--panel', target.searchParams.get('panel') || 'uc8279-68');
         execFileSync(process.env.PYTHON || 'python3', [composer, ...flags, '--machine', board, path.resolve(source), output]);
         actual.python_sha256 = await sha256(output);
     } finally {
@@ -355,7 +356,7 @@ smoke: try {
         checkPanel(ppm, process.env.REFERENCE_PPM);
         await evaluate(`document.querySelector('iframe').contentWindow.command('cont')`);
     }
-    if (edgeKeys) {
+    if (edgeKeys || board === 'x4c') {
         await checkSettledPanel();
         // Vendor firmware has no CrossPoint log milestones. Check the display itself.
         measurements.first_draw_s = ((await waitFor('window.smokeDrawEpoch')) - start) / 1000;
@@ -363,7 +364,9 @@ smoke: try {
         measurements.panel_quiet_s = (Date.now() - start) / 1000;
         measurements.display_sizes = await checkDisplaySizes(width, height);
         const keys = await evaluate('Array.from(document.querySelectorAll("#keys button"), b => b.dataset.key)');
-        if (keys.join() !== 'Power,Up,Down,' + (board === 'sticky' ? 'Reset' : 'Home')) {
+        const expectedKeys = board === 'x4c' ? 'Back,Confirm,Left,Right,Power,Up,Down'
+            : 'Power,Up,Down,' + (board === 'sticky' ? 'Reset' : 'Home');
+        if (keys.join() !== expectedKeys) {
             throw new Error(`Unexpected ${board} keys: ${keys}`);
         }
         await screenshot(`${prefix}-panel.png`);

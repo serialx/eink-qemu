@@ -18,6 +18,14 @@ reads (the Rust core behind the CLI and desktop app, and the web page):
 - `xteink-stock.json`: the stock firmware's boot gate, so a run that
   waits on it can say why.
 
+The S3 `detect.board_markers` in the CrossPoint and Xteink profiles identify
+renamed files. The active app must contain exactly one marker. CrossPoint’s
+combined C3 release reports X4 on both X3 and X4, so it has no marker here.
+
+`x4c.json` describes the unit’s factory settings independently of firmware.
+Erased NVS gets `hw_calib/screenType`. In an existing partition only a
+live panel entry and its checksum can change.
+
 Firmware without a profile still boots, runs scripts, takes screenshots
 and heap snapshots: a boot counts as ready once the screen has been quiet
 for a few seconds, and the emulator's own counters (screen updates, panel

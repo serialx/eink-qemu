@@ -80,6 +80,7 @@ def run(machine, flash, firmware=False):
     milestone = re.compile(os.environ.get('HOME_MILESTONE',
         r'Wait complete:\s+(?:8279|X3)_DRF' if machine == 'x3' else
         r'\[EPD\] Sticky CMD 0x70 reply' if machine == 'sticky' else
+        r'Wait complete:\s+(?:(?:8179|8279x4)_DRF|refresh)' if machine == 'x4c' else
         r'Wait complete:\s+(?:A4 )?refresh' if machine in ('eego_a4', 'x4', 'picco') else
         r'Wait complete:\s+(?:8179|8279x4)_DRF'))
     milestone_count = int(os.environ.get('HOME_MILESTONE_COUNT', '1' if machine == 'sticky' else '3'))
@@ -97,12 +98,15 @@ def run(machine, flash, firmware=False):
                 ['sh', str(root / 'eink-qemu/turbo-args.sh'), machine, os.environ.get('X4PANEL', '')],
                 text=True).splitlines()
         machine_args = machine
+        if machine == 'x4c' and firmware:
+            from touchmap import configure_x4c
+            configure_x4c(flash, os.environ.get('X4PANEL'))
         if machine == 'eego_a4' and firmware:
             from touchmap import launch_options
             machine_args, mapping = launch_options(flash, [])
             if mapping:
                 timing += ['-global', 'gslx680.touch-map=' + mapping]
-        if machine in ('x4', 'x4pro', 'sticky') and os.environ.get('X4PANEL'):
+        if machine in ('x4', 'x4pro', 'x4c', 'sticky') and os.environ.get('X4PANEL'):
             machine_args += ',panel=' + os.environ['X4PANEL']
         command = [str(Path(native) / ('qemu-system-' + arch)),
             '-L', str(root / 'pc-bios'), '-machine', machine_args,
@@ -231,6 +235,7 @@ try:
     if firmware_machine != 'x4pro':
         run('x4pro', evidence / 'blank.bin')
     if rom_only:
+        run('x4c', evidence / 'blank.bin')
         run('eego_a4', evidence / 'blank.bin')
         blank = evidence / 'blank-sticky.bin'
         blank.write_bytes(bytes(32 * 1024 * 1024))
@@ -238,7 +243,7 @@ try:
 except Exception as exc:
     sys.exit(str(exc))
 (evidence / 'measurements.json').write_text(json.dumps(measurements, indent=2) + '\n')
-print('PASS: X4 Pro, EEGOREAD A4 and Sticky blank-flash ROM and panel screendumps' if rom_only else
+print('PASS: X4 Pro, X4 Classic, EEGOREAD A4 and Sticky blank-flash ROM and panel screendumps' if rom_only else
       f'PASS: {firmware_machine} log milestone, memory report and nonuniform panel screendump')
 if os.environ.get('WEB_URL') and not os.environ.get('NATIVE_QEMU'):
     if rom_only:

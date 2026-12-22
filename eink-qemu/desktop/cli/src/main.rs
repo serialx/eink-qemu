@@ -78,7 +78,7 @@ for its Home and memory report; opening a book on a blank card:
       wait-screen press:confirm 'wait-log:Page render' shot:opened heap:opened
 
 (Home has Browse Files selected: the first confirm opens the file list, the
-second its first book.) Stock Xteink firmware turns itself off unless Power
+second its first book.) Stock X4 Pro firmware turns itself off unless Power
 is held at boot: add --power-hold 3000. Each step prints one JSON record on
 stdout; the run directory (printed in the first record, default
 eink-qemu-out/<time>-<name>, linked from eink-qemu-out/latest) keeps
@@ -87,7 +87,7 @@ run.jsonl, log.txt, frames/, shots/, heaps/ and report.html. Exit codes:
 130 interrupted. Guide: eink-qemu/desktop/cli/README.md.";
 
 #[derive(Parser)]
-#[command(name = "eink-qemu", version, about = "Run e-ink reader firmware (Xteink X3, X4, X4 Pro, BOOX Picco, EEGOREAD A4, reTerminal Sticky) in QEMU from the command line", after_help = AFTER_HELP)]
+#[command(name = "eink-qemu", version, about = "Run e-ink reader firmware (Xteink X3, X4, X4 Pro, X4 Classic, BOOX Picco, EEGOREAD A4, reTerminal Sticky) in QEMU from the command line", after_help = AFTER_HELP)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -171,11 +171,14 @@ enum Command {
     Flash {
         firmware: PathBuf,
         output: PathBuf,
-        #[arg(long, value_parser = ["x3", "x4", "x4pro", "picco", "eego_a4", "sticky"])]
+        #[arg(long, value_parser = ["x3", "x4", "x4pro", "x4c", "picco", "eego_a4", "sticky"])]
         machine: Option<String>,
         /// Partition table for an app .bin or a build directory (CSV or binary; default: the bundled board layout).
         #[arg(long, value_name = "CSV|BIN")]
         partitions: Option<PathBuf>,
+        /// Factory panel setting for X4 Classic (default uc8279-68).
+        #[arg(long, value_parser = ["uc8279-68", "uc8179", "ssd1677"])]
+        panel: Option<String>,
         /// Leave Seeed NVS erased to show the first-run guide.
         #[arg(long)]
         no_seed: bool,
@@ -208,10 +211,10 @@ pub struct RunArgs {
     /// Copy a host file or folder onto the card before boot: HOST or HOST=/CARD/DIR (default /). Repeatable.
     #[arg(long, value_name = "HOST[=DIR]")]
     pub put: Vec<String>,
-    /// Board: x3, x4, x4pro, picco, eego_a4 or sticky. Default: filename hint, else the chip's default (ESP32-C3 = x3, ESP32-S3 = x4pro).
-    #[arg(long, value_parser = ["x3", "x4", "x4pro", "picco", "eego_a4", "sticky"])]
+    /// Board: x3, x4, x4pro, x4c, picco, eego_a4 or sticky. Default: saved board record, then filename hint, then active app marker, else the chip's default (ESP32-C3 = x3, ESP32-S3 = x4pro).
+    #[arg(long, value_parser = ["x3", "x4", "x4pro", "x4c", "picco", "eego_a4", "sticky"])]
     pub machine: Option<String>,
-    /// Display panel for X4 (default ssd1677) or Sticky (default ssd1677), or X4 Pro (default uc8279-68).
+    /// Display panel for X4 (default ssd1677) or Sticky (default ssd1677), or X4 Pro and X4 Classic (default uc8279-68).
     #[arg(long, value_parser = ["ssd1677", "ssd2677", "uc8279-68", "uc8179"])]
     pub panel: Option<String>,
     /// Partition table for an app .bin or a build directory: the firmware's partitions.csv or its binary table.
@@ -221,8 +224,8 @@ pub struct RunArgs {
     /// Leave Seeed NVS erased to show the first-run guide.
     #[arg(long)]
     pub no_seed: bool,
-    /// Hold Power pressed this long at a cold boot, in guest ms (default 3000 on Sticky, 1500 elsewhere). Firmware that turns itself
-    /// off unless Power is still held when its app starts needs more (stock Xteink firmware: 3000).
+    /// Hold Power pressed this long at a cold boot, in guest ms (default 3000 on Sticky, 2500 on X4 Classic, 1500 elsewhere). Firmware that turns itself
+    /// off unless Power is still held when its app starts needs more (stock X4 Pro firmware: 3000).
     #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u32).range(0..=60_000))]
     pub power_hold: Option<u32>,
     /// Firmware log source (default uart0 on Sticky, usb elsewhere).
@@ -324,8 +327,8 @@ pub struct RunArgs {
 }
 
 /// `eink-qemu flash`: write the flash image a run would boot.
-fn flash(firmware: &std::path::Path, output: &std::path::Path, machine: Option<&str>, partitions: Option<&std::path::Path>, seed: bool) -> u8 {
-    let flash = match eink_core::flash::make_flash_seeded(firmware, machine, partitions, seed) {
+fn flash(firmware: &std::path::Path, output: &std::path::Path, machine: Option<&str>, partitions: Option<&std::path::Path>, seed: bool, panel: Option<&str>) -> u8 {
+    let flash = match eink_core::flash::make_flash_seeded(firmware, machine, partitions, seed, panel) {
         Ok(flash) => flash,
         Err(e) => {
             eprintln!("eink-qemu flash: {e}");
@@ -391,7 +394,8 @@ fn main() -> ExitCode {
                 print!("{}", eink_core::script::steps::STEP_HELP);
                 0
             }
-            Command::Flash { firmware, output, machine, partitions, no_seed } => flash(&firmware, &output, machine.as_deref(), partitions.as_deref(), !no_seed),
+            Command::Flash { firmware, output, machine, partitions, no_seed, panel } =>
+                flash(&firmware, &output, machine.as_deref(), partitions.as_deref(), !no_seed, panel.as_deref()),
             Command::Sd { command } => sdcmd::run(command),
         }
     });

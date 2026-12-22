@@ -1,4 +1,5 @@
 """Exercise launchers with a recording executable instead of a firmware VM."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ class PanelLaunchers(unittest.TestCase):
             for relative in ('eink-qemu/run.sh', 'eink-qemu/turbo-args.sh',
                              'eink-qemu/touchmap.py', 'eink-qemu/mkflash.py', 'eink-qemu/mknvs.py',
                              'eink-qemu/profiles/crosspoint.json', 'eink-qemu/profiles/seeed.json',
+                             'eink-qemu/profiles/x4c.json', 'eink-qemu/profiles/xteink-stock.json',
                              'eink-qemu/wasm/run-node.sh'):
                 target = root / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -32,11 +34,13 @@ class PanelLaunchers(unittest.TestCase):
             flash, sd = root / 'flash.bin', root / 'sd.img'
             sd.touch()
             for launcher in ('run.sh', 'wasm/run-node.sh'):
-                for machine, chip in (('x4pro', 9), ('x3', 5), ('x4', 5)):
+                for machine, chip in (('x4pro', 9), ('x4c', 9), ('x3', 5), ('x4', 5)):
                     flash.write_bytes(bytes(12) + bytes([chip]))
                     with flash.open('ab') as f:
                         f.truncate(16 << 20)
-                    for panel in ('', 'uc8179', 'uc8279-68'):
+                    for panel in ('', 'uc8179', 'uc8279-68', 'ssd1677'):
+                        if panel == 'ssd1677' and machine != 'x4c':
+                            continue
                         with self.subTest(launcher=launcher, machine=machine, panel=panel):
                             env = {k: v for k, v in os.environ.items()
                                    if not k.startswith('X4')}
@@ -46,10 +50,13 @@ class PanelLaunchers(unittest.TestCase):
                                                      str(flash), str(sd)], env=env,
                                                     capture_output=True, text=True, check=True)
                             args = json.loads(result.stdout)
-                            expected = f'{machine},panel={panel}' if panel and machine in ('x4', 'x4pro') else machine
+                            expected = f'{machine},panel={panel}' if panel and machine in ('x4', 'x4pro', 'x4c') else machine
                             self.assertEqual(args[args.index('-machine') + 1], expected)
                             self.assertIn('shift=0,sleep=off', args)
-                            if machine == 'x4pro' or (machine == 'x4' and panel):
+                            if machine == 'x4c':
+                                self.assertIn('dwc_sdmmc.timing=off', args)
+                                self.assertEqual('ssd1677.busy-ms=1' in args, panel == 'ssd1677')
+                            if machine in ('x4pro', 'x4c') and panel != 'ssd1677' or (machine == 'x4' and panel):
                                 self.assertIn('uc8179.pon-ms=1', args)
                                 self.assertIn('uc8179.pof-ms=1', args)
 
@@ -157,6 +164,12 @@ class PanelLaunchers(unittest.TestCase):
             recorder.write_text(r"""#!/usr/bin/env python3
 import json, os, socket, sys
 args = sys.argv[1:]
+if 'SCREEN_TYPE' in os.environ:
+    flash = next(a for a in args if ',if=mtd,' in a).split(',')[0][5:].removeprefix('/host')
+    assert os.stat(flash).st_mode & 0o200
+    with open(flash, 'rb') as image:
+        image.seek(0x9078)
+        assert image.read(1) == bytes([int(os.environ['SCREEN_TYPE'])])
 with open(os.environ['RECORD'], 'w') as log:
     print(json.dumps(args), file=log, flush=True)
     if '-monitor' in args and 'none' in args and '-display' in args and args[args.index('-display') + 1] == 'none':
@@ -215,6 +228,42 @@ with open(os.environ['RECORD'], 'w') as log:
                         args = json.loads(record.read_text().splitlines()[0])
                         self.assertEqual(args[args.index('-machine') + 1], expected)
                         self.assertIn('ssd2677.busy-ms=1' if setting.startswith('sticky') else 'gslx680.touch-map=linear', args)
+
+            from importlib import import_module
+            mkflash = import_module('eink-qemu.mkflash')
+            app_image = import_module('eink-qemu.tests.test_cli').app_image
+            app = root / 'x4c.bin'
+            app.write_bytes(app_image(9))
+            flash.write_bytes(mkflash.make_flash(app))
+            flash.chmod(0o444)
+            original = hashlib.sha256(flash.read_bytes()).digest()
+            work = Path(str(flash) + '.run')
+            drive = ['python3', scripts / 'drive.py', flash, sd, root / 'log']
+            record.unlink()
+            bad = subprocess.run([*drive, 'press:down', 'press:home:1'], env=env, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn('no Home key', bad.stderr)
+            self.assertFalse(record.exists())
+            for cmd in (['sh', scripts / 'run.sh', flash, sd], drive, ['bash', scripts / 'wasm/run-node.sh', flash, sd]):
+                for panel, value in [('uc8179', '1'), ('ssd1677', '3')]:
+                    with self.subTest(launcher=cmd[1], panel=panel):
+                        work.unlink(missing_ok=True)
+                        if panel == 'ssd1677':
+                            work.touch(mode=0o444)
+                        opts = dict(env, X4PANEL=panel, NODE=str(recorder), SCREEN_TYPE=value)
+                        subprocess.run(cmd, env=opts, check=True, capture_output=True, timeout=10)
+                        self.assertEqual(hashlib.sha256(flash.read_bytes()).digest(), original)
+                        self.assertFalse(flash.stat().st_mode & 0o200)
+
+            # The source can point at the only saved copy of the flash.
+            flash.unlink()
+            flash.symlink_to(work)
+            saved = hashlib.sha256(work.read_bytes()).digest()
+            for cmd in (['sh', scripts / 'run.sh', flash, sd], drive, ['bash', scripts / 'wasm/run-node.sh', flash, sd]):
+                with self.subTest(launcher=cmd[1], source='link'):
+                    result = subprocess.run(cmd, env=dict(env, NODE=str(recorder)), capture_output=True, timeout=10)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(hashlib.sha256(flash.read_bytes()).digest(), saved)
 
             for board, name, panel in [('eego_a4', 'EEGOREAD_A4_136', 'uc8279c-a4'),
                                        ('sticky', 'reterminal_sticky_1_2_0', 'ssd2677')]:
