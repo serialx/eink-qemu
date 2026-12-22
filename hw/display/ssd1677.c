@@ -1,17 +1,17 @@
 /*
  * Solomon SSD1677 e-paper controller (800x480, 1-bit RAM planes), as wired
- * on the Xteink X4, Onyx Picco and Seeed Sticky: SPI or bit banging, with
- * shared bidirectional SDA line for panel identification. BUSY is active high.
+ * on Xteink X4 and X4 Classic, Onyx Picco and Seeed Sticky. SPI and GPIO
+ * share a bidirectional SDA line for identification. BUSY is active high.
  *
  * Models the BW (0x24) and RED (0x26) RAM planes with the data-entry mode,
  * RAM window and address counters, auto-write fills (0x46/0x47), display
  * update control 1 (0x21) RAM options, and master activation (0x20), which
  * holds BUSY for "busy-ms" and then shows the panel on a graphic console.
  * With waveform-drive, integrate uploaded waveforms using approximate
- * frame rates and saturation. OTP mode 2 drives only changed pixels.
- * Other boards retain their existing estimates.
- * On those boards OTP and monochrome transition LUTs show the
- * BW plane; grayscale LUTs interpret both RAM planes as four gray levels,
+ * frame rates and saturation. Both monochrome OTP modes show BW. A short
+ * LUT write can silence individual ten-byte rows to hold the existing ink.
+ * Without waveform-drive, OTP and monochrome transition LUTs show BW.
+ * Grayscale LUTs then interpret both RAM planes as four gray levels,
  * or as steps from the shown image when they leave a pixel code undriven.
  * The Sticky's forced temperature 0x67 selects an inverted four-gray OTP
  * waveform. Voltages, booster, real temperature and border are ignored.
@@ -76,7 +76,7 @@ struct Ssd1677State {
     uint8_t temperature;
     bool otp_gray;
     bool gray_lut;
-    bool waveform_drive; /* Sticky waveform and BUSY semantics */
+    bool waveform_drive; /* waveform and BUSY semantics */
     uint8_t levels[4][4]; /* selector, previous shade */
     bool gray_diff;     /* gray LUT steps the shown image by gray_step[code] */
     int8_t gray_step[4];
@@ -278,14 +278,6 @@ static void ssd1677_activate(Ssd1677State *s)
 
             memset(s->levels[code], shade, sizeof(s->levels[code]));
         }
-    } else if (s->waveform_drive && !s->gray_lut && (s->ctrl2 & 8)) {
-        /* OTP mode 2 uses RED as the old bit and BW as the new bit.
-         * Equal bits leave the ink in place, including intermediate shades. */
-        for (int old = 0; old < 4; old++) {
-            s->levels[0][old] = s->levels[3][old] = old;
-            s->levels[1][old] = 3;
-            s->levels[2][old] = 0;
-        }
     } else if (!s->gray_lut || (!s->waveform_drive && (red_opt & 0xc) == 4)) {
         ssd1677_mono(s, bw_opt);
         return;
@@ -396,13 +388,40 @@ static void ssd1677_reset_regs(Ssd1677State *s)
     s->gray_lut = false;
 }
 
+/* Short LUT writes replace rows from the start of the loaded table. */
+static void ssd1677_patch_lut(Ssd1677State *s)
+{
+    static const uint8_t silent[10];
+
+    for (int code = 0; code < 4; code++) {
+        unsigned offset = code * sizeof(silent);
+        unsigned n = s->nargs > offset ?
+                     MIN(s->nargs - offset, sizeof(silent)) : 0;
+        bool zero = !memcmp(s->args + offset, silent, n);
+        bool hold = n == sizeof(silent) && zero;
+
+        /*
+         * A partial zero prefix cannot silence a driven row, but any
+         * nonzero phase breaks a previous hold. Keep untouched rows.
+         */
+        if (s->gray_lut && n < sizeof(silent) && zero) {
+            break;
+        }
+        for (int old = 0; old < 4; old++) {
+            s->levels[code][old] = hold ? old : (code & 1) * 3;
+        }
+    }
+}
+
 static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
 {
     if (s->cmd == 0x32 && s->waveform_drive) {
-        s->gray_lut = s->nargs >= 105;
-        if (s->gray_lut) {
+        if (s->nargs >= 105) {
             ssd1677_upload(s);
+        } else {
+            ssd1677_patch_lut(s);
         }
+        s->gray_lut = true;
     } else if (s->cmd == 0x32 && s->nargs) {
         s->gray_lut = ssd1677_lut_is_gray(s->args, s->nargs);
         s->gray_diff = ssd1677_lut_steps(s->args, s->nargs, s->gray_step);
@@ -436,7 +455,9 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
         break;
     case 0x32:
         s->otp_gray = false;
-        s->gray_lut = true;
+        if (!s->waveform_drive) {
+            s->gray_lut = true;
+        }
         s->gray_diff = false;
         break;
     }

@@ -150,36 +150,76 @@ static void bitbang_id(void)
     free(s);
 }
 
+static void activate(Ssd1677State *s, uint8_t control)
+{
+    command(s, 0x22, &control, 1);
+    command(s, 0x20, NULL, 0);
+    timer_del(&s->busy_timer);
+    ssd1677_busy_done(s);
+}
+
 static void mode2_pixels(void)
 {
     Ssd1677State *s = calloc(1, sizeof(*s));
     s->waveform_drive = true;
     ssd1677_reset_regs(s);
-    s->shown[0][0] = 0x6c; /* dark gray, light gray, white, black */
-
-    /* Load the mode 2 waveform, then replace just its first ten bytes. */
-    command(s, 0x22, (uint8_t[]){0xb8}, 1);
-    command(s, 0x20, NULL, 0);
-    timer_del(&s->busy_timer);
-    ssd1677_busy_done(s);
-    command(s, 0x32, (uint8_t[10]){0}, 10);
+    /* Four 00 pixels, then 00, 01, 10, 11 in RED/BW order. */
     command(s, 0x4f, (uint8_t[]){0xdf,1}, 2);
-    command(s, 0x24, (uint8_t[]){0x50}, 1);
+    command(s, 0x24, (uint8_t[]){0x05}, 1);
     command(s, 0x4e, (uint8_t[]){0,0}, 2);
-    command(s, 0x26, (uint8_t[]){0x60}, 1);
-    command(s, 0x21, (uint8_t[]){0}, 1);
-    command(s, 0x22, (uint8_t[]){0xcc}, 1);
-    command(s, 0x20, NULL, 0);
-    assert(s->shown[0][0] == 0x6c);
-    timer_del(&s->busy_timer);
-    ssd1677_busy_done(s);
-    assert(s->shown[0][0] == 0x63); /* hold 00 and 11, drive 10 and 01 */
+    command(s, 0x26, (uint8_t[]){0x03}, 1);
 
-    command(s, 0x22, (uint8_t[]){0xf7}, 1);
-    command(s, 0x20, NULL, 0);
-    timer_del(&s->busy_timer);
-    ssd1677_busy_done(s);
-    assert(s->shown[0][0] == 0x33); /* full refresh ignores RED */
+    /* Plain mode 2 drives equal bits to black or white, even over gray. */
+    s->shown[0][1] = 0x55;
+    activate(s, 0xfc);
+    assert(s->shown[0][1] == 0x33);
+
+    activate(s, 0xb8); /* load mode 2 without displaying */
+    command(s, 0x32, (uint8_t[10]){0}, 10);
+    for (int i = 0; i < 2; i++) {
+        s->shown[0][0] = 0x1b; /* black, dark gray, light gray, white */
+        s->shown[0][1] = 0x99;
+        activate(s, 0xcc); /* reuse the patched table */
+        assert(s->shown[0][0] == 0x1b);
+        assert(s->shown[0][1] == 0xb3); /* light gray, white, black, white */
+    }
+
+    activate(s, 0xf8);
+    activate(s, 0xcc);
+    assert(s->shown[0][0] == 0);
+    assert(s->shown[0][1] == 0x33);
+
+    /* A nonzero first row, a silent second row and an incomplete third. */
+    command(s, 0x32, (uint8_t[29]){1}, 29);
+    s->shown[0][1] = 0x55;
+    activate(s, 0xcc);
+    assert(s->shown[0][1] == 0x13);
+
+    /* A complete upload replaces the patch. Drive code 01 to white. */
+    const uint8_t full[105] = {[10]=0x80, [50]=10};
+    command(s, 0x32, full, sizeof(full));
+    activate(s, 0xcc);
+    assert(s->shown[0][1] == 0x33);
+
+    for (int reset = 0; reset < 3; reset++) {
+        activate(s, 0xb8);
+        command(s, 0x32, (uint8_t[10]){0}, 10);
+        activate(s, 0xcc);
+        if (reset == 0) {
+            command(s, 0x12, NULL, 0);
+            timer_del(&s->busy_timer);
+            ssd1677_busy_done(s);
+        } else if (reset == 1) {
+            ssd1677_set_rst(s, 0, 0);
+            ssd1677_set_rst(s, 0, 1);
+        } else {
+            ssd1677_set_power(s, 0, 0);
+            ssd1677_set_power(s, 0, 1);
+        }
+        s->shown[0][0] = 0x55;
+        activate(s, 0xcc);
+        assert(s->shown[0][0] == (reset == 2 ? 0xff : 0));
+    }
     free(s);
 }
 
@@ -290,5 +330,5 @@ class SSD1677Protocol(unittest.TestCase):
     def test_mono_and_gray_luts_render_the_correct_pixel_levels(self):
         self.check_case('lut')
 
-    def test_mode2_holds_unchanged_pixels(self):
+    def test_mode2_holds_only_zeroed_waveform_rows(self):
         self.check_case('mode2')
