@@ -141,11 +141,11 @@ static void esp32s3_spi_txrx_buffer(ESP32S3SpiState *s,
     int bytes = MAX(tx_bytes, rx_bytes);
     for (int i = 0; i < bytes; ++i) {
         uint8_t byte = 0;
-        if (byte < tx_bytes) {
+        if (i < tx_bytes) {
             memcpy(&byte, tx + i, 1);
         }
         uint32_t res = ssi_transfer(s->spi, byte);
-        if (byte < rx_bytes) {
+        if (i < rx_bytes) {
             memcpy(rx + i, &res, 1);
         }
     }
@@ -187,6 +187,12 @@ static void esp32s3_spi_perform_transaction(ESP32S3SpiState *s, ESP32S3SpiTransa
         }
     }
 
+    if (t->addr_bytes > sizeof(t->addr) ||
+        t->tx_bytes > sizeof(s->data_reg) ||
+        t->rx_bytes > sizeof(s->data_reg)) {
+        return;
+    }
+
     /* Check which CS line is active (low) */
     esp32s3_spi_cs_set(s, 0);
     esp32s3_spi_txrx_buffer(s, &t->cmd, t->cmd_bytes, NULL, 0);
@@ -207,6 +213,9 @@ static inline void esp32s3_spi_get_addr(ESP32S3SpiState *s, uint32_t* addr, uint
 
     const uint32_t address_len = FIELD_EX32(s->mem_user1, SPI_MEM_USER1, USR_ADDR_BITLEN);
     *len = (address_len + 1) / 8;
+    if (*len > 0 && *len < 4) {
+        *addr >>= (4 - *len) * 8;
+    }
 }
 
 static inline void esp32s3_spi_get_dummy(ESP32S3SpiState *s, uint32_t* len)
@@ -252,9 +261,6 @@ static void esp32s3_spi_begin_transaction(ESP32S3SpiState *s)
     /* Get the address and its length, in bytes */
     if (s->mem_user & R_SPI_MEM_USER_USR_ADDR_MASK) {
         esp32s3_spi_get_addr(s, &t.addr, &t.addr_bytes);
-        if (t.addr_bytes > 0 && t.addr_bytes <= 4) {
-            t.addr = t.addr >> (32 - t.addr_bytes * 8);
-        }
 
         /* Only calculate and include dummy cycles when the USR_DUMMY bit is set! */
         if (s->mem_user & R_SPI_MEM_USER_USR_DUMMY_MASK) {
@@ -276,7 +282,6 @@ static void esp32s3_spi_special_command(ESP32S3SpiState *s, uint32_t command)
         case R_SPI_MEM_CMD_FLASH_READ_MASK:
             t.cmd = CMD_READ;
             esp32s3_spi_get_addr(s, &t.addr, &t.addr_bytes);
-            t.addr = t.addr >> (32 - t.addr_bytes * 8);
             t.data = s->data_reg;
             t.rx_bytes = (FIELD_EX32(s->mem_miso_len, SPI_MEM_MISO_DLEN, USR_MISO_DBITLEN) + 1) / 8;
             break;
@@ -311,29 +316,23 @@ static void esp32s3_spi_special_command(ESP32S3SpiState *s, uint32_t command)
             t.cmd = CMD_PP;
             t.data = s->data_reg;
             esp32s3_spi_get_addr(s, &t.addr, &t.addr_bytes);
-            /* The number of bytes to process is in the upper-byte of address */
-            t.tx_bytes = (s->mem_addr >> 24) & 0xff;
-            /**
-             * Page program expects a 24-bit page address, if the one written in mem_addr was
-             * 0xNN_33_00_02 (where is "do not care"), after calling `esp32s3_spi_get_addr`, the
-             * address becomes 0x02_00_33_NN. Thus, if we cast it to a byte array, arr[0] would give
-             * `NN`, instead of `33`. We need to adjust the value in address.
-             */
-            t.addr = t.addr >> 8;
+            if (t.addr_bytes == 4) {
+                t.tx_bytes = (FIELD_EX32(s->mem_mosi_len, SPI_MEM_MOSI_DLEN,
+                                         USR_MOSI_DBITLEN) + 1) / 8;
+            } else {
+                /* Only the 24-bit form packs the length above the address. */
+                t.tx_bytes = s->mem_addr >> 24;
+            }
             break;
 
         case R_SPI_MEM_CMD_FLASH_SE_MASK:
             t.cmd = CMD_SE;
             esp32s3_spi_get_addr(s, &t.addr, &t.addr_bytes);
-            /* For the same reasons as explained above, we need to adjust `t.addr`, but here, the shift
-             * to perform is not fixed and depends on the address length */
-            t.addr = t.addr >> (32 - t.addr_bytes * 8);
             break;
 
         case R_SPI_MEM_CMD_FLASH_BE_MASK:
             t.cmd = CMD_BE;
             esp32s3_spi_get_addr(s, &t.addr, &t.addr_bytes);
-            t.addr = t.addr >> (32 - t.addr_bytes * 8);
             break;
 
         case R_SPI_MEM_CMD_FLASH_CE_MASK:
@@ -454,21 +453,30 @@ static const MemoryRegionOps esp32s3_spi_ops = {
 static void esp32s3_spi_reset_hold(Object *obj, ResetType type)
 {
     ESP32S3SpiState *s = ESP32S3_SPI(obj);
-    memset(s->data_reg, 0, ESP32S3_SPI_BUF_WORDS * sizeof(uint32_t));
-    s->mem_ctrl1 = FIELD_DP32(s->mem_ctrl1, SPI_MEM_CTRL1, CS_HOLD_DLY_RES, 0x3ff);
-    s->mem_clock = FIELD_DP32(s->mem_clock, SPI_MEM_CLOCK, CLKCNT_N, 3);
+
+    memset(s->data_reg, 0, sizeof(s->data_reg));
+    s->mem_addr = 0;
+    s->mem_ctrl = R_SPI_MEM_CTRL_WP_REG_MASK | R_SPI_MEM_CTRL_D_POL_MASK |
+                  R_SPI_MEM_CTRL_Q_POL_MASK | R_SPI_MEM_CTRL_RESANDRES_MASK |
+                  R_SPI_MEM_CTRL_FASTRD_MODE_MASK;
+    s->mem_ctrl1 = R_SPI_MEM_CTRL1_CS_HOLD_DLY_RES_MASK;
+    s->mem_ctrl2 = 0x2c21; /* ECC and CS hold/setup defaults. */
+    s->mem_clock = FIELD_DP32(0, SPI_MEM_CLOCK, CLKCNT_N, 3);
     s->mem_clock = FIELD_DP32(s->mem_clock, SPI_MEM_CLOCK, CLKCNT_H, 1);
     s->mem_clock = FIELD_DP32(s->mem_clock, SPI_MEM_CLOCK, CLKCNT_L, 3);
-
-    s->mem_user = FIELD_DP32(s->mem_user, SPI_MEM_USER, USR_COMMAND, 1);
-
-    s->mem_user1 = FIELD_DP32(s->mem_user1, SPI_MEM_USER1, USR_ADDR_BITLEN, 23);
-    s->mem_user1 = FIELD_DP32(s->mem_user1, SPI_MEM_USER1, USR_DUMMY_CYCLELEN, 7);
-
-    s->mem_user2 = FIELD_DP32(s->mem_user2, SPI_MEM_USER2, USR_COMMAND_BITLEN, 7);
-
-    /* In case more registers are supported in the future (MEM_MISC, MEM_TX_CRC, ...)
-     * update this function with their default values */
+    s->mem_user = R_SPI_MEM_USER_USR_COMMAND_MASK;
+    s->mem_user1 = FIELD_DP32(0, SPI_MEM_USER1, USR_ADDR_BITLEN, 23);
+    s->mem_user1 = FIELD_DP32(s->mem_user1, SPI_MEM_USER1,
+                              USR_DUMMY_CYCLELEN, 7);
+    s->mem_user2 = FIELD_DP32(0, SPI_MEM_USER2, USR_COMMAND_BITLEN, 7);
+    s->mem_miso_len = 0;
+    s->mem_mosi_len = 0;
+    s->mem_rd_st = 0;
+    s->misc = R_SPI_MEM_MISC_CS1_DIS_MASK;
+    s->cache_fctrl = 0;
+    s->mem_sus_st = 0;
+    s->ddr_ctrl = 0x3020; /* RX/TX DDR masks and minimum output length. */
+    s->clock_gate = R_SPI_MEM_CLOCK_GATE_CLK_EN_MASK;
 }
 
 static void esp32s3_spi_realize(DeviceState *dev, Error **errp)

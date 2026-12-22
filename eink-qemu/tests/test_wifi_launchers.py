@@ -16,7 +16,9 @@ class WifiLauncher(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory(prefix="wifi's test, ")
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
-        for relative in ('eink-qemu/run.sh', 'eink-qemu/turbo-args.sh'):
+        for relative in ('eink-qemu/run.sh', 'eink-qemu/turbo-args.sh',
+                         'eink-qemu/touchmap.py', 'eink-qemu/mkflash.py', 'eink-qemu/mknvs.py',
+                         'eink-qemu/profiles/crosspoint.json', 'eink-qemu/profiles/seeed.json'):
             target = self.root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, target)
@@ -32,6 +34,8 @@ class WifiLauncher(unittest.TestCase):
         uname.chmod(0o755)
         self.flash, self.sd = self.root / 'flash.bin', self.root / 'sd.img'
         self.flash.write_bytes(bytes(12) + bytes([5]))
+        with self.flash.open('ab') as f:
+            f.truncate(16 << 20)
         self.sd.touch()
 
     def launch(self, host, **variables):

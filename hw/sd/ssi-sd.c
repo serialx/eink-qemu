@@ -80,6 +80,8 @@ struct ssi_sd_state {
     int32_t arglen;
     int32_t response_pos;
     int32_t stopping;
+    bool powered;
+    bool power_cycle;
     bool idle;          /* R1 idle bit of the last status, for R3/R7 */
     uint32_t read_access_us;
     uint32_t read_seq_access_us;
@@ -135,12 +137,33 @@ static int64_t ssi_sd_deadline(ssi_sd_state *s, const char *kind, uint32_t us)
     return deadline;
 }
 
+static int ssi_sd_set_cs(SSIPeripheral *dev, bool high)
+{
+    ssi_sd_state *s = SSI_SD(dev);
+
+    /* The command token must arrive under one assertion of CS. */
+    if (high && s->mode == SSI_SD_CMDARG) {
+        s->mode = SSI_SD_CMD;
+        s->arglen = 0;
+        s->stopping = 0;
+    }
+    return 0;
+}
+
 static uint32_t ssi_sd_transfer(SSIPeripheral *dev, uint32_t val)
 {
     ssi_sd_state *s = SSI_SD(dev);
     SDRequest request;
     uint8_t longresp[5];
 
+    if (!s->powered) {
+        return SSI_DUMMY;
+    }
+    if (s->power_cycle) {
+        /* GPIO can change during reset. Reset the card outside that walk. */
+        bus_cold_reset(BUS(&s->sdbus));
+        s->power_cycle = false;
+    }
     if (!sdbus_get_inserted(&s->sdbus)) {
         return SSI_DUMMY;
     }
@@ -190,6 +213,7 @@ dispatch:
             /* manually issue cmd12 to stop the transfer */
             request.cmd = 12;
             request.arg = 0;
+            request.crc = 0x30; /* CRC7 of the synthetic CMD12 */
             s->arglen = sdbus_do_command(&s->sdbus, &request,
                                          longresp, sizeof(longresp));
             if (s->arglen == 0) {
@@ -229,21 +253,21 @@ dispatch:
         return SSI_DUMMY;
     case SSI_SD_CMDARG:
         if (s->arglen == 4) {
-            /* FIXME: Check CRC.  */
             request.cmd = s->cmd;
             request.arg = ldl_be_p(s->cmdarg);
+            request.crc = val >> 1;
             s->read_deadline_ns = 0;
-            if (s->cmd == 0) {
+            s->arglen = sdbus_do_command(&s->sdbus, &request,
+                                         longresp, sizeof(longresp));
+            DPRINTF("CMD%d arg 0x%08x = %d\n", s->cmd, request.arg, s->arglen);
+            assert(s->arglen > 0);
+            if (s->cmd == 0 && longresp[0] == 1) {
                 s->read_history = false;
                 s->write_history = false;
                 s->high_capacity = false;
                 s->busy_deadline_ns = 0;
                 s->write_response = false;
             }
-            s->arglen = sdbus_do_command(&s->sdbus, &request,
-                                         longresp, sizeof(longresp));
-            DPRINTF("CMD%d arg 0x%08x = %d\n", s->cmd, request.arg, s->arglen);
-            assert(s->arglen > 0);
             memcpy(s->response, longresp, s->arglen);
             /* The SD core supplies SPI R1/R2/R3/R7, including the idle bit. */
             s->idle = (s->response[0] & 1) != 0;
@@ -485,10 +509,25 @@ static const VMStateDescription vmstate_ssi_sd = {
     },
 };
 
+static void ssi_sd_reset(DeviceState *dev);
+
+static void ssi_sd_power(void *opaque, int n, int level)
+{
+    ssi_sd_state *s = opaque;
+
+    if (!level && s->powered) {
+        ssi_sd_reset(DEVICE(s));
+        s->power_cycle = true;
+    }
+    s->powered = level;
+}
+
 static void ssi_sd_realize(SSIPeripheral *d, Error **errp)
 {
     ssi_sd_state *s = SSI_SD(d);
 
+    s->powered = true;
+    qdev_init_gpio_in_named(DEVICE(d), ssi_sd_power, "power", 1);
     qbus_init(&s->sdbus, sizeof(s->sdbus), TYPE_SD_BUS, DEVICE(d), "sd-bus");
 }
 
@@ -552,6 +591,7 @@ static void ssi_sd_class_init(ObjectClass *klass, const void *data)
 
     k->realize = ssi_sd_realize;
     k->transfer = ssi_sd_transfer;
+    k->set_cs = ssi_sd_set_cs;
     k->cs_polarity = SSI_CS_LOW;
     dc->vmsd = &vmstate_ssi_sd;
     device_class_set_props(dc, ssi_sd_properties);

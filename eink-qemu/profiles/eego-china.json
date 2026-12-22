@@ -1,0 +1,10 @@
+{
+  "name": "EEGOREAD A4 China",
+  "why": "Chinese EEGOREAD A4 firmware converts GSLX680 coordinates linearly. It expects the older ADC battery circuit and drives GPIO6 high, preventing SD access on the newer board.",
+  "machine_options": {"gauge": "adc"},
+  "guest_quiet_s": 20,
+  "touch_map": "linear",
+  "detect": {
+    "image_strings": ["EEGOREADER-A4", "airpage.eegoread.cn"]
+  }
+}

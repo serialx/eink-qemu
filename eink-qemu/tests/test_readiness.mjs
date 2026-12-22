@@ -281,3 +281,121 @@ test('a panel wait that ran out is not a refresh', () => {
   assert.equal(r.bootSeconds, null);
   assert.equal(seen.length, 1);
 });
+
+test('a quiet splash is not the first screen of Seeed or EEGOREAD Global', () => {
+  for (const [project, marker] of [
+    ['I (836) app_init: Project name:     reterminal_template', 'I (21204) boot: UI ready (launcher/guide flow done)'],
+    ['I (16933) app_init: Project name:     eegoread_firmware', 'I (19658) a4_main: EPD refresh (ui) mode=DU rect=48,56,704,440'],
+  ]) {
+    let now = 0;
+    const { r, seen } = fresh(() => now);
+    r.restart();
+    r.feed(['ESP-ROM:esp32s3-20210327', project]);
+    now = 2000;
+    r.screen();
+    now = 35000;
+    r.tick();
+    assert.equal(r.bootSeconds, null);
+    r.feed([marker]);
+    now = 43000;
+    r.tick();
+    assert.equal(r.bootSeconds, null);
+    r.screen(true);
+    now = 49000;
+    r.tick();
+    assert.equal(r.bootSeconds, null);
+    r.screen();
+    now = 53999;
+    r.tick();
+    assert.equal(r.bootSeconds, null);
+    now++;
+    r.tick();
+    assert.equal(r.bootSeconds, 49);
+    assert.match(seen.at(-1), /Ready .*49\.00 s/);
+    r.feed(['ESP-ROM:esp32s3-20210327', project]);
+    r.screen();
+    now += 6000;
+    r.tick();
+    assert.equal(r.bootSeconds, null);
+    r.restart();
+    r.feed(['I (836) app_init: Project name:     another_project']);
+    r.screen();
+    now += 5000;
+    r.tick();
+    assert.equal(r.bootSeconds, 0);
+  }
+});
+
+test('CrossPoint A4 counts the three refreshes and ignores both power transitions', () => {
+  let now = 0;
+  const { r, seen } = fresh(() => now);
+  r.restart();
+  now = 1000;
+  r.feed(['[782]   Wait complete:  A4 power-on (10 ms)', '[803]   Wait complete:  A4 refresh (9 ms)',
+    '[819]   Wait complete:  A4 refresh (9 ms)']);
+  assert.equal(r.bootSeconds, null);
+  now = 1500;
+  r.feed(['[844]   Wait complete:  A4 refresh (10 ms)', '[1361]   Wait complete:  A4 power-off (9 ms)']);
+  now = 2000;
+  r.feed(['[10020] [INF] [MEM] Free: 178596 bytes']);
+  assert.match(seen.at(-1), /Ready · Home drawn in 1\.50 s/);
+});
+
+test('the unbound Seeed still draws a progress bar after UI ready', () => {
+  let now = 0;
+  const { r, seen } = fresh(() => now);
+  r.restart();
+  r.feed(['I (835) app_init: Project name:     reterminal_template']);
+  now = 39000;
+  r.feed(['I (20768) app_main: Device bound status: false', 'I (20772) boot: UI ready (launcher/guide flow done)']);
+  now = 39200;
+  r.screen();
+  now += 6000;
+  r.tick();
+  assert.equal(r.bootSeconds, null);
+  now = 48000;
+  r.screen();
+  now += 5000;
+  r.tick();
+  assert.match(seen.at(-1), /Ready .*48\.00 s/);
+});
+
+test('a missing UI marker falls back after two minutes since the last draw', () => {
+  for (const project of ['reterminal_template', 'eegoread_firmware']) {
+    let now = 0;
+    const { r, seen } = fresh(() => now);
+    r.restart();
+    r.feed(['I (835) app_init: Project name:     ' + project]);
+    if (project === 'reterminal_template') r.feed(['I (20768) app_main: Device bound status: false']);
+    now = 2000;
+    r.screen();
+    now = 90000;
+    r.screen();
+    now += 119999;
+    r.tick();
+    assert.equal(r.bootSeconds, null);
+    now++;
+    r.tick();
+    assert.equal(r.bootSeconds, 90);
+    assert.match(seen.at(-1), /Ready .*90\.00 s/);
+  }
+});
+
+test('the guide can finish when the last progress frame precedes the marker', () => {
+  let now = 0;
+  const { r } = fresh(() => now);
+  r.restart();
+  r.feed(['app_init: Project name: reterminal_template', 'app_main: Device bound status: false']);
+  now = 39000;
+  r.screen();
+  now += 5;
+  r.feed(['boot: UI ready (launcher/guide flow done)']);
+  now = 44000;
+  r.screen();
+  now += 19999;
+  r.tick();
+  assert.equal(r.bootSeconds, null);
+  now++;
+  r.tick();
+  assert.equal(r.bootSeconds, 44);
+});

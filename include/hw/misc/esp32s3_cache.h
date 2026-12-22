@@ -14,6 +14,7 @@
 #include "hw/core/registerfields.h"
 #include "hw/misc/esp32s3_xts_aes.h"
 #include "hw/misc/ssi_psram.h"
+#include "qemu/bitmap.h"
 
 #define TYPE_ESP32S3_CACHE "esp32s3.icache"
 #define TYPE_ESP32S3_DCACHE "esp32s3.dcache"
@@ -98,7 +99,9 @@ typedef struct {
 
 typedef struct {
     SysBusDevice parent;
-    BlockBackend *flash_blk;
+    DeviceState *flash_dev;
+    const uint8_t *flash_data;
+    DECLARE_BITMAP(flash_dirty, ESP32S3_MMU_PAGE_MAX);
     SsiPsramState *psram;
     MemoryRegion iomem;
 

@@ -49,5 +49,9 @@ PFlashCFI02 *pflash_cfi02_register(hwaddr base,
 #define TYPE_M25P80 "m25p80-generic"
 
 BlockBackend *m25p80_get_blk(DeviceState *dev);
+const uint8_t *m25p80_get_storage(DeviceState *dev, uint32_t *size);
+typedef void M25P80WriteNotify(void *opaque, uint32_t offset, uint32_t len);
+void m25p80_set_write_notify(DeviceState *dev, M25P80WriteNotify *notify,
+                             void *opaque);
 
 #endif

@@ -405,16 +405,19 @@ static void uc8279_run_frame(Uc8279State *s, int f)
 
     for (int y = 0; y < H; y++) {
         const uint8_t *c = s->cls[y];
+        Uc8279Ink *row = &s->ink[y * W];
+
+        if (!s->ghosting) {
+            for (int x = 0; x < W; x++) {
+                row[x].p = ink_move(row[x].p, e[c[x]] * step, 0);
+            }
+            continue;
+        }
         for (int x = 0; x < W; x++) {
-            Uc8279Ink *k = &s->ink[y * W + x];
+            Uc8279Ink *k = &row[x];
             float d = e[c[x]];
             bool driven = fabsf(d) >= 0.5f;
 
-            if (!s->ghosting) {
-                /* Ideal linear ink retains LUT grayscale and undriven pixels. */
-                k->p = ink_move(k->p, d * step, 0);
-                continue;
-            }
             if (edges && driven) {
                 float nb = 0;
                 nb += x > 0 ? e[c[x - 1]] - e[c[x]] : 0;

@@ -72,6 +72,7 @@ typedef struct Esp32s3RtcCntlState {
     qemu_irq cpu_stall_req[ESP32S3_CPU_COUNT];
     qemu_irq clk_update;
     qemu_irq sleep_state;
+    qemu_irq digital_power_down;
     bool cpu_stall_state[ESP32S3_CPU_COUNT];
 
     uint32_t xtal_apb_freq;
@@ -95,6 +96,12 @@ typedef struct Esp32s3RtcCntlState {
     uint32_t slp_timer[2];
     uint32_t state0_reg;
     uint32_t dig_pwc;
+    uint32_t rtc_pwc;
+    uint32_t dig_iso;
+    uint32_t rtc_hold;
+    uint32_t dig_hold;
+    uint64_t pad_hold;
+    qemu_irq hold[49];
     uint32_t wakeup_state_reg;
     uint32_t int_ena;
     uint32_t int_raw;
@@ -126,6 +133,7 @@ typedef struct Esp32s3RtcCntlState {
 #define ESP32S3_RTC_BOOT_POWER_ON 0
 #define ESP32S3_RTC_BOOT_PAD_WAKE 1
 
+void esp32s3_rtc_cntl_power_loss(Esp32s3RtcCntlState *s);
 void esp32s3_rtc_cntl_boot(Esp32s3RtcCntlState *s, bool power_on, bool digital);
 
 REG32(RTC_CNTL_OPTIONS0, 0x00)

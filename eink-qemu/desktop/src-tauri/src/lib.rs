@@ -25,7 +25,6 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
 
-const FLASH_SIZE: usize = 0x100_0000;
 const MAX_FIRMWARE: u64 = 64 * 1024 * 1024;
 const MAX_SCREENSHOT: usize = 64 * 1024 * 1024;
 const MAX_GRANTS: usize = 20_000;
@@ -172,11 +171,20 @@ fn locks_dir(app: &tauri::AppHandle) -> PathBuf {
 fn check_firmware(path: &Path) -> Result<FileInfo, AppError> {
     let meta = std::fs::metadata(path).map_err(|_| AppError::new("ENOENT", format!("{} does not exist.", path.display())))?;
     let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase());
-    if !matches!(extension.as_deref(), Some("bin" | "xota")) {
-        return Err(AppError::new("EINVAL", "Choose one firmware file: a .bin, or an X4 Pro .xota update."));
-    }
     if !meta.is_file() || meta.len() > MAX_FIRMWARE {
         return Err(AppError::new("EINVAL", "Firmware must be a file of at most 64 MiB."));
+    }
+    // The EEGOREAD download endpoint can save the file as just "firmware".
+    if extension.is_none() {
+        use std::io::Read;
+        let mut header = [0; 24];
+        std::fs::File::open(path)?.read_exact(&mut header)
+            .map_err(|_| AppError::new("EINVAL", "Expected an ESP firmware image."))?;
+        if firmware::chip(path, &header).is_none() {
+            return Err(AppError::new("EINVAL", "Expected an ESP firmware image."));
+        }
+    } else if !matches!(extension.as_deref(), Some("bin" | "xota")) {
+        return Err(AppError::new("EINVAL", "Choose an ESP firmware image or an X4 Pro .xota update."));
     }
     file_info(path).ok_or_else(|| AppError::new("EINVAL", "Unreadable firmware path."))
 }
@@ -185,7 +193,7 @@ fn check_firmware(path: &Path) -> Result<FileInfo, AppError> {
 /// extension. Keep their prepared image selected so Stop → Start can boot
 /// again, with the build's bootloader and partition table intact.
 fn automation_firmware(source: &Path, flash: &Path) -> Result<PathBuf, AppError> {
-    let path = if check_firmware(source).is_ok() { source } else { flash };
+    let path = if source.extension().is_some() && check_firmware(source).is_ok() { source } else { flash };
     check_firmware(path)?;
     // Preserve a symlink's supported filename extension.
     std::path::absolute(path).map_err(Into::into)
@@ -376,18 +384,20 @@ async fn setup(app: &App, detect: bool) -> Result<Setup, AppError> {
 }
 
 /// Make `path` the firmware. Its device is the one it ran on before, else
-/// its filename hint or chip default; its ELF is the one beside it that
+/// its image record, size, filename, vendor profile or chip default. Its ELF is the one beside it that
 /// built it, else the one chosen for it before.
 async fn choose_firmware(app: &App, path: PathBuf) -> Result<Setup, AppError> {
     let image = read_image(&path).await?;
     let chip = firmware::chip(&path, &image);
+    let record = eink_core::flash::image_record(&image);
     let (found, skipped) = find_elf(&path, &image).await;
     let found_path = found.as_ref().map(|(p, _)| p.clone());
     let settings = app.update(|settings| {
         let before = settings.recent.iter().find(|r| r.firmware == path).cloned();
         let remembered = before.as_ref().map(|r| r.device.as_str());
         if let Some(chip) = chip {
-            settings.device = chip.device(&path, remembered).to_string();
+            let explicit = remembered.filter(|d| chip.devices().contains(d));
+            settings.device = chip.image_device(&path, explicit.or(record.machine), &image).to_string();
         } else if let Some(device) = remembered.filter(|&d| d != "auto") {
             settings.device = device.to_string();
         }
@@ -429,7 +439,7 @@ async fn firmware_setup(app: State<'_, App>, detect: bool) -> Result<Setup, AppE
 /// Choose the firmware in a native dialog. None when cancelled.
 #[tauri::command]
 async fn firmware_pick(handle: tauri::AppHandle, app: State<'_, App>) -> Result<Option<Setup>, AppError> {
-    let Some(path) = pick(&handle, Pick::Open { title: "Choose firmware", filter: Some(("Firmware", &["bin", "xota"])) })
+    let Some(path) = pick(&handle, Pick::Open { title: "Choose firmware", filter: None })
         .await
         .into_iter()
         .next()
@@ -458,7 +468,7 @@ async fn firmware_recent(app: State<'_, App>, path: PathBuf) -> Result<Setup, Ap
 #[tauri::command]
 async fn firmware_read(app: State<'_, App>) -> Result<Response, AppError> {
     let path = app.settings.lock().unwrap().firmware.clone()
-        .ok_or_else(|| AppError::new("ENOENT", "Choose a firmware .bin, an X4 Pro .xota update, or a 16 MiB flash dump."))?;
+        .ok_or_else(|| AppError::new("ENOENT", "Choose a firmware .bin, an X4 Pro .xota update, or a 16 or 32 MiB flash dump."))?;
     check_firmware(&path)?;
     let bytes = tokio::fs::read(&path).await
         .map_err(|e| AppError::new("ENOENT", format!("Cannot read {}: {e}", path.display())))?;
@@ -468,30 +478,42 @@ async fn firmware_read(app: State<'_, App>) -> Result<Response, AppError> {
     Ok(Response::new(bytes))
 }
 
-/// Body: the composed 16 MiB flash image. Header `x-options`: StartOptions JSON.
+fn validate_start(options: &mut StartOptions, length: usize) -> Result<(), AppError> {
+    if options.machine == "auto" || !settings::DEVICES.contains(&options.machine.as_str()) {
+        return Err(AppError::new("EINVAL", format!("Unknown device: {}.", options.machine)));
+    }
+    let capacity = eink_core::flash::flash_size(&options.machine);
+    if length != capacity {
+        return Err(AppError::new("EINVAL", format!("The composed flash image must be {} MiB.", capacity >> 20)));
+    }
+    if !settings::PANELS.contains(&options.panel.as_str()) {
+        return Err(AppError::new("EINVAL", format!("Unknown panel: {}.", options.panel)));
+    }
+    let ssd = matches!(options.panel.as_str(), "ssd1677" | "ssd2677");
+    match options.machine.as_str() {
+        "x4" => options.panel = "ssd1677".into(),
+        "sticky" if !ssd => options.panel = "ssd1677".into(),
+        "x4pro" if ssd => options.panel = "uc8279-68".into(),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Body: the composed flash image. Header `x-options`: StartOptions JSON.
 #[tauri::command]
 async fn start(window: tauri::WebviewWindow, app: State<'_, App>, request: Request<'_>) -> Result<SessionInfo, AppError> {
     bridge::check_window(window.label()).map_err(|error| AppError::new(&error.code, error.message))?;
     let InvokeBody::Raw(flash) = request.body() else {
         return Err(AppError::new("EINVAL", "Expected the flash image as the request body."));
     };
-    if flash.len() != FLASH_SIZE {
-        return Err(AppError::new("EINVAL", "The composed flash image must be 16 MiB."));
-    }
     let mut options: StartOptions = request
         .headers()
         .get("x-options")
         .and_then(|value| value.to_str().ok())
         .and_then(|text| serde_json::from_str(text).ok())
         .ok_or_else(|| AppError::new("EINVAL", "Missing start options."))?;
-    if !["x3", "x4", "x4pro", "picco"].contains(&options.machine.as_str()) {
-        return Err(AppError::new("EINVAL", format!("Unknown device: {}.", options.machine)));
-    }
-    if !settings::PANELS.contains(&options.panel.as_str()) {
-        return Err(AppError::new("EINVAL", format!("Unknown X4 Pro panel: {}.", options.panel)));
-    }
-    // The desktop panel preference belongs to the X4 Pro.
-    if options.machine == "x4" { options.panel = "ssd1677".into(); }
+    validate_start(&mut options, flash.len())?;
+    options.wifi = session::image_wifi(flash, options.wifi, false).map_err(|e| AppError::new("EINVAL", e))?;
     let flash = flash.clone();
     let _bridge_gate = app.bridge.gate.lock().await;
     if app.session.info().state != "idle" { return Err(AppError::busy()); }
@@ -1051,7 +1073,11 @@ pub fn run() {
                     settings.ghosting = spec.options.ghosting;
                     settings.wifi = spec.options.wifi;
                     settings.wifi_mode = spec.options.wifi_mode.as_str().into();
-                    settings.panel = spec.options.panel.clone();
+                    match spec.machine.as_str() {
+                        "sticky" => settings.sticky_panel = spec.options.panel.clone(),
+                        "x4pro" => settings.panel = spec.options.panel.clone(),
+                        _ => {}
+                    }
                     settings.card = Some(spec.card.clone());
                     Some(open_card(&locks, &spec.card).map_err(|e| e.message)?)
                 }
@@ -1210,6 +1236,32 @@ mod automation_tests {
         image
     }
 
+    #[test]
+    fn start_checks_board_capacity_and_panel() {
+        for (machine, mib, panel, expected) in [
+            ("sticky", 32, "uc8179", "ssd1677"), ("sticky", 32, "ssd2677", "ssd2677"),
+            ("eego_a4", 16, "uc8179", "uc8179"), ("x4pro", 16, "ssd2677", "uc8279-68"),
+            ("x4", 16, "uc8179", "ssd1677"),
+        ] {
+            let mut options: StartOptions = serde_json::from_value(serde_json::json!({
+                "machine": machine, "panel": panel, "wifi": false, "turbo": false, "ghosting": false
+            })).unwrap();
+            assert!(validate_start(&mut options, (48 - mib) << 20).is_err());
+            validate_start(&mut options, mib << 20).unwrap();
+            assert_eq!(options.panel, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn extensionless_download_needs_a_valid_esp_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("firmware");
+        std::fs::write(&path, b"not firmware").unwrap();
+        assert!(check_firmware(&path).is_err());
+        std::fs::write(&path, test_app(1)).unwrap();
+        assert_eq!(read_image(&path).await.unwrap(), test_app(1));
+    }
+
     #[tokio::test]
     async fn cli_build_and_extensionless_inputs_keep_a_readable_firmware_selection() {
         let dir = tempfile::tempdir().unwrap();
@@ -1240,7 +1292,7 @@ mod automation_tests {
             // Both attach/setup and Start must be able to use this selection.
             assert!(check_firmware(&selected).is_ok());
             let restarted = read_image(&selected).await.unwrap();
-            assert_eq!(restarted.len(), FLASH_SIZE);
+            assert_eq!(restarted.len(), flash::FLASH_SIZE);
             assert_eq!(&restarted[0x8000..0x8000 + table.len()], &table);
             assert_eq!(&restarted[0x20000..0x20000 + image.len()], &image);
             assert_eq!(restarted, prepared.image);

@@ -66,6 +66,7 @@ impl Fixture {
         let (input, _) = mpsc::unbounded_channel();
         let (paused, _) = watch::channel(false);
         let run = Arc::new(Run {
+            guest_quiet_s: None,
             id: 1, machine: "x3".into(), qmp: Some(qmp), input, paused, gate: Arc::new(Mutex::new(())),
             kill: StdMutex::new(Some(kill)), exited, trace: Err("test".into()),
             pools: Mutex::new(heap::Pools::new()), command: Vec::new(), dir: tempfile::tempdir().unwrap(),

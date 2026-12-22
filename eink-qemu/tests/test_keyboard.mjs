@@ -1,7 +1,7 @@
 // Run with: node --test eink-qemu/tests/test_keyboard.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { forwardKeyboard, keyboardKey, keyboardHint, keyHint, keyTitle } from '../desktop/src/keyboard.ts';
+import { keyLayout, keyLabel, forwardKeyboard, keyboardKey, releaseKeyboardKey, keyboardHint, keyHint, keyTitle } from '../desktop/src/keyboard.ts';
 
 test('X4 Pro accepts Esc, H and Home as its capacitive Home key', () => {
   for (const code of ['Escape', 'KeyH', 'Home']) assert.equal(keyboardKey('x4pro', code), 'Home');
@@ -97,5 +97,46 @@ test('iframe keys reach the page without a second physical route to SDL', async 
       assert.deepEqual(sdl, ['Home']);
       assert.equal(key.defaultPrevented, true);
     });
+  }
+});
+
+test('A4 top Power, right page keys and front capacitive Home', () => {
+  assert.deepEqual(keyLayout('eego_a4').map(k => [k.edge, k.name]),
+    [['top', 'Power'], ['right', 'Up'], ['right', 'Down'], ['front', 'Home']]);
+  for (const code of ['Escape', 'KeyH', 'Home']) assert.equal(keyboardKey('eego_a4', code), 'Home');
+  assert.equal(keyboardKey('eego_a4', 'Enter'), undefined);
+});
+
+test('Sticky has a shared AI / Power key above the page keys and a bottom pinhole', () => {
+  assert.deepEqual(keyLayout('sticky').map(k => [k.edge, keyLabel('sticky', k.name)]),
+    [['right', 'AI / Power'], ['right', 'Up'], ['right', 'Down'], ['bottom', 'Reset']]);
+  for (const code of ['Enter', 'NumpadEnter', 'KeyP']) assert.equal(keyboardKey('sticky', code), 'Power');
+  assert.equal(keyboardKey('sticky', 'Home'), undefined);
+  assert.match(keyboardHint('sticky'), /AI \/ Power/);
+});
+
+test('key release follows the original physical code across button focus changes', () => {
+  for (const machine of ['sticky', 'eego_a4', 'x3', 'x4', 'x4pro', 'picco']) {
+    for (const code of ['Enter', 'NumpadEnter', 'Space']) {
+      // Arriving on a button must not activate it. Leaving one must release
+      // that button even if the shortcut outside it names a different key.
+      for (const original of [keyboardKey(machine, code), 'Down']) {
+        const held = new Map([['Down', new Set(['pointer:1'])], ['Power', new Set(['keyboard:KeyP'])]]);
+        if (original) {
+          if (!held.has(original)) held.set(original, new Set());
+          held.get(original).add('keyboard:' + code);
+        }
+        const event = Object.assign(new Event('keyup', {cancelable: true}), {code});
+        const released = [];
+        releaseKeyboardKey(event, held, (name, owner, down) => {
+          released.push([name, owner, down]);
+          held.get(name).delete(owner);
+        });
+        assert.deepEqual(released, original ? [[original, 'keyboard:' + code, false]] : []);
+        assert.equal(event.defaultPrevented, !!original);
+        assert.deepEqual([...held.get('Down')], ['pointer:1']);
+        assert.deepEqual([...held.get('Power')], ['keyboard:KeyP']);
+      }
+    }
   }
 });

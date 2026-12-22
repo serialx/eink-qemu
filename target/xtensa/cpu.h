@@ -568,6 +568,8 @@ struct ArchCPU {
     uint8_t cost_load, cost_store, cost_mul, cost_div;
     uint8_t cost_branch, cost_call, cost_fpu, cost_fma;
     bool cost_clock_scaling;
+    bool cost_stall_budget;
+    uint32_t irq_grace_ns;
     uint32_t cost_cpu_hz;
     /* Optional board cache timing, called after successful data accesses. */
     uint64_t (*memory_access_ns)(void *opaque, uint32_t addr,
@@ -748,6 +750,7 @@ static inline uint32_t xtensa_replicate_windowstart(CPUXtensaState *env)
 #define XTENSA_CSBASE_LEND_SHIFT 0
 #define XTENSA_CSBASE_LBEG_OFF_MASK 0x00ff0000
 #define XTENSA_CSBASE_LBEG_OFF_SHIFT 16
+#define XTENSA_CSBASE_COST_HZ_SHIFT 32
 
 XtensaCPU *xtensa_cpu_create_with_clock(const char *cpu_type,
                                         Clock *cpu_refclk);

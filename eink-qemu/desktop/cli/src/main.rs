@@ -87,7 +87,7 @@ run.jsonl, log.txt, frames/, shots/, heaps/ and report.html. Exit codes:
 130 interrupted. Guide: eink-qemu/desktop/cli/README.md.";
 
 #[derive(Parser)]
-#[command(name = "eink-qemu", version, about = "Run e-ink reader firmware (Xteink X3, X4, X4 Pro, BOOX Picco) in QEMU from the command line", after_help = AFTER_HELP)]
+#[command(name = "eink-qemu", version, about = "Run e-ink reader firmware (Xteink X3, X4, X4 Pro, BOOX Picco, EEGOREAD A4, reTerminal Sticky) in QEMU from the command line", after_help = AFTER_HELP)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -98,7 +98,7 @@ enum Command {
     /// Boot a firmware and run steps against it, headless (or in the desktop window with --gui).
     #[command(after_help = AFTER_HELP)]
     Run {
-        /// Firmware: an app or merged .bin, a PlatformIO/ESP-IDF build directory, or a 16 MiB flash image.
+        /// Firmware: an app or merged .bin, a PlatformIO/ESP-IDF build directory, or a 16 or 32 MiB flash image.
         firmware: PathBuf,
         /// Steps, e.g. ready press:down wait-screen shot:page2 (see `eink-qemu steps`).
         steps: Vec<String>,
@@ -167,15 +167,18 @@ enum Command {
     },
     /// List the steps a run takes.
     Steps,
-    /// Compose the emulator's 16 MiB flash image (like mkflash.py).
+    /// Compose the board's flash image (like mkflash.py).
     Flash {
         firmware: PathBuf,
         output: PathBuf,
-        #[arg(long, value_parser = ["x3", "x4", "x4pro", "picco"])]
+        #[arg(long, value_parser = ["x3", "x4", "x4pro", "picco", "eego_a4", "sticky"])]
         machine: Option<String>,
-        /// Partition table for an app .bin or a build directory (CSV or binary; default: Arduino-ESP32's 16 MB table).
+        /// Partition table for an app .bin or a build directory (CSV or binary; default: the bundled board layout).
         #[arg(long, value_name = "CSV|BIN")]
         partitions: Option<PathBuf>,
+        /// Leave Seeed NVS erased to show the first-run guide.
+        #[arg(long)]
+        no_seed: bool,
     },
     /// Make, list and edit SD card images.
     Sd {
@@ -205,23 +208,26 @@ pub struct RunArgs {
     /// Copy a host file or folder onto the card before boot: HOST or HOST=/CARD/DIR (default /). Repeatable.
     #[arg(long, value_name = "HOST[=DIR]")]
     pub put: Vec<String>,
-    /// Board: x3, x4, x4pro or picco. Default: filename hint, else the chip's default (ESP32-C3 = x3, ESP32-S3 = x4pro).
-    #[arg(long, value_parser = ["x3", "x4", "x4pro", "picco"])]
+    /// Board: x3, x4, x4pro, picco, eego_a4 or sticky. Default: filename hint, else the chip's default (ESP32-C3 = x3, ESP32-S3 = x4pro).
+    #[arg(long, value_parser = ["x3", "x4", "x4pro", "picco", "eego_a4", "sticky"])]
     pub machine: Option<String>,
-    /// Display panel for X4 (default ssd1677) or X4 Pro (default uc8279-68).
-    #[arg(long, value_parser = ["ssd1677", "uc8279-68", "uc8179"])]
+    /// Display panel for X4 (default ssd1677) or Sticky (default ssd1677), or X4 Pro (default uc8279-68).
+    #[arg(long, value_parser = ["ssd1677", "ssd2677", "uc8279-68", "uc8179"])]
     pub panel: Option<String>,
     /// Partition table for an app .bin or a build directory: the firmware's partitions.csv or its binary table.
-    /// Default for an app: Arduino-ESP32's 16 MB table (the Picco's stock layout on --machine picco).
+    /// Default for an app: the bundled board layout.
     #[arg(long, value_name = "CSV|BIN")]
     pub partitions: Option<PathBuf>,
-    /// Hold Power pressed this long at a cold boot, in guest ms (board default 1500). Firmware that turns itself
+    /// Leave Seeed NVS erased to show the first-run guide.
+    #[arg(long)]
+    pub no_seed: bool,
+    /// Hold Power pressed this long at a cold boot, in guest ms (default 3000 on Sticky, 1500 elsewhere). Firmware that turns itself
     /// off unless Power is still held when its app starts needs more (stock Xteink firmware: 3000).
     #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u32).range(0..=60_000))]
     pub power_hold: Option<u32>,
-    /// Where the firmware log comes from: usb (USB Serial/JTAG; ESP-IDF mirrors its console there by default) or uart0.
-    #[arg(long, default_value = "usb", value_parser = ["usb", "uart0"])]
-    pub console: String,
+    /// Firmware log source (default uart0 on Sticky, usb elsewhere).
+    #[arg(long, value_parser = ["usb", "uart0"])]
+    pub console: Option<String>,
     /// The firmware's ELF for heap sites and --trace: auto (beside the firmware), none, or a path.
     #[arg(long, value_name = "auto|none|PATH")]
     pub elf: Option<String>,
@@ -318,14 +324,15 @@ pub struct RunArgs {
 }
 
 /// `eink-qemu flash`: write the flash image a run would boot.
-fn flash(firmware: &std::path::Path, output: &std::path::Path, machine: Option<&str>, partitions: Option<&std::path::Path>) -> u8 {
-    let flash = match eink_core::flash::make_flash_with(firmware, machine, partitions) {
+fn flash(firmware: &std::path::Path, output: &std::path::Path, machine: Option<&str>, partitions: Option<&std::path::Path>, seed: bool) -> u8 {
+    let flash = match eink_core::flash::make_flash_seeded(firmware, machine, partitions, seed) {
         Ok(flash) => flash,
         Err(e) => {
             eprintln!("eink-qemu flash: {e}");
             return EXIT_SETUP;
         }
     };
+    launch::warn_machine(firmware, machine, &flash);
     // OUTPUT may be an SD card open in eink-qemu: write under its lock, as
     // `sd get` does; without a writable lock directory, write anyway and say so.
     let locks = launch::shared_locks();
@@ -384,7 +391,7 @@ fn main() -> ExitCode {
                 print!("{}", eink_core::script::steps::STEP_HELP);
                 0
             }
-            Command::Flash { firmware, output, machine, partitions } => flash(&firmware, &output, machine.as_deref(), partitions.as_deref()),
+            Command::Flash { firmware, output, machine, partitions, no_seed } => flash(&firmware, &output, machine.as_deref(), partitions.as_deref(), !no_seed),
             Command::Sd { command } => sdcmd::run(command),
         }
     });

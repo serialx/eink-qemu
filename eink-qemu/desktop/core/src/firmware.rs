@@ -27,19 +27,51 @@ impl Chip {
         }
     }
 
-    /// A saved choice wins; otherwise only the filename can hint at a board.
-    pub fn device(self, path: &Path, remembered: Option<&str>) -> &'static str {
-        let devices = self.devices();
-        if let Some(device) = devices.iter().find(|&&d| Some(d) == remembered) {
-            return device;
+    fn hint(self, path: &Path, remembered: Option<&str>, size: usize) -> Option<&'static str> {
+        if let Some(&device) = self.devices().iter().find(|&&d| Some(d) == remembered) {
+            return Some(device);
         }
+        if self == Self::S3 && size > crate::flash::FLASH_SIZE {
+            return Some("sticky");
+        }
+        self.filename_device(path)
+    }
+
+    pub fn device(self, path: &Path, remembered: Option<&str>, size: usize) -> &'static str {
+        self.hint(path, remembered, size).unwrap_or(self.devices()[0])
+    }
+
+    /// Consult the active application only when metadata is inconclusive.
+    pub fn image_device(self, path: &Path, remembered: Option<&str>, image: &[u8]) -> &'static str {
+        if let Some(board) = self.hint(path, remembered, image.len()) {
+            return board;
+        }
+        if self == Self::S3 {
+            let app = crate::flash::boot_app(image);
+            let project = app.get(80..112).and_then(|s| s.split(|&b| b == 0).next());
+            if project == Some(crate::profiles::SEEED.detect.project.as_bytes()) {
+                return "sticky";
+            }
+            if crate::profiles::eego_profile(image).is_some() {
+                return "eego_a4";
+            }
+        }
+        self.devices()[0]
+    }
+
+    /// A missing hint should never cause a warning about a default device.
+    pub fn filename_device(self, path: &Path) -> Option<&'static str> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let tokens: Vec<_> = name.split(|c: char| !c.is_ascii_alphanumeric()).collect();
         let has = |token: &str| tokens.iter().any(|t| t.eq_ignore_ascii_case(token));
         match self {
-            Self::C3 if has("x4") && !has("x3") => "x4",
-            Self::S3 if has("picco") => "picco",
-            _ => devices[0],
+            Self::C3 if has("x3") => Some("x3"),
+            Self::C3 if has("x4") => Some("x4"),
+            Self::S3 if has("picco") => Some("picco"),
+            Self::S3 if has("sticky") => Some("sticky"),
+            Self::S3 if has("eego") || has("eegoread") => Some("eego_a4"),
+            Self::S3 if has("x4pro") => Some("x4pro"),
+            _ => None,
         }
     }
 
@@ -47,7 +79,7 @@ impl Chip {
     pub fn devices(self) -> &'static [&'static str] {
         match self {
             Chip::C3 => &["x3", "x4"],
-            Chip::S3 => &["x4pro", "picco"],
+            Chip::S3 => &["x4pro", "picco", "eego_a4", "sticky"],
         }
     }
 }
@@ -175,8 +207,28 @@ mod tests {
             (Chip::C3, "x4.bin", Some("picco"), "x4"),
             (Chip::C3, "x4.bin", Some("auto"), "x4"),
         ] {
-            assert_eq!(chip.device(Path::new(path), remembered), expected, "{chip:?} {path} {remembered:?}");
+            assert_eq!(chip.device(Path::new(path), remembered, 0), expected, "{chip:?} {path} {remembered:?}");
         }
+    }
+
+    #[test]
+    fn generic_download_names_use_the_boot_app() {
+        for (marker, board) in [("EEGOREADER-A4\0airpage.eegoread.cn\0", "eego_a4"),
+                                ("eegoread_firmware", "eego_a4"), ("reterminal_template", "sticky")] {
+            let mut app = vec![0; 128];
+            app[80..80 + marker.len()].copy_from_slice(marker.as_bytes());
+            assert_eq!(Chip::S3.image_device(Path::new("firmware"), None, &app), board);
+            assert_eq!(Chip::S3.image_device(Path::new("x4pro.bin"), None, &app), "x4pro");
+            assert_eq!(Chip::C3.image_device(Path::new("firmware"), None, &app), "x3");
+        }
+    }
+
+    #[test]
+    fn large_s3_image_takes_precedence_over_filename() {
+        let path = Path::new("picco.bin");
+        assert_eq!(Chip::S3.device(path, None, 16 << 20), "picco");
+        assert_eq!(Chip::S3.device(path, None, (16 << 20) + 1), "sticky");
+        assert_eq!(Chip::S3.device(path, Some("x4pro"), 32 << 20), "x4pro");
     }
 
     #[test]
@@ -195,7 +247,7 @@ mod tests {
                         let path = format!("{prefix}{}.bin", row[0]);
                         let remembered = remembered.as_deref();
                         let expected = remembered.filter(|d| chip.devices().contains(d)).unwrap_or(&row[index + 1]);
-                        assert_eq!(chip.device(Path::new(&path), remembered), expected, "{chip:?} {path} {remembered:?}");
+                        assert_eq!(chip.device(Path::new(&path), remembered, 0), expected, "{chip:?} {path} {remembered:?}");
                     }
                 }
             }

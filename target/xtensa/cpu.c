@@ -60,6 +60,7 @@ static vaddr xtensa_cpu_get_pc(CPUState *cs)
 static TCGTBCPUState xtensa_get_tb_cpu_state(CPUState *cs)
 {
     CPUXtensaState *env = cpu_env(cs);
+    XtensaCPU *cpu = env_archcpu(env);
     uint32_t flags = 0;
     uint64_t cs_base = 0;
 
@@ -122,6 +123,10 @@ static TCGTBCPUState xtensa_get_tb_cpu_state(CPUState *cs)
     }
     if (env->yield_needed) {
         flags |= XTENSA_TBFLAG_YIELD;
+    }
+    /* Keep a translation for each clock rate used by dynamic scaling. */
+    if (cpu->cost_clock_scaling) {
+        cs_base |= (uint64_t)cpu->cost_cpu_hz << XTENSA_CSBASE_COST_HZ_SHIFT;
     }
 
     return (TCGTBCPUState){
@@ -305,6 +310,16 @@ static const VMStateDescription vmstate_xtensa_cpu = {
 
 #include "hw/core/sysemu-cpu-ops.h"
 
+static uint32_t xtensa_icount_grace_ns(CPUState *cs)
+{
+    XtensaCPU *cpu = XTENSA_CPU(cs);
+
+    if (!cpu->env.runstall && (cpu->env.sregs[PS] & (PS_INTLEVEL | PS_EXCM))) {
+        return cpu->irq_grace_ns;
+    }
+    return 0;
+}
+
 static const struct SysemuCPUOps xtensa_sysemu_ops = {
     .has_work = xtensa_cpu_has_work,
     .get_phys_addr_debug = xtensa_cpu_get_phys_addr_debug,
@@ -328,6 +343,7 @@ static const TCGCPUOps xtensa_tcg_ops = {
     .pointer_wrap = cpu_pointer_wrap_uint32,
     .cpu_exec_interrupt = xtensa_cpu_exec_interrupt,
     .cpu_exec_halt = xtensa_cpu_has_work,
+    .icount_grace_ns = xtensa_icount_grace_ns,
     .cpu_exec_reset = cpu_reset,
     .do_interrupt = xtensa_cpu_do_interrupt,
     .do_transaction_failed = xtensa_cpu_do_transaction_failed,
@@ -348,6 +364,8 @@ static const Property xtensa_cpu_properties[] = {
     DEFINE_PROP_UINT8("cost-call", XtensaCPU, cost_call, 0),
     DEFINE_PROP_UINT8("cost-fpu", XtensaCPU, cost_fpu, 0),
     DEFINE_PROP_UINT8("cost-fma", XtensaCPU, cost_fma, 0),
+    DEFINE_PROP_BOOL("cost-stall-budget", XtensaCPU, cost_stall_budget, false),
+    DEFINE_PROP_UINT32("irq-grace-ns", XtensaCPU, irq_grace_ns, 0),
     DEFINE_PROP_BOOL("cost-clock-scaling", XtensaCPU, cost_clock_scaling, false),
 };
 

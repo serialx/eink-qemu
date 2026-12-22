@@ -161,6 +161,10 @@ config UC8179
     bool
     depends on SSI
 
+config SSD2677
+    bool
+    depends on SSI
+
 config SSD1677
     bool
     depends on SSI

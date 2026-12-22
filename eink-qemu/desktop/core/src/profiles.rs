@@ -56,11 +56,36 @@ pub struct CrossPoint {
 }
 
 /// An NVS entry the firmware expects (u8 values in one namespace).
+#[derive(Deserialize)]
+#[serde(from = "SeedFile")]
 pub struct NvsSeed {
     pub machines: Vec<String>,
     pub namespace: String,
     pub values: Vec<(String, u8)>,
 }
+
+impl From<SeedFile> for NvsSeed {
+    fn from(file: SeedFile) -> Self {
+        Self { machines: file.machines, namespace: file.namespace, values: file.u8.into_iter().collect() }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Seeed {
+    ready: ScreenReady,
+    pub detect: AppDescriptor,
+    pub nvs_seed: NvsSeed,
+}
+
+#[derive(Deserialize)]
+pub struct AppDescriptor {
+    pub project: String,
+    pub version: String,
+}
+
+pub static SEEED: LazyLock<Seeed> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../profiles/seeed.json")).expect("profiles/seeed.json")
+});
 
 /// Xteink's stock firmware.
 pub struct XteinkStock {
@@ -73,7 +98,7 @@ struct CrossPointFile {
     detect: Detect,
     ready: CrossPointReady,
     metrics: BTreeMap<String, String>,
-    nvs_seed: SeedFile,
+    nvs_seed: NvsSeed,
     trace: TraceFile,
 }
 
@@ -148,11 +173,7 @@ pub static CROSSPOINT: LazyLock<CrossPoint> = LazyLock::new(|| {
         cold_start: metric("cold_start"),
         mem: metric("mem"),
         rendered: metric("rendered"),
-        nvs_seed: NvsSeed {
-            machines: file.nvs_seed.machines.clone(),
-            namespace: file.nvs_seed.namespace.clone(),
-            values: file.nvs_seed.u8.iter().map(|(k, &v)| (k.clone(), v)).collect(),
-        },
+        nvs_seed: file.nvs_seed,
         allocation_wrappers: file.trace.allocation_wrappers.iter().map(|p| regex(p)).collect(),
     }
 });
@@ -162,15 +183,75 @@ pub static XTEINK_STOCK: LazyLock<XteinkStock> = LazyLock::new(|| {
     XteinkStock { power_wait: regex(&file.ready.power_wait) }
 });
 
+fn has_strings(app: &[u8], strings: &[String]) -> bool {
+    strings.iter().all(|s| {
+        let mut needle = s.as_bytes().to_vec();
+        needle.push(0);
+        app.windows(needle.len()).any(|w| w == needle.as_slice())
+    })
+}
+
 impl CrossPoint {
-    /// Whether an app image is CrossPoint's: it holds every marker string,
-    /// NUL-terminated.
     pub fn is_image(&self, app: &[u8]) -> bool {
-        self.image_strings.iter().all(|s| {
-            let mut needle = s.as_bytes().to_vec();
-            needle.push(0);
-            app.windows(needle.len()).any(|w| w == needle.as_slice())
-        })
+        has_strings(app, &self.image_strings)
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct LaunchProfile {
+    pub touch_map: String,
+    pub guest_quiet_s: Option<f64>,
+    #[serde(default)]
+    pub machine_options: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ScreenReady {
+    pub before_draw: String,
+    pub skip_first_draw_if: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct A4Profile<D> {
+    detect: D,
+    ready: Option<ScreenReady>,
+    #[serde(flatten)]
+    launch: LaunchProfile,
+}
+
+#[derive(Deserialize)]
+struct Global {
+    project: String,
+}
+
+static GLOBAL: LazyLock<A4Profile<Global>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../profiles/eego-global.json")).expect("profiles/eego-global.json")
+});
+
+/// The project banner precedes even the splash screen. Wait for the first
+/// panel update after this project's UI startup message.
+pub(crate) fn first_screen_marker(project: &str) -> Option<&'static ScreenReady> {
+    if project == SEEED.detect.project {
+        Some(&SEEED.ready)
+    } else if project == GLOBAL.detect.project {
+        GLOBAL.ready.as_ref()
+    } else {
+        None
+    }
+}
+
+pub(crate) fn eego_profile(image: &[u8]) -> Option<&'static LaunchProfile> {
+    static CHINA: LazyLock<A4Profile<Detect>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../profiles/eego-china.json")).expect("profiles/eego-china.json")
+    });
+    let app = crate::flash::boot_app(image);
+    let project = app.get(80..112).and_then(|s| s.split(|&b| b == 0).next());
+    if project == Some(GLOBAL.detect.project.as_bytes()) {
+        Some(&GLOBAL.launch)
+    } else if has_strings(app, &CHINA.detect.image_strings) {
+        Some(&CHINA.launch)
+    } else {
+        None
     }
 }
 

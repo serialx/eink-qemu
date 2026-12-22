@@ -134,16 +134,51 @@ pub struct StartOptions {
     pub animate: Option<bool>,
     /// How long the board holds Power pressed at a cold boot, in guest ms
     /// (firmware that turns itself off unless Power is held); None keeps
-    /// the board's default (1500).
+    /// the board's default (3000 on Sticky, 1500 elsewhere).
     #[serde(default)]
     pub power_hold_ms: Option<u32>,
-    /// Where the firmware log comes from: "usb" (USB Serial/JTAG, the
-    /// default; ESP-IDF mirrors its console there by default) or "uart0".
+    /// Firmware log override. Defaults to UART0 on Sticky, USB Serial/JTAG elsewhere.
     #[serde(default)]
     pub console: Option<String>,
     /// More QEMU arguments, appended as given.
     #[serde(default)]
     pub extra: Vec<String>,
+}
+
+fn apply_profile(args: &mut Vec<String>, machine: &str, image: &[u8], extra: &[String]) -> Option<f64> {
+    if machine != "eego_a4" {
+        return None;
+    }
+    let profile = crate::profiles::eego_profile(image)?;
+    let index = args.iter().position(|s| s == "-machine").expect("session machine") + 1;
+    for (key, value) in &profile.machine_options {
+        let prefix = format!("{key}=");
+        if !extra.iter().flat_map(|s| s.split(',')).any(|s| s.starts_with(&prefix)) {
+            args[index].push_str(&format!(",{key}={value}"));
+        }
+    }
+    if !extra.iter().any(|s| s.contains("gslx680") && s.contains("touch-map")) {
+        args.extend(["-global".into(), format!("gslx680.touch-map={}", profile.touch_map)]);
+    }
+    profile.guest_quiet_s
+}
+
+pub const OFFLINE_NOTICE: &str = "This image has made-up Seeed account settings, so Wi-Fi stays off. Compose it with --no-seed to use Wi-Fi.";
+
+/// Apply the same rule before acquiring a bridge lease and at the final session boundary.
+/// Command-line requests must fail instead of silently changing the requested network.
+pub fn image_wifi(image: &[u8], requested: bool, command_line: bool) -> Result<bool, &'static str> {
+    if !crate::flash::image_record(image).offline {
+        return Ok(requested);
+    }
+    if command_line && (requested || ["X4WIFI_MODE", "X4BR"].iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))) {
+        return Err(OFFLINE_NOTICE);
+    }
+    Ok(false)
+}
+
+pub fn default_console(machine: &str) -> &'static str {
+    if machine == "sticky" { "uart0" } else { "usb" }
 }
 
 /// Where the QEMU binaries are, the -L data directory when packaged, and
@@ -229,6 +264,7 @@ const MAX_LINE: usize = 16 * 1024;
 const RUN_PREFIX: &str = "eink-qemu-";
 
 struct Run {
+    guest_quiet_s: Option<f64>,
     id: u64,
     machine: String,
     qmp: Option<Qmp>,
@@ -628,7 +664,12 @@ impl Session {
         self.current().map(|run| run.command.clone())
     }
 
-    /// The running board ("x3", "x4", "x4pro", "picco").
+    /// Optional guest-time alternative to the script's normal quiet interval.
+    pub(crate) fn guest_quiet_s(&self) -> Option<f64> {
+        self.current()?.guest_quiet_s
+    }
+
+    /// The running board.
     pub fn machine(&self) -> Option<String> {
         self.current().map(|run| run.machine.clone())
     }
@@ -711,8 +752,9 @@ impl Session {
         self.start_network(options, flash, trace, Some(network), Some(lease)).await
     }
 
-    async fn start_network(self: &Arc<Self>, options: StartOptions, flash: Vec<u8>, trace: TracePlan,
+    async fn start_network(self: &Arc<Self>, mut options: StartOptions, flash: Vec<u8>, trace: TracePlan,
         network: Option<crate::network::NetworkTarget>, lease: Option<std::fs::File>) -> Result<SessionInfo, AppError> {
+        options.wifi = image_wifi(&flash, options.wifi, false).map_err(|e| AppError::new("EINVAL", e))?;
         #[cfg(not(any(unix, windows)))]
         if lease.is_some() { return Err(AppError::new("EBRIDGELEASE", "This build cannot retain the native bridge lease.")); }
         let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -774,7 +816,7 @@ impl Session {
         let x4_ultrachip = machine == "x4" && options.panel != "ssd1677";
         args.extend([
             "-machine".into(),
-            if machine == "x4pro" || x4_ultrachip {
+            if matches!(machine, "x4pro" | "sticky") || x4_ultrachip {
                 format!("{machine},panel={}", options.panel)
             } else {
                 machine.to_string()
@@ -790,13 +832,18 @@ impl Session {
         if options.turbo {
             let turbo: serde_json::Map<String, Value> = serde_json::from_str(TURBO_ARGS)
                 .map_err(|_| AppError::new("EQEMU", "Invalid turbo resources; run prepare-resources.sh again."))?;
-            let list = turbo.get(if x4_ultrachip { "x4-uc" } else { machine }).and_then(Value::as_array)
+            let key = match machine {
+                "x4" if x4_ultrachip => "x4-uc",
+                "sticky" if options.panel == "ssd2677" => "sticky-2677",
+                _ => machine,
+            };
+            let list = turbo.get(key).and_then(Value::as_array)
                 .ok_or_else(|| AppError::new("EQEMU", "Invalid turbo resources; run prepare-resources.sh again."))?;
             args.extend(list.iter().filter_map(|arg| arg.as_str().map(String::from)));
         }
-        if machine == "x3" || machine == "x4pro" || x4_ultrachip {
+        if matches!(machine, "x3" | "x4pro" | "eego_a4") || x4_ultrachip {
             // uc8279-68, the default X4 Pro panel, is a UC8179 subtype.
-            let panel = if machine == "x3" { "uc8279" } else { "uc8179" };
+            let panel = match machine { "x3" => "uc8279", "eego_a4" => "uc8279c-a4", _ => "uc8179" };
             args.extend(["-global".into(), format!("{panel}.ghosting={}", if options.ghosting { "on" } else { "off" })]);
             if let Some(animate) = options.animate {
                 args.extend(["-global".into(), format!("{panel}.animate={}", if animate { "on" } else { "off" })]);
@@ -811,7 +858,7 @@ impl Session {
             "-drive".into(), format!("file={},if=sd,format=raw,id=sd-card", escape(&card.to_string_lossy())),
             "-chardev".into(), "stdio,id=cdc,mux=off".into(),
         ]);
-        match options.console.as_deref().unwrap_or("usb") {
+        match options.console.as_deref().unwrap_or_else(|| default_console(machine)) {
             "usb" => args.extend([
                 "-serial".into(), "null".into(),
                 "-global".into(), "driver=misc.esp32s3.usb_serial_jtag,property=chardev,value=cdc".into(),
@@ -873,6 +920,7 @@ impl Session {
         let mut args = self
             .args(options, &flash_path, card, &qmp_listener.chardev(), &display_listener.address(), network)
             .map_err(failed)?;
+        let guest_quiet_s = apply_profile(&mut args, &options.machine, &flash, &options.extra);
         let trace = match trace {
             Ok((plugin, elf)) => {
                 let out = dir.path().join("heaptrace.bin");
@@ -897,12 +945,14 @@ impl Session {
         ));
         let command_line: Vec<String> = std::iter::once(binary.to_string_lossy().into_owned()).chain(args.iter().cloned()).collect();
 
+        // EOF closes QEMU's stdio frontend, so UART output needs a live pipe.
+        let uart = options.console.as_deref().unwrap_or_else(|| default_console(&options.machine)) == "uart0";
         let mut command = tokio::process::Command::new(&binary);
         command
             .args(&args)
             // Keep legacy Windows binaries idle on stdin. Managed launches
             // below replace it with a lease and use the bundled EOF-safe QEMU.
-            .stdin(if cfg!(windows) { std::process::Stdio::piped() } else { std::process::Stdio::null() })
+            .stdin(if cfg!(windows) || uart { std::process::Stdio::piped() } else { std::process::Stdio::null() })
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
@@ -1021,6 +1071,7 @@ impl Session {
         let (paused, mut paused_rx) = watch::channel(false);
         let gate = Arc::new(Mutex::new(()));
         let run = Run {
+            guest_quiet_s,
             id,
             machine: options.machine.clone(),
             qmp: None,
@@ -1058,11 +1109,12 @@ impl Session {
                     };
                     let result = match input {
                         Input::Key(key, down) if key == "Home" => {
-                            if machine != "x4pro" || home == down {
+                            if !matches!(machine.as_str(), "x4pro" | "eego_a4") || home == down {
                                 continue;
                             }
                             home = down;
-                            qmp.execute("qom-set", Some(json!({"path": "/machine/gt911", "property": "home", "value": down}))).await
+                            let path = if machine == "eego_a4" { "/machine/gslx680" } else { "/machine/gt911" };
+                            qmp.execute("qom-set", Some(json!({"path": path, "property": "home", "value": down}))).await
                         }
                         Input::Key(key, down) => {
                             let Some(qcode) = qcode(&key) else { continue };
@@ -1197,7 +1249,7 @@ impl Session {
     }
 
     async fn reset_device(&self, run: &Run) -> Result<(), String> {
-        if run.machine == "x4pro" {
+        if matches!(run.machine.as_str(), "x4pro" | "eego_a4") {
             let _ = run.input.send(Input::Key("Home".into(), false));
         }
         run.qmp().execute("system_reset", None).await.map(|_| ())
@@ -1545,6 +1597,76 @@ mod wifi_tests {
         assert_eq!(serde_json::from_value::<StartOptions>(value.clone()).unwrap().wifi_mode, WifiMode::Bridge);
         value["wifiMode"] = json!("typo");
         assert!(serde_json::from_value::<StartOptions>(value).is_err());
+    }
+
+    #[test]
+    fn saved_wifi_is_suppressed_and_explicit_wifi_is_rejected() {
+        let mut flash = vec![0xff; 0x9000];
+        assert_eq!(image_wifi(&flash, true, false), Ok(true));
+        let record = b"eink-qemu unknown=1 machine=sticky offline=1 offline=2\n";
+        flash[0x8c00..0x8c00 + record.len()].copy_from_slice(record);
+        assert_eq!(image_wifi(&flash, true, false), Ok(false));
+        assert_eq!(image_wifi(&flash, true, true), Err(OFFLINE_NOTICE));
+    }
+
+    #[test]
+    fn only_china_uses_guest_quiet() {
+        let mut args = vec!["-machine".into(), "eego_a4".into()];
+        let markers = b"EEGOREADER-A4\0airpage.eegoread.cn\0";
+        assert_eq!(apply_profile(&mut args, "eego_a4", markers, &[]), Some(20.0));
+        assert_eq!(apply_profile(&mut args, "sticky", markers, &[]), None);
+        assert_eq!(apply_profile(&mut args, "eego_a4", b"", &[]), None);
+    }
+
+    #[test]
+    fn profile_machine_and_touch_overrides_are_independent() {
+        let launch = |machine: &str, image: &[u8], extra: &[&str]| {
+            let mut args = vec!["-machine".into(), machine.to_owned()];
+            let extra: Vec<_> = extra.iter().map(|s| s.to_string()).collect();
+            apply_profile(&mut args, machine, image, &extra);
+            args
+        };
+        let markers = b"EEGOREADER-A4\0airpage.eegoread.cn\0";
+        assert_eq!(launch("eego_a4", markers, &[]), ["-machine", "eego_a4,gauge=adc", "-global", "gslx680.touch-map=linear"]);
+        assert_eq!(launch("sticky", markers, &[]), ["-machine", "sticky"]);
+        assert_eq!(launch("eego_a4", b"EEGOREADER-A4\0", &[]), ["-machine", "eego_a4"]);
+        assert_eq!(launch("eego_a4", markers, &["-machine", "frontlight=off,gauge=cw2015"]),
+                   ["-machine", "eego_a4", "-global", "gslx680.touch-map=linear"]);
+        for setting in ["gslx680.touch-map=fitted", "driver=gslx680,property=touch-map,value=fitted"] {
+            assert_eq!(launch("eego_a4", markers, &["-global", setting]), ["-machine", "eego_a4,gauge=adc"]);
+        }
+        let mut global = vec![0; 112];
+        global[80..97].copy_from_slice(b"eegoread_firmware");
+        global.extend_from_slice(markers);
+        assert_eq!(launch("eego_a4", &global, &[]), ["-machine", "eego_a4", "-global", "gslx680.touch-map=five-point"]);
+        assert_eq!(launch("eego_a4", &global, &["gslx680.touch-map=linear"]), ["-machine", "eego_a4"]);
+    }
+
+    #[tokio::test]
+    async fn a4_and_sticky_launch_options() {
+        struct Sink;
+        impl Events for Sink {}
+        let session = Session::new(Arc::new(Sink), QemuPaths { bin: ".".into(), share: None, plugins: ".".into() }, None);
+        for (machine, panel) in [("eego_a4", "uc8279c-a4"), ("sticky", "ssd1677"), ("sticky", "ssd2677")] {
+            let mut options = old_options();
+            options.machine = machine.into();
+            options.panel = panel.into();
+            options.turbo = true;
+            for console in [None, Some("usb"), Some("uart0")] {
+                options.console = console.map(String::from);
+                let args = session.args(&options, Path::new("flash"), Path::new("sd"), "port=1", "localhost:2", None).unwrap();
+                let arg = |opt: &str| &args[args.iter().position(|v| v == opt).unwrap() + 1];
+                let board = if machine == "sticky" { format!("sticky,panel={panel}") } else { machine.into() };
+                assert_eq!(arg("-machine"), &board);
+                assert_eq!(arg("-icount"), "shift=0,sleep=on");
+                assert!(args.contains(&format!("{panel}.busy-ms=1")));
+                assert!(args.contains(&"ssi-sd.read-access-us=0".into()));
+                assert!(!args.contains(&"dwc_sdmmc.timing=off".into()));
+                let uart = console.map_or(machine == "sticky", |c| c == "uart0");
+                assert_eq!(arg("-serial"), if uart { "chardev:cdc" } else { "null" });
+                assert_eq!(args.iter().any(|v| v.contains("usb_serial_jtag")), !uart);
+            }
+        }
     }
 
     #[tokio::test]

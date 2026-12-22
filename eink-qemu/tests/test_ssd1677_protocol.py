@@ -30,8 +30,9 @@ typedef struct Ssd1677State Ssd1677State;
 static void qemu_set_irq(qemu_irq irq, int level) { if (irq) *irq = level; }
 static int64_t qemu_clock_get_ms(int clock) { return 0; }
 static int64_t qemu_clock_get_ns(int clock) { return 0; }
-static void timer_mod(QEMUTimer *timer, int64_t deadline) {}
-static void timer_del(QEMUTimer *timer) {}
+static void timer_mod(QEMUTimer *timer, int64_t deadline) { *timer = 1; }
+static void timer_del(QEMUTimer *timer) { *timer = 0; }
+static bool timer_pending(QEMUTimer *timer) { return *timer; }
 static uint8_t revbit8(uint8_t v) {
     uint8_t result = 0;
     for (int i = 0; i < 8; i++) { result = result * 2 + (v & 1); v >>= 1; }
@@ -55,6 +56,8 @@ static void read_id(void)
 {
     Ssd1677State *s = calloc(1, sizeof(*s));
     const uint8_t expected[] = {0xca,0xfe,0x00,0x16,0x77,0x00,0x08,0x01,0x00,0x4e};
+    command(s, 0x70, NULL, 0);
+    assert(ssd1677_transfer(&s->parent_obj, 0) == 0xff);
     command(s, 0x2e, NULL, 0);
     for (size_t i = 0; i < sizeof(expected); i++) {
         assert(ssd1677_transfer(&s->parent_obj, 0xff) == expected[i]);
@@ -186,6 +189,13 @@ static void lut_pixels(void)
     command(s, 0x20, NULL, 0);
     assert(s->shown[0][0] == 0x33);
     assert(s->shown[0][1] == 0x00);
+    command(s, 0x1a, (uint8_t[]){0x67, 0}, 2);
+    command(s, 0x22, (uint8_t[]){0xd7}, 1);
+    command(s, 0x20, NULL, 0);
+    assert(s->shown[0][0] == 0x33); /* legacy OTP stays monochrome */
+    command(s, 0x22, (uint8_t[]){0xf4}, 1);
+    command(s, 0x20, NULL, 0);
+    assert(s->shown[0][0] == 0x33);
     /* CrossPoint's anti-aliasing LUT holds code 0 over the B/W frame and
      * lightens code 3 by 5 and code 2 by 9 VSL phases; code 1 darkens. */
     const uint8_t aa[105] = {
@@ -226,7 +236,8 @@ class SSD1677Protocol(unittest.TestCase):
                       source.index('static bool ssd1677_update_display')]
         path = Path(cls.directory.name) / 'protocol.c'
         cls.executable = Path(cls.directory.name) / 'protocol'
-        path.write_text(PRELUDE + core + CASES)
+        ink = (ROOT / 'hw/display/ssd-ink.h').read_text()
+        path.write_text(PRELUDE + ink + core + CASES)
         subprocess.run([os.environ.get('CC', 'cc'), '-std=c11',
                         str(path), '-o', str(cls.executable)], check=True,
                        capture_output=True, text=True)

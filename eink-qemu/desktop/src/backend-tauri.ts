@@ -9,6 +9,7 @@ import type { Backend, DropHandlers, Screen } from './backend';
 import { coordinateBridgeLaunch } from './bridge-launch';
 import type { HeapEvents } from './heap-log';
 import type { BridgeInspection, BridgeOperation, BridgePlan } from './bridge-types';
+import { screenSize, shortNames } from './devices';
 import { Panel } from './panel';
 import {
   AppError, type Attached, type CardInfo, type FileInfo, type HeapHistoryPoint, type HeapPast, type HeapSite,
@@ -42,11 +43,11 @@ class CanvasScreen implements Screen {
   private image: ImageData | null = null;
 
   constructor(machine: Machine, private readonly resized: () => void) {
-    [this.width, this.height] = machine === 'x3' ? [528, 792] : [480, 800];
+    [this.width, this.height] = screenSize(machine);
     this.el = document.createElement('canvas');
     this.el.width = this.width;
     this.el.height = this.height;
-    this.el.setAttribute('aria-label', `${{ x3: 'X3', x4: 'X4', x4pro: 'X4 Pro', picco: 'BOOX Picco' }[machine]} display`);
+    this.el.setAttribute('aria-label', `${shortNames[machine]} display`);
     this.context = this.el.getContext('2d')!;
     this.context.fillStyle = '#f5f4ef';
     this.context.fillRect(0, 0, this.width, this.height);

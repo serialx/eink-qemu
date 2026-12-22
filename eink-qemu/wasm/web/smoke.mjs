@@ -53,18 +53,26 @@ function comparePPM(actual, reference, maxLevelDelta) {
 }
 const evidence = process.env.EVIDENCE_DIR || 'build-wasm/evidence';
 fs.mkdirSync(evidence, {recursive: true});
-const releaseApp = process.env.RELEASE_APP ||
-    (process.env.PICKER_FLASH && fs.statSync(process.env.PICKER_FLASH).size !== 0x1000000 ? process.env.PICKER_FLASH : null);
-let expectedFlashHash;
-if (releaseApp) {
+const source = process.env.PICKER_FLASH || process.env.RELEASE_APP;
+async function verifyFlash(board, target) {
+    const input = fs.readFileSync(source);
+    const merged = input[0x8000] === 0xaa && input[0x8001] === 0x50;
+    const composed = !merged && ![0x1000000, 0x2000000].includes(input.length);
+    const actual = measurements.flash;
+    if (actual.composed !== composed || (composed && !actual.status.includes(`Composed ${board === 'sticky' ? 32 : 16} MiB flash`))) {
+        throw new Error('Unexpected app composition status for the selected firmware');
+    }
     const output = path.resolve(evidence, 'composed-reference.bin');
     const composer = fileURLToPath(new URL('../../mkflash.py', import.meta.url));
     try {
-        execFileSync(process.env.PYTHON || 'python3', [composer, path.resolve(releaseApp), output]);
-        expectedFlashHash = await sha256(output);
+        const flags = target.searchParams.get('seed') === '0' ? ['--no-seed'] : [];
+        execFileSync(process.env.PYTHON || 'python3', [composer, ...flags, '--machine', board, path.resolve(source), output]);
+        actual.python_sha256 = await sha256(output);
     } finally {
         fs.rmSync(output, {force: true});
     }
+    actual.sha256 = await evaluate('window.smokeFlashHash');
+    if (actual.sha256 !== actual.python_sha256) throw new Error('Browser flash differs from mkflash.py output');
 }
 let observerScript;
 const pages = await (await fetch(`http://127.0.0.1:${process.env.CDP_PORT || 9224}/json`)).json();
@@ -241,16 +249,25 @@ smoke: try {
                 Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join(''));
         });
         window.addEventListener('message', ({origin, data}) => {
-            if (origin !== location.origin || data.type !== 'log') return;
+            if (origin !== location.origin) return;
+            if (data.type === 'screen') {
+                if (!data.blank) window.smokeDrawEpoch ??= Date.now();
+                window.smokeLastDraw = data.blank ? 0 : Date.now();
+            }
+            if (data.type !== 'log') return;
             window.smokeLogLines = (window.smokeLogLines || 0) + 1;
-            if (/Wait complete:\s+(?:8179|8279|8279x4|X3)_DRF/.test(data.line)) {
+            // Sticky 2.1.0 logs its panel probe but no individual refresh waits.
+            const sticky = window.smokeFlash?.machine === 'sticky';
+            if (sticky ? data.line.includes('[MEM] Free:') :
+                /Wait complete:\s+(?:(?:8179|8279|8279x4|X3)_DRF|(?:A4 )?refresh)/.test(data.line)) {
                 window.smokeRefreshes = (window.smokeRefreshes || 0) + 1;
-                if (window.smokeRefreshes === 3) {
+                if (window.smokeRefreshes === (sticky ? 1 : 3)) {
                     window.smokeHomeEpoch = Date.now();
                     if (${homeCheckpoint}) {
                         document.querySelector('iframe').contentWindow.command('stop\nscreendump /smoke-home.ppm panel');
                     }
                     console.debug('smoke:home');
+                    if (sticky) return;
                 }
             }
             if (window.smokeHomeEpoch && !window.smokeSettledEpoch && data.line.includes('[MEM]')) {
@@ -264,7 +281,7 @@ smoke: try {
         });
     `})).identifier;
     const target = new URL(process.argv[2]);
-    if (!target.searchParams.has('device')) target.searchParams.set('device', process.env.WEB_MACHINE || 'x3');
+    if (process.env.WEB_MACHINE && !target.searchParams.has('device')) target.searchParams.set('device', process.env.WEB_MACHINE);
     await call('Page.navigate', {url: target.href});
     // Do not count exceptions from the previous navigation.
     errors.length = 0;
@@ -277,17 +294,14 @@ smoke: try {
         measurements.file_pickers = true;
     }
     await waitFor('crossOriginIsolated && document.querySelector("iframe")');
-    if (releaseApp) {
-        measurements.flash = await waitFor('window.smokeFlash');
-        measurements.flash.sha256 = await evaluate('window.smokeFlashHash');
-        measurements.flash.python_sha256 = expectedFlashHash;
-        if (!measurements.flash.composed || !measurements.flash.status.includes('Composed 16 MiB flash')) {
-            throw new Error('Release app did not report flash composition in the status text');
-        }
-        if (measurements.flash.sha256 !== expectedFlashHash) {
-            throw new Error('Browser-composed flash differs from mkflash.py output');
-        }
-    }
+    measurements.flash = await waitFor('window.smokeFlash');
+    const board = measurements.flash.machine;
+    const expected = target.searchParams.get('device');
+    if (expected && expected !== 'auto' && board !== expected) throw new Error(`Expected ${expected}, got ${board}`);
+    const edgeKeys = board === 'sticky' || board === 'eego_a4';
+    const [width, height] = board === 'eego_a4' ? [552, 768] : board === 'x3' ? [528, 792] : [480, 800];
+    const prefix = board === 'x3' ? 'web' : `web-${board}`;
+    if (source) await verifyFlash(board, target);
     measurements.turbo = await evaluate(turboOn);
     if (measurements.turbo !== (new URL(process.argv[2]).searchParams.get('turbo') !== '0') ||
         !await evaluate('document.querySelector("#turbo").disabled')) {
@@ -295,8 +309,8 @@ smoke: try {
     }
     const runtimeArgs = await waitFor('document.querySelector("iframe").contentWindow.Module?.arguments');
     measurements.runtime_args = runtimeArgs;
-    const shift = process.env.WEB_MACHINE === 'picco' ? 2 : 0;
-    const sleepOff = measurements.turbo || new URL(process.argv[2]).searchParams.get('sleep') === 'off';
+    const shift = board === 'picco' ? 2 : 0;
+    const sleepOff = (measurements.turbo && !edgeKeys && board !== 'picco') || new URL(process.argv[2]).searchParams.get('sleep') === 'off';
     const icount = `shift=${shift},sleep=${sleepOff ? 'off' : 'on'}`;
     if (!runtimeArgs.includes(icount) ||
         runtimeArgs.includes('driver=ssi.esp32s3.gpspi,property=zero-wire-time,value=on') !== measurements.turbo) {
@@ -316,7 +330,7 @@ smoke: try {
     if (!measurements.webgl) throw new Error('WebGL must be available for this acceptance test');
     if (homeCheckpoint) {
         await waitFor('window.smokeHomeEpoch');
-        const size = process.env.WEB_MACHINE === 'x4pro' ? 480 * 800 * 3 + 15 : 528 * 792 * 3 + 15;
+        const size = width * height * 3 + 15;
         await waitFor(`(() => { const fs = document.querySelector('iframe').contentWindow.Module.FS;
             return fs.analyzePath('/smoke-home.ppm').exists && fs.stat('/smoke-home.ppm').size === ${size}; })()`);
         const ppm = Buffer.from(await evaluate(`Array.from(document.querySelector('iframe').contentWindow.Module.FS.readFile('/smoke-home.ppm'))`));
@@ -329,11 +343,10 @@ smoke: try {
     async function checkSettledPanel() {
         if (!settledCheckpoint) return;
         await waitFor('window.smokeSettledEpoch');
-        const size = process.env.WEB_MACHINE === 'x4pro' ? 480 * 800 * 3 + 15 : 528 * 792 * 3 + 15;
+        const size = width * height * 3 + 15;
         await waitFor(`(() => { const fs = document.querySelector('iframe').contentWindow.Module.FS;
             return fs.analyzePath('/smoke-settled.ppm').exists && fs.stat('/smoke-settled.ppm').size === ${size}; })()`);
         const ppm = Buffer.from(await evaluate(`Array.from(document.querySelector('iframe').contentWindow.Module.FS.readFile('/smoke-settled.ppm'))`));
-        const prefix = process.env.WEB_MACHINE === 'x4pro' ? 'web-x4pro' : 'web';
         fs.writeFileSync(path.join(evidence, `${prefix}.ppm`), ppm);
         fs.writeFileSync(path.join(evidence, 'web-settled.log'), await evaluate(consoleText));
         measurements.panel_checkpoint = 'first-mem';
@@ -342,7 +355,34 @@ smoke: try {
         checkPanel(ppm, process.env.REFERENCE_PPM);
         await evaluate(`document.querySelector('iframe').contentWindow.command('cont')`);
     }
-    if (process.env.WEB_MACHINE === 'x4pro') {
+    if (edgeKeys) {
+        await checkSettledPanel();
+        // Vendor firmware has no CrossPoint log milestones. Check the display itself.
+        measurements.first_draw_s = ((await waitFor('window.smokeDrawEpoch')) - start) / 1000;
+        await waitFor('window.smokeLastDraw && Date.now() - window.smokeLastDraw >= 5000');
+        measurements.panel_quiet_s = (Date.now() - start) / 1000;
+        measurements.display_sizes = await checkDisplaySizes(width, height);
+        const keys = await evaluate('Array.from(document.querySelectorAll("#keys button"), b => b.dataset.key)');
+        if (keys.join() !== 'Power,Up,Down,' + (board === 'sticky' ? 'Reset' : 'Home')) {
+            throw new Error(`Unexpected ${board} keys: ${keys}`);
+        }
+        await screenshot(`${prefix}-panel.png`);
+        if (board === 'sticky') {
+            // Enter starts as a shortcut, then a device button gets focus before keyup.
+            const released = await evaluate(`(() => {
+                const power = document.querySelector('#keys [data-key="Power"]');
+                const enter = type => new KeyboardEvent(type, {
+                    key: 'Enter', code: 'Enter', bubbles: true, cancelable: true
+                });
+                document.body.dispatchEvent(enter('keydown'));
+                const pressed = power.classList.contains('held');
+                power.focus();
+                power.dispatchEvent(enter('keyup'));
+                return pressed && !power.classList.contains('held');
+            })()`);
+            if (!released) throw new Error('Sticky Enter did not press and release Power across focus change');
+        }
+    } else if (board === 'x4pro') {
         // The runtime appears after the emulator download; from a remote host that takes seconds.
         await waitFor(`document.querySelector('iframe').contentWindow.Module?.FS?.analyzePath('/flash.bin').exists`);
         measurements.firmware = await evaluate(`(() => {
@@ -558,7 +598,6 @@ smoke: try {
     measurements.stop_removed_runtime = true;
     measurements.sampled_peak_chrome_rss_kib = peakRSS;
     measurements.sampled_peak_chrome_cpu_percent = peakCPU;
-    const prefix = process.env.WEB_MACHINE === 'x4pro' ? 'web-x4pro' : 'web';
     fs.writeFileSync(path.join(evidence, `${prefix}.log`), await evaluate(consoleText));
     fs.writeFileSync(path.join(evidence, `${prefix}-measurements.json`), JSON.stringify(measurements, null, 2) + '\n');
     if (errors.length) throw new Error(JSON.stringify(errors));

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 pub struct Settings {
     pub device: String,
     pub panel: String,
+    pub sticky_panel: String,
     pub wifi: bool,
     pub wifi_mode: String,
     /// Set only after native verification, never through SettingsPatch.
@@ -45,6 +46,7 @@ impl Default for Settings {
         Self {
             device: "auto".into(),
             panel: "uc8279-68".into(),
+            sticky_panel: "ssd1677".into(),
             wifi: true,
             wifi_mode: WifiMode::default().as_str().into(),
             bridge: None,
@@ -66,14 +68,15 @@ impl Default for Settings {
 pub struct SettingsPatch {
     pub device: Option<String>,
     pub panel: Option<String>,
+    pub sticky_panel: Option<String>,
     pub wifi: Option<bool>,
     pub wifi_mode: Option<String>,
     pub ghosting: Option<bool>,
     pub turbo: Option<bool>,
 }
 
-pub const DEVICES: [&str; 5] = ["auto", "x3", "x4", "x4pro", "picco"];
-pub const PANELS: [&str; 2] = ["uc8279-68", "uc8179"];
+pub const DEVICES: [&str; 7] = ["auto", "x3", "x4", "x4pro", "picco", "eego_a4", "sticky"];
+pub const PANELS: [&str; 4] = ["uc8279-68", "uc8179", "ssd1677", "ssd2677"];
 
 impl Settings {
     fn decode(bytes: &[u8], problems: &mut Vec<String>) -> Result<Self, serde_json::Error> {
@@ -85,6 +88,13 @@ impl Settings {
                 value.as_object_mut().unwrap().remove("bridge");
                 problems.push("The saved bridge selection needs setup again. Your network mode and other preferences were kept.".into());
             }
+        }
+        // Migrate a Sticky selection from the original shared panel field.
+        if matches!(value["panel"].as_str(), Some("ssd1677" | "ssd2677")) {
+            if value.get("stickyPanel").is_none() {
+                value["stickyPanel"] = value["panel"].take();
+            }
+            value["panel"] = "uc8279-68".into();
         }
         serde_json::from_value(value)
     }
@@ -111,8 +121,12 @@ impl Settings {
             problems.push(format!("Unknown device \"{}\" in the settings; using Auto.", settings.device));
             settings.device = "auto".into();
         }
-        if !PANELS.contains(&settings.panel.as_str()) {
-            problems.push(format!("Unknown X4 Pro panel \"{}\" in the settings; using UC8279 (0x68).", settings.panel));
+        if !matches!(settings.sticky_panel.as_str(), "ssd1677" | "ssd2677") {
+            problems.push(format!("Unknown Sticky panel {}. Using SSD1677.", settings.sticky_panel));
+            settings.sticky_panel = "ssd1677".into();
+        }
+        if !matches!(settings.panel.as_str(), "uc8279-68" | "uc8179") {
+            problems.push(format!("Unknown panel \"{}\" in the settings; using UC8279 (0x68).", settings.panel));
             settings.panel = "uc8279-68".into();
         }
         if settings.wifi_mode.parse::<WifiMode>().is_err() {
@@ -151,10 +165,16 @@ impl Settings {
             next.device = device;
         }
         if let Some(panel) = patch.panel {
-            if !PANELS.contains(&panel.as_str()) {
-                return Err(format!("Unknown X4 Pro panel: {panel}."));
+            if !matches!(panel.as_str(), "uc8279-68" | "uc8179") {
+                return Err(format!("Unknown panel: {panel}."));
             }
             next.panel = panel;
+        }
+        if let Some(panel) = patch.sticky_panel {
+            if !matches!(panel.as_str(), "ssd1677" | "ssd2677") {
+                return Err(format!("Unknown Sticky panel: {panel}."));
+            }
+            next.sticky_panel = panel;
         }
         if let Some(wifi) = patch.wifi {
             next.wifi = wifi;
@@ -235,6 +255,23 @@ mod tests {
             assert_eq!(problems.len(), 1);
             assert!(!path.with_extension("json.bad").exists());
         }
+    }
+
+    #[test]
+    fn panel_choices_are_independent() {
+        let mut problems = Vec::new();
+        let mut settings = Settings::decode(br#"{"panel":"uc8179"}"#, &mut problems).unwrap();
+        assert_eq!(settings.sticky_panel, "ssd1677");
+        settings.apply(serde_json::from_str(r#"{"stickyPanel":"ssd2677"}"#).unwrap()).unwrap();
+        let bytes = serde_json::to_vec(&settings).unwrap();
+        let loaded = Settings::decode(&bytes, &mut problems).unwrap();
+        assert_eq!(loaded.panel, "uc8179");
+        assert_eq!(loaded.sticky_panel, "ssd2677");
+        assert!(settings.apply(serde_json::from_str(r#"{"stickyPanel":"uc8179"}"#).unwrap()).is_err());
+        let old = Settings::decode(br#"{"panel":"ssd2677"}"#, &mut problems).unwrap();
+        assert_eq!(old.panel, "uc8279-68");
+        assert_eq!(old.sticky_panel, "ssd2677");
+        assert!(problems.is_empty());
     }
 
     #[test]

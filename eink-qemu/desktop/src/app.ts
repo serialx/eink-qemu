@@ -5,10 +5,10 @@ import type { Backend, DropHandlers, FileRef, Screen } from './backend';
 import { appendLines, clearConsole } from './console';
 import { choose, confirm, dialogOpen, prompt } from './dialog';
 import { prepareFlash } from './firmware';
-import { selectedDevice } from './devices';
+import { selectedDevice, machineName, shortNames, panelFor } from './devices';
 import { attachHeap, heapSession, setElf, setHeapAvailable, showPane, useElf } from './heap';
 import { Readiness } from './readiness';
-import { keyboardKey, keyboardHint, keyHint, keyTitle } from './keyboard';
+import { keyboardKey, releaseKeyboardKey, renderKeys } from './keyboard';
 import { panelPoint, parseRotation, rotatedPanel, type Rotation } from './screen-rotation';
 import { attachSetup, closeSetup, hasGhosting, paintSetup, paintBridgeInspection } from './setup';
 import { openBridgeDialog } from './bridge-dialog';
@@ -17,14 +17,6 @@ import { AppError, type CardInfo, type FileInfo, type SdEntry, type SessionInfo,
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const button = (id: string) => $<HTMLButtonElement>(id);
 const appEl = document.querySelector<HTMLElement>('.app')!;
-
-const machineNames: Record<Machine, string> = {
-  x3: 'Xteink X3 · 528 × 792', x4: 'Xteink X4 · 480 × 800', x4pro: 'Xteink X4 Pro · 480 × 800', picco: 'BOOX Picco · 480 × 800',
-};
-const shortNames: Record<Machine, string> = { x3: 'X3', x4: 'X4', x4pro: 'X4 Pro', picco: 'BOOX Picco' };
-const bootNames: Record<Machine, string> = {
-  x3: 'X3 (ESP32-C3)', x4: 'X4 (ESP32-C3)', x4pro: 'X4 Pro (ESP32-S3)', picco: 'BOOX Picco (ESP32-S3)',
-};
 
 let api: Backend;
 let session: SessionInfo = { state: 'idle', machine: null, turbo: false, exit: null, run: 0, seq: -1 };
@@ -73,7 +65,11 @@ function paintControls() {
   const idle = session.state === 'idle' && !pending;
   const running = session.state === 'running';
   appEl.classList.toggle('live', session.state !== 'idle' || pending);
-  paintSetup(setup, idle);
+  if (setup && setup.settings.device === 'auto' && session.machine) {
+    paintSetup({ ...setup, settings: { ...setup.settings, device: session.machine } }, idle);
+  } else {
+    paintSetup(setup, idle);
+  }
   button('start').disabled = !idle;
   button('stop').disabled = !(running || session.state === 'starting');
   button('reset').disabled = !running;
@@ -81,7 +77,7 @@ function paintControls() {
   const live = running || session.state === 'starting';
   for (const id of ['zoom-in', 'zoom-out', 'zoom-level', 'rotate-screen', 'screenshot']) ($(id) as HTMLButtonElement).disabled = !live || !screen;
   if (live && screen) resizeScreen();
-  $('machine').textContent = session.machine ? machineNames[session.machine] : 'No device running';
+  $('machine').textContent = session.machine ? machineName(session.machine) : 'No device running';
   sdPaint();
 }
 
@@ -99,7 +95,7 @@ function onSession(info: SessionInfo) {
     createScreen(info.machine);
   }
   if (info.state === 'running' && previous !== 'running') {
-    status(`${deviceLabel()} · ${timingLabel()} · Booting…`);
+    status(startNotice || `${deviceLabel()} · ${timingLabel()} · Booting…`);
     void sdRefresh();
   }
   if (info.state === 'idle' && previous !== 'idle') {
@@ -134,6 +130,7 @@ async function manageBridge(trigger: HTMLElement) {
   try { paintBridgeInspection(await api.bridge.inspect()); } catch (error) { fail(errorMessage(error)); }
 }
 
+let startNotice = '';
 async function start() {
   if (pending || session.state !== 'idle') return;
   if (!firmware) {
@@ -152,16 +149,18 @@ async function start() {
   try {
     status('Loading firmware…');
     const input = await api.readFirmware();
-    const device = selectedDevice(settings.device, setup?.firmware ?? null) ?? 'auto';
-    const { flash, machine, composed, composition: composedFrom } = await prepareFlash(input, device, status);
+    const device = selectedDevice(settings.device, setup?.firmware ?? null, input) ?? 'auto';
+    const seed = !$<HTMLInputElement>('sticky-guide').checked;
+    const { flash, machine, composed, composition: composedFrom, offline } = await prepareFlash(input, device, status, seed);
     const composition = composedFrom ? `${composedFrom} · ` : '';
-    if (composed) {
+    startNotice = composed ? '' : composedFrom ?? '';
+    if (composition) {
       appendLines([composition.replace(/ · $/, '')]);
       api.note(composition.replace(/ · $/, ''));
     }
     buttons(machine);
     createScreen(machine);
-    status(`${composition}Booting ${bootNames[machine]} · ${settings.turbo ? 'Turbo (not timing-accurate)' : 'Accurate timing'}…`);
+    status(`${composition}Booting ${shortNames[machine]} (${setup?.firmware?.chip ?? 'ESP32'}) · ${settings.turbo ? 'Turbo (not timing-accurate)' : 'Accurate timing'}…`);
     // Observers (the acceptance tests) can inspect the exact bytes before the backend takes them.
     window.dispatchEvent(new CustomEvent('eink-qemu-flash-ready', { detail: { flash, machine, composed } }));
     readiness.restart();
@@ -170,7 +169,7 @@ async function start() {
     // Keep Start disabled while the backend waits for bridge inspection,
     // before a native session exists to report its starting state.
     onSession(await api.start(flash, {
-      machine, panel: settings.panel, wifi: settings.wifi, wifiMode: settings.wifiMode, turbo: settings.turbo,
+      machine, panel: panelFor(machine, settings.panel, settings.stickyPanel), wifi: settings.wifi && !offline, wifiMode: settings.wifiMode, turbo: settings.turbo,
       ghosting: hasGhosting(machine) && settings.ghosting,
     }));
     pending = false;
@@ -246,7 +245,7 @@ function screenLayout() {
     // The stage shrinks to the device, so measure what the side panels leave.
     availableWidth = appEl.clientWidth - parseFloat(style.getPropertyValue('--sd-max')) - parseFloat(style.getPropertyValue('--output-min'));
     availableHeight = document.querySelector<HTMLElement>('.stage')!.clientHeight -
-      document.querySelector<HTMLElement>('.stage-bar')!.offsetHeight - $('keys').offsetHeight -
+      document.querySelector<HTMLElement>('.stage-bar')!.offsetHeight - (bezel.contains($('keys')) ? 0 : $('keys').offsetHeight) -
       padding(device, 'y') - padding(bezel, 'y');
   } else {
     // One column (a phone): the page scrolls, so only the width limits the screen.
@@ -373,20 +372,7 @@ function releaseAll() {
 }
 
 function buttons(machine: Machine) {
-  const keys = $('keys');
-  keys.replaceChildren();
-  keys.dataset.machine = machine;
-  $('key-hint').textContent = keyboardHint(machine);
-  const names = machine === 'x3' || machine === 'x4' ? ['Back', 'Confirm', 'Up', 'Down', 'Left', 'Right', 'Power']
-    : machine === 'picco' ? ['Up', 'Down', 'Power'] : ['Home', 'Up', 'Down', 'Power'];
-  for (const name of names) {
-    const element = document.createElement('button');
-    element.type = 'button';
-    element.textContent = name;
-    element.dataset.key = name;
-    element.title = keyTitle(machine, name);
-    // The hint is CSS-generated so the button's text stays the key name.
-    element.dataset.kbd = keyHint(machine, name);
+  renderKeys(machine, (element, name) => {
     element.addEventListener('pointerdown', (event) => {
       event.preventDefault();
       element.setPointerCapture(event.pointerId);
@@ -402,8 +388,13 @@ function buttons(machine: Machine) {
         setTimeout(() => press(name, 'click', false), 150);
       }
     });
-    keys.append(element);
-  }
+    element.addEventListener('keydown', event => {
+      if (!['Space', 'Enter', 'NumpadEnter'].includes(event.code)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) press(name, 'keyboard:' + event.code, true);
+    });
+  });
 }
 
 // Lifts the emulated finger, if one is down (lost capture, blur, reset, stop).
@@ -412,7 +403,7 @@ let releaseTouch: (() => void) | null = null;
 function attachTouch(target: HTMLElement, machine: Machine) {
   releaseTouch?.();
   releaseTouch = null;
-  if (machine !== 'x4pro' && machine !== 'picco') return;
+  if (machine === 'x3' || machine === 'x4') return;
   let active: number | null = null, frame = 0, last: [number, number] = [0, 0];
   releaseTouch = () => {
     if (frame) cancelAnimationFrame(frame);
@@ -455,17 +446,13 @@ function deviceKeyboard(event: KeyboardEvent) {
   const name = keyboardKey(session.machine, event.code);
   if (!name) return;
   const owner = `keyboard:${event.code}`;
-  // A release belongs to its press, even after focus or modifiers change.
-  if (event.type === 'keyup') {
-    if (held.get(name)?.has(owner)) { event.preventDefault(); press(name, owner, false); }
-    return;
-  }
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || dialogOpen()) return;
   const target = event.target as HTMLElement;
   // Typing in a field and the SD card panel keep their keys, and a control
   // reached with Tab keeps Enter.
   if (target.closest('input, textarea, select, .sd, [role=dialog]')) return;
-  if (name === 'Confirm' && keyboardFocus && target.closest('button, a[href], summary, [role=tab], [role=button]')) return;
+  const enter = event.code === 'Enter' || event.code === 'NumpadEnter';
+  if (enter && keyboardFocus && target.closest('button, a[href], summary, [role=tab], [role=button]')) return;
   if (session.state !== 'running') return;
   event.preventDefault();
   if (!event.repeat) press(name, owner, true);
@@ -932,8 +919,8 @@ async function onDrop(files: FileRef[], x: number, y: number) {
   if (target === 'sd') {
     await sdRun(() => sdUpload(files.map((file) => file.ref)));
   } else if (target === 'firmware') {
-    if (files.length !== 1 || !/\.(bin|xota)$/i.test(files[0].name)) {
-      status('Drop one firmware file: a .bin, or an X4 Pro .xota update.');
+    if (files.length !== 1 || (files[0].name.includes('.') && !/\.(bin|xota)$/i.test(files[0].name))) {
+      status('Drop one ESP firmware image or an X4 Pro .xota update.');
       return;
     }
     await useFirmware(api.useFirmware(files[0].ref));
@@ -1017,7 +1004,7 @@ export async function boot(backend: Backend) {
     choose: () => void chooseFirmware(),
     recent: (path) => { if (session.state === 'idle' && !pending) void useFirmware(api.recentFirmware(path)); },
     device: async (device) => { if (await save({ device }) && firmware) void start(); },
-    panel: async (panel) => { if (await save({ panel }) && firmware) void start(); },
+    panel: async (panel) => { if (await save(panel === 'ssd1677' || panel === 'ssd2677' ? { stickyPanel: panel } : { panel }) && firmware) void start(); },
     option: (option, on) => void save({ [option]: on }),
     wifiMode: async (wifiMode) => {
       if (await save({ wifiMode }) && wifiMode === 'bridge' && api.bridge) await manageBridge(button('flash'));
@@ -1056,7 +1043,7 @@ export async function boot(backend: Backend) {
   watchPixelRatio();
 
   document.addEventListener('keydown', deviceKeyboard);
-  document.addEventListener('keyup', deviceKeyboard);
+  document.addEventListener('keyup', event => releaseKeyboardKey(event, held, press), true);
   window.addEventListener('blur', releaseAll);
 
   button('sd').addEventListener('click', () => void cardMenu());

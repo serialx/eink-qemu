@@ -86,7 +86,12 @@ static void esp32s3_clock_update(ESP32S3ClockState *s)
         }
         cpu->cost_cpu_hz = hz;
         if (cpu->cost_clock_scaling) {
-            queue_tb_flush(s->cpus[i]);
+            /* Only retain variants for the three PLL rates and 40 MHz. */
+            if (!s->cache_clock_rates ||
+                (source != ESP32S3_CLK_SEL_PLL && hz != 40000000)) {
+                queue_tb_flush(s->cpus[i]);
+            }
+            /* Break chains so the next TB picks up the new clock rate. */
             cpu_interrupt(s->cpus[i], CPU_INTERRUPT_EXITTB);
         }
     }
@@ -115,12 +120,24 @@ static uint32_t esp32s3_clock_get_ext_dev_enc_dec_ctrl(ESP32S3ClockState *s)
     return s->sys_ext_dev_enc_dec_ctrl;
 }
 
+static void esp32s3_spi_clocks(ESP32S3ClockState *s)
+{
+    qemu_set_irq(s->spi_gate[0], !(s->perip_clk_en0 & BIT(6)));
+    qemu_set_irq(s->spi_gate[1], !(s->perip_clk_en0 & BIT(16)));
+    qemu_set_irq(s->spi_reset[0], !!(s->perip_rst_en0 & BIT(6)));
+    qemu_set_irq(s->spi_reset[1], !!(s->perip_rst_en0 & BIT(16)));
+}
+
 static uint64_t esp32s3_clock_read(void *opaque, hwaddr addr, unsigned int size)
 {
     ESP32S3ClockState *s = ESP32S3_CLOCK(opaque);
     uint64_t r = 0;
 
     switch(addr) {
+        case A_SYSTEM_PERIP_CLK_EN0:
+            return s->perip_clk_en0;
+        case A_SYSTEM_PERIP_RST_EN0:
+            return s->perip_rst_en0;
         case A_SYSTEM_CORE_1_CONTROL_0_REG:
             r = s->core1_control;
             break;
@@ -163,6 +180,14 @@ static void esp32s3_clock_write(void *opaque, hwaddr addr, uint64_t value,
     ESP32S3ClockState *s = ESP32S3_CLOCK(opaque);
 
     switch(addr) {
+        case A_SYSTEM_PERIP_CLK_EN0:
+            s->perip_clk_en0 = value;
+            esp32s3_spi_clocks(s);
+            break;
+        case A_SYSTEM_PERIP_RST_EN0:
+            s->perip_rst_en0 = value;
+            esp32s3_spi_clocks(s);
+            break;
         case A_SYSTEM_CORE_1_CONTROL_0_REG:
             if ((value & 4) && !(s->core1_control & 4) && s->cpus[1]) {
                 cpu_reset(s->cpus[1]);
@@ -213,6 +238,9 @@ static const MemoryRegionOps esp32s3_clock_ops = {
 static void esp32s3_clock_reset_hold(Object *obj, ResetType type)
 {
     ESP32S3ClockState *s = ESP32S3_CLOCK(obj);
+    s->perip_clk_en0 = BIT(6) | BIT(16);
+    s->perip_rst_en0 = 0;
+    esp32s3_spi_clocks(s);
     s->core1_control = 4;
     for (unsigned i = 0; i < ARRAY_SIZE(s->cpus); i++) {
         esp32s3_clock_set_cpu_stall(s, i, false);
@@ -253,11 +281,19 @@ static void esp32s3_clock_init(Object *obj)
                           TYPE_ESP32S3_CLOCK, A_SYSTEM_COMB_PVT_ERR_HVT_SITE3 + sizeof(uint32_t));
     sysbus_init_mmio(sbd, &s->iomem);
 
+    qdev_init_gpio_out_named(DEVICE(obj), s->spi_gate, "spi-gate", 2);
+    qdev_init_gpio_out_named(DEVICE(obj), s->spi_reset, "spi-reset", 2);
+
     /* Initialize the output IRQ lines used to manually trigger interrupts */
     for (uint64_t i = 0; i < ESP32S3_SYSTEM_CPU_INTR_COUNT; i++) {
         sysbus_init_irq(sbd, &s->irqs[i]);
     }
 }
+
+static const Property esp32s3_clock_properties[] = {
+    DEFINE_PROP_BOOL("cache-clock-rates", ESP32S3ClockState, cache_clock_rates,
+                     false),
+};
 
 static void esp32s3_clock_class_init(ObjectClass *klass, const void *data)
 {
@@ -267,6 +303,7 @@ static void esp32s3_clock_class_init(ObjectClass *klass, const void *data)
 
     rc->phases.hold = esp32s3_clock_reset_hold;
     dc->realize = esp32s3_clock_realize;
+    device_class_set_props(dc, esp32s3_clock_properties);
 
     esp32s3_clock->get_ext_dev_enc_dec_ctrl = esp32s3_clock_get_ext_dev_enc_dec_ctrl;
 }

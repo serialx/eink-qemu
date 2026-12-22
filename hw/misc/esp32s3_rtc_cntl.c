@@ -51,6 +51,17 @@ static void esp32s3_rtc_update_clk(Esp32s3RtcCntlState* s);
 #define EXT_WAKEUP1_LV      BIT(31)     /* 1: any selected pad high, 0: all low */
 #define EXT_WAKEUP1_SEL     0x3fffff
 #define EXT_WAKEUP1_STATUS_CLR BIT(22)
+#define R_RTC_PWC           0x88
+#define RTC_FORCE_HOLD      BIT(21)
+#define R_DIG_ISO           0x94
+#define DIG_FORCE_HOLD      BIT(15)
+#define DIG_FORCE_UNHOLD    BIT(14)
+#define DIG_AUTOHOLD_EN     BIT(11)
+#define DIG_AUTOHOLD_CLR    BIT(10)
+#define DIG_AUTOHOLD        BIT(9)
+#define R_RTC_PAD_HOLD      0xd8
+#define R_DIG_PAD_HOLD      0xdc
+#define DIG_PADS_MASK       0x0fffffe0u
 #define R_DIG_PWC           0x90
 #define DIG_WRAP_PD_EN      BIT(31)
 /* RTC IO block (soc/rtc_io_reg.h) */
@@ -58,6 +69,28 @@ static void esp32s3_rtc_update_clk(Esp32s3RtcCntlState* s);
 #define RTCIO_GPIO_IN_SHIFT 10
 #define RTCIO_EXT_WAKEUP0   0xDC        /* SEL: EXT0 pad in bits 31:27 */
 #define PADS_MASK           ((1u << ESP32S3_RTC_PAD_COUNT) - 1)
+
+/* TRM 6.9 maps digital hold bits 5..27 to GPIO26..48. */
+static void esp32s3_rtc_hold(Esp32s3RtcCntlState *s)
+{
+    uint32_t rtc = s->rtc_pwc & RTC_FORCE_HOLD ? PADS_MASK : s->rtc_hold;
+    uint32_t dig = s->dig_hold;
+
+    if ((s->dig_iso & DIG_AUTOHOLD) ||
+        ((s->dig_iso & DIG_FORCE_HOLD) && !(s->dig_iso & DIG_FORCE_UNHOLD))) {
+        dig = DIG_PADS_MASK;
+    }
+    uint64_t hold = rtc | ((uint64_t)dig << 21);
+    uint64_t changed = hold ^ s->pad_hold;
+
+    s->pad_hold = hold;
+    while (changed) {
+        int pin = ctz64(changed);
+
+        qemu_set_irq(s->hold[pin], (hold >> pin) & 1);
+        changed &= changed - 1;
+    }
+}
 
 static uint32_t esp32s3_rtc_wake_ena(Esp32s3RtcCntlState *s)
 {
@@ -133,6 +166,13 @@ static void esp32s3_rtc_start_sleep(Esp32s3RtcCntlState *s)
     bool timer = (ena & WAKE_TIMER) && (s->slp_timer[1] & SLP_TIMER1_ALARM_EN);
     uint32_t awake;
 
+    if (deep) {
+        if (s->dig_iso & DIG_AUTOHOLD_EN) {
+            s->dig_iso |= DIG_AUTOHOLD;
+            esp32s3_rtc_hold(s);
+        }
+        qemu_irq_pulse(s->digital_power_down);
+    }
     s->sleeping = true;
     qemu_set_irq(s->sleep_state, 1);
     s->sleep_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -234,6 +274,10 @@ static uint64_t esp32s3_rtc_cntl_read(void *opaque, hwaddr addr, unsigned int si
     Esp32s3RtcCntlState *s = ESP32S3_RTC_CNTL(opaque);
     uint64_t r = 0;
     switch (addr) {
+    case R_RTC_PWC:          r = s->rtc_pwc; break;
+    case R_DIG_ISO:          r = s->dig_iso; break;
+    case R_RTC_PAD_HOLD:     r = s->rtc_hold; break;
+    case R_DIG_PAD_HOLD:     r = s->dig_hold; break;
     case R_DIG_PWC:          r = s->dig_pwc; break;
     case R_SLP_TIMER0:       r = s->slp_timer[0]; break;
     case R_SLP_TIMER1:       r = s->slp_timer[1]; break;
@@ -298,6 +342,23 @@ static void esp32s3_rtc_cntl_write(void *opaque, hwaddr addr, uint64_t value,
 {
     Esp32s3RtcCntlState *s = ESP32S3_RTC_CNTL(opaque);
     switch (addr) {
+    case R_RTC_PWC:
+        s->rtc_pwc = value;
+        esp32s3_rtc_hold(s);
+        break;
+    case R_DIG_ISO:
+        s->dig_iso = (value & ~(DIG_AUTOHOLD_CLR | DIG_AUTOHOLD)) |
+                     ((value & DIG_AUTOHOLD_CLR) ? 0 : s->dig_iso & DIG_AUTOHOLD);
+        esp32s3_rtc_hold(s);
+        break;
+    case R_RTC_PAD_HOLD:
+        s->rtc_hold = value & PADS_MASK;
+        esp32s3_rtc_hold(s);
+        break;
+    case R_DIG_PAD_HOLD:
+        s->dig_hold = value & DIG_PADS_MASK;
+        esp32s3_rtc_hold(s);
+        break;
     case R_DIG_PWC:      s->dig_pwc = value; break;
     case R_SLP_TIMER0:   s->slp_timer[0] = value; break;
     case R_SLP_TIMER1:   s->slp_timer[1] = value; break;
@@ -440,6 +501,27 @@ static void esp32s3_rtc_cntl_reset_hold(Object *obj, ResetType type)
     timer_del(&s->sleep_timer);
 }
 
+/* The retention domain stays powered through a digital reset or deep sleep. */
+void esp32s3_rtc_cntl_power_loss(Esp32s3RtcCntlState *s)
+{
+    device_cold_reset(DEVICE(s));
+    memset(s->scratch_reg, 0, sizeof(s->scratch_reg));
+    memset(s->slp_timer, 0, sizeof(s->slp_timer));
+    s->wakeup_state_reg = 0;
+    s->options0_reg = 0;
+    s->sw_cpu_stall_reg = 0;
+    s->time_reg = 0;
+    s->int_ena = 0;
+    qemu_irq_lower(s->irq);
+    for (int i = 0; i < ESP32S3_CPU_COUNT; i++) {
+        s->stat_vector_sel[i] = true;
+    }
+    s->rtc_slowclk = ESP32_SLOW_CLK_RC;
+    s->rtc_fastclk = ESP32_FAST_CLK_8M;
+    s->soc_clk = ESP32_SOC_CLK_XTAL;
+    esp32s3_rtc_update_clk(s);
+}
+
 /*
  * The SoC resets the RTC domain itself (it is not in the reset tree): called
  * from its reset handler for every system reset. An external reset (QEMU
@@ -454,6 +536,9 @@ void esp32s3_rtc_cntl_boot(Esp32s3RtcCntlState *s, bool power_on, bool digital)
         for (int i = 0; i < ESP32S3_CPU_COUNT; ++i) {
             s->reset_cause[i] = ESP32_POWERON_RESET;
         }
+        s->rtc_hold = s->dig_hold = s->rtc_pwc = 0;
+        s->dig_iso = DIG_FORCE_UNHOLD | BIT(12);
+        esp32s3_rtc_hold(s);
         s->wakeup_cause = 0;
         s->ext_wakeup_conf = 0;
         s->ext_wakeup1 = 0;
@@ -491,7 +576,10 @@ static void esp32s3_rtc_cntl_init(Object *obj)
                           "misc.esp32s3.rtcio", ESP32S3_RTCIO_SIZE);
     sysbus_init_mmio(sbd, &s->rtcio_iomem);
     sysbus_init_irq(sbd, &s->irq);
+    qdev_init_gpio_out_named(DEVICE(sbd), s->hold, "hold", ARRAY_SIZE(s->hold));
     qdev_init_gpio_out_named(DEVICE(sbd), &s->sleep_state, "sleep", 1);
+    qdev_init_gpio_out_named(DEVICE(sbd), &s->digital_power_down,
+                             "digital-power-down", 1);
     qdev_init_gpio_out_named(DEVICE(sbd), &s->dig_reset_req, ESP32S3_RTC_DIG_RESET_GPIO, 1);
     qdev_init_gpio_out_named(DEVICE(sbd), &s->cpu_reset_req[0], ESP32S3_RTC_CPU_RESET_GPIO, ESP32S3_CPU_COUNT);
     qdev_init_gpio_out_named(DEVICE(sbd), &s->cpu_stall_req[0], ESP32S3_RTC_CPU_STALL_GPIO, ESP32S3_CPU_COUNT);

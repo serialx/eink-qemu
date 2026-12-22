@@ -1,5 +1,6 @@
 system_ss.add(files('hid.c'))
 system_ss.add(when: 'CONFIG_ADB', if_true: files('adb.c', 'adb-mouse.c', 'adb-kbd.c'))
+system_ss.add(when: 'CONFIG_GSLX680', if_true: files('gslx680.c'))
 system_ss.add(when: 'CONFIG_GT911', if_true: files('gt911.c'))
 system_ss.add(when: 'CONFIG_TMA525C', if_true: files('tma525c.c'))
 system_ss.add(when: 'CONFIG_PCKBD', if_true: files('pckbd.c'))

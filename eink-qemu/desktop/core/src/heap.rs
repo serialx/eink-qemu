@@ -479,7 +479,7 @@ impl Elf {
         Some(if sha.iter().any(|&b| b != 0) { sha == self.sha256 } else { desc[APP_DESC_TEXT] == ours[APP_DESC_TEXT] })
     }
 
-    /// Why allocations cannot be recorded for `flash` (a 16 MiB image) with
+    /// Why allocations cannot be recorded for `flash` with
     /// this ELF, or None: one of its app partitions must be this ELF's.
     pub fn trace_problem(&self, flash: &[u8]) -> Option<String> {
         if let Some(problem) = &self.untraceable {

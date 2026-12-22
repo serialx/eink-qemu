@@ -184,6 +184,10 @@ button.setup-chip { padding: 4px 10px 4px 5px; gap: 10px; max-width: 380px; text
   border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface); color: var(--text);
   box-shadow: 0 18px 40px -12px rgba(12,10,9,.28), 0 2px 6px rgba(12,10,9,.06);
 }
+@media (min-width: 961px) {
+  .setup-card { max-height: calc(100dvh - 80px); overflow-y: auto; overscroll-behavior: contain; }
+  .setup-card > * { flex-shrink: 0; }
+}
 .setup-card:focus { outline: none; }
 .setup-card[hidden], .setup-card [hidden] { display: none !important; }
 .setup-file { display: flex; gap: 12px; align-items: flex-start; }
@@ -279,3 +283,35 @@ button.toggle[aria-pressed="true"]:hover:enabled { background: var(--brand-tint)
 .card-recent button { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .card-recent[hidden] { display: none; }
+
+/* The board edges share the bezel's coordinate system and scroll with it.
+   Its padding reserves the controls when Fit measures the screen. */
+.bezel:has(> #keys:not(:empty)) {
+  position: relative; flex-shrink: 0; min-height: 204px; padding-right: 88px; padding-bottom: 46px;
+}
+.bezel:has(> #keys[data-machine="eego_a4"]:not(:empty)) { padding-top: 46px; padding-right: 70px; }
+.bezel > #keys { position: absolute; inset: 0; display: block; padding: 0; pointer-events: none; }
+.bezel > #keys button {
+  pointer-events: auto; position: absolute; padding: 4px 6px; min-height: 40px;
+  font-size: 12px; user-select: none; -webkit-touch-callout: none;
+}
+.bezel > #keys button[data-edge="right"] { right: 6px; width: 76px; }
+.bezel > #keys[data-machine="eego_a4"] button[data-edge="right"] { width: 58px; }
+.bezel > #keys [data-edge="top"] { top: 3px; left: 73%; transform: translateX(-50%); }
+.bezel > #keys [data-edge="front"] { bottom: 3px; left: calc(50% - 30px); transform: translateX(-50%); }
+.bezel > #keys button:is([data-edge="top"], [data-edge="front"]) { flex-direction: row; gap: 6px; }
+.bezel > #keys [data-edge="right"][data-key="Power"] { top: max(4px, 12% - 22px); }
+.bezel > #keys [data-key="Up"] { top: max(56px, 26% - 22px); }
+.bezel > #keys [data-key="Down"] { top: max(108px, 37% - 22px, 26% + 30px); }
+.bezel > #keys[data-machine="eego_a4"] [data-key="Up"] { top: max(50px, 17% - 22px); }
+.bezel > #keys[data-machine="eego_a4"] [data-key="Down"] { top: max(102px, 31% - 22px, 17% + 30px); }
+.bezel > #keys button[data-edge="bottom"] {
+  left: 20%; transform: translateX(-50%); bottom: 3px; min-width: 0; flex-direction: row;
+  gap: 6px; border: 0; box-shadow: none; background: transparent; color: #484742; font-size: 11px;
+}
+.bezel > #keys button[data-edge="bottom"]::before {
+  content: ''; width: 7px; height: 7px; border-radius: 50%; background: #484742; box-shadow: 0 0 0 2px #bbb9af;
+}
+.bezel > #keys button[data-edge="bottom"]::after { display: none; }
+#setup-devices { flex-wrap: wrap; }
+#screen:has(> canvas) { display: block; width: auto; aspect-ratio: auto; padding: 0; }

@@ -3,6 +3,7 @@
 Optional integration: set CROSSPOINT_RELEASE_APP and CROSSPOINT_REFERENCE_FLASH.
 """
 import hashlib
+import json
 from importlib import import_module
 import os
 from pathlib import Path
@@ -47,6 +48,16 @@ class MkflashTest(unittest.TestCase):
         struct.pack_into('<H', data, 12, chip)
         return bytes(data) + b'app payload'
 
+    def test_vendor_without_filename_hint(self):
+        for data, board in [(b'EEGOREADER-A4\0airpage.eegoread.cn\0', 'eego_a4'),
+                            (b'eegoread_firmware\0', 'eego_a4'), (b'reterminal_template\0', 'sticky')]:
+            app = self.app(9).ljust(80, b'\0') + data.ljust(32, b'\0')
+            image = mkflash.make_flash(self.write('firmware', app))
+            if board == 'sticky':
+                self.assertEqual(len(image), 32 << 20)
+            else:
+                self.assertEqual(mkflash.image_record(image)[0], board)
+
     def crosspoint_app(self):
         # CrossPoint's X3 build holds its NVS namespace and key as C strings.
         return self.app(5) + b'cphw\0dev_det\0'
@@ -56,6 +67,15 @@ class MkflashTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         return path
+
+    def test_device_cases(self):
+        cases = json.loads(Path(__file__).with_name('device-cases.json').read_text())
+        for name, c3, s3 in cases['names']:
+            for prefix in cases['prefixes']:
+                path = prefix + name + '.bin'
+                self.assertEqual(mkflash.device(path, 5), c3, path)
+                self.assertEqual(mkflash.device(path, 9), s3, path)
+                self.assertEqual(mkflash.device(path, 9, 0x1000001), 'sticky', path)
 
     def test_partition_reference(self):
         # SHA256 of CrossPoint 1.6.5 .pio/build/default/partitions.bin, which
@@ -143,6 +163,18 @@ class MkflashTest(unittest.TestCase):
         expanded = mkflash.make_flash(self.write('merged.bin', merged), 'picco')
         self.assertEqual(expanded[:len(merged)], merged)
         self.assertEqual(expanded[len(merged):], b'\xff' * (mkflash.FLASH_SIZE - len(merged)))
+
+    def test_dump_record_must_match_readable_chip(self):
+        image = bytearray(mkflash.make_flash(self.write('app.bin', self.app(5))))
+        record = b'eink-qemu machine=x4pro\n'
+        image[0x8c00:0x8c00 + len(record)] = record
+        with self.assertRaisesRegex(ValueError, 'x4pro does not take an ESP32-C3 image'):
+            mkflash.make_flash(self.write('flash.bin', image))
+        self.assertEqual(mkflash.make_flash(self.write('flash.bin', image), 'x4'), image)
+        for magic, chip in [(0, 5), (0xe9, 0x105)]:
+            image[0] = magic
+            struct.pack_into('<H', image, 12, chip)
+            self.assertEqual(mkflash.make_flash(self.write('flash.bin', image)), image)
 
     def test_pass_through(self):
         data = bytes(range(256)) * (mkflash.FLASH_SIZE // 256)

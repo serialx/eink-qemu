@@ -45,12 +45,17 @@ typedef struct ESP32S3ClockState {
     MemoryRegion iomem;
 
     /* Registers for clocks configuration and frequency dividers */
+    uint32_t perip_clk_en0;
+    uint32_t perip_rst_en0;
+    qemu_irq spi_gate[2];
+    qemu_irq spi_reset[2];
     uint32_t cpuperconf;
     uint32_t sysclk;
     CPUState *cpus[2];
     uint32_t cpu_hz;
     uint32_t core1_control;
     bool rtc_stalled[2];
+    bool cache_clock_rates;
     uint32_t bt_lpck_div_int;
     uint32_t bt_lpck_div_frac;
 

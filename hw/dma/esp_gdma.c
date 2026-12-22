@@ -18,6 +18,7 @@
 #include "hw/core/qdev-properties-system.h"
 #include "qemu/error-report.h"
 
+#define GDMA_DRAM_END 0x3fd00000
 #define GDMA_WARNING 0
 #define GDMA_DEBUG   0
 
@@ -148,6 +149,10 @@ static void esp_gdma_reset_fifo(DmaConfigState* s)
  */
 static bool esp_gdma_read_descr(ESPGdmaState *s, uint32_t addr, GdmaLinkedList* out)
 {
+    /* Only internal RAM can contain descriptors (S3 TRM 3.4.6). */
+    if (addr < ESP_GDMA_RAM_ADDR || addr > GDMA_DRAM_END - sizeof(*out)) {
+        return false;
+    }
     MemTxResult res = dma_memory_read(&s->dma_as, addr, out, sizeof(GdmaLinkedList), MEMTXATTRS_UNSPECIFIED);
     return res == MEMTX_OK;
 }
@@ -360,74 +365,43 @@ bool esp_gdma_read_channel(ESPGdmaState *s, uint32_t chan, uint8_t* buffer, uint
         return false;
     }
 
-    /* Store the current number of bytes written to `buffer` parameter */
-    uint32_t consumed = 0;
-    bool exit_loop = false;
-    bool error = false;
+    /* Each node must consume at least one byte, even with owner checks off. */
+    for (uint32_t consumed = 0; consumed < size; ) {
+        uint32_t len = MIN(out_list.config.length, size - consumed);
 
-    while (!exit_loop && !error) {
-        /* Calculate the number of bytes to read from the OUT channel */
-        const uint32_t remaining = size - consumed;
-        const uint32_t min = MIN(out_list.config.length, remaining);
-
-        valid = esp_gdma_read_guest(s, out_list.buf_addr, buffer + consumed, min);
-        if (!valid) {
-            esp_gdma_set_status(&state->int_state, R_GDMA_INTERRUPT_OUT_DSCR_ERR_MASK);
-            error = true;
-            break;
+        if (!len || !esp_gdma_read_guest(s, out_list.buf_addr,
+                                         buffer + consumed, len)) {
+            goto desc_error;
         }
-        consumed += min;
-
-        if (consumed == size) {
-            exit_loop = true;
-        }
-
-        /* If we reached the end of the TX descriptor, we can jump to the next buffer */
-        if (min == out_list.config.length) {
-
-            /* Before jumping to the next node, clear the owner bit if needed */
+        consumed += len;
+        if (len == out_list.config.length) {
             if (clear_out) {
                 out_list.config.owner = 0;
-
-                /* Write back the modified descriptor, should always be valid */
-                valid = esp_gdma_write_descr(s, out_addr, &out_list);
-                assert(valid);
+                if (!esp_gdma_write_descr(s, out_addr, &out_list)) {
+                    goto desc_error;
+                }
             }
-
-            const bool eof_bit = out_list.config.suc_eof;
-
-            /* Retrieve the next node  while updating the virtual guest address */
+            if (out_list.config.suc_eof) {
+                esp_gdma_set_status(&state->int_state,
+                                    R_GDMA_INTERRUPT_OUT_EOF_MASK |
+                                    R_GDMA_INTERRUPT_OUT_TOTAL_EOF_MASK);
+            }
             out_addr = out_list.next_addr;
-            valid = esp_gdma_next_list_node(s, chan, ESP_GDMA_OUT_IDX, &out_list);
-
-            /* Only check the valid flag and the owner if we don't have to exit the loop*/
-            if ( !exit_loop && (!valid || (owner_check_out && !out_list.config.owner)) ) {
-                esp_gdma_set_status(&state->int_state, R_GDMA_INTERRUPT_OUT_DSCR_ERR_MASK);
-                error = true;
-            }
-
-            /* If the EOF bit was set, the real controller doesn't stop the transfer, it simply
-             * sets the status accordingly (and generates an interrupt if enabled) */
-            if (eof_bit) {
-                esp_gdma_set_status(&state->int_state, R_GDMA_INTERRUPT_OUT_EOF_MASK |
-                                                       R_GDMA_INTERRUPT_OUT_TOTAL_EOF_MASK);
+            if (consumed == size) {
+                esp_gdma_push_descriptor(s, chan, ESP_GDMA_OUT_IDX, out_addr);
+            } else if (!esp_gdma_next_list_node(s, chan, ESP_GDMA_OUT_IDX,
+                                                &out_list) ||
+                       (owner_check_out && !out_list.config.owner)) {
+                goto desc_error;
             }
         }
     }
+    esp_gdma_set_status(&state->int_state, R_GDMA_INTERRUPT_OUT_DONE_MASK);
+    return true;
 
-    /* Check if all the bytes were sent successfully */
-    if (exit_loop && consumed != size) {
-        /* TODO: which error should be triggered ?*/
-        esp_gdma_set_status(&state->int_state, R_GDMA_INTERRUPT_OUT_DSCR_ERR_MASK);
-        error = true;
-    }
-
-    if (!error) {
-        /* Set the transfer as completed. EOF should have already been triggered within the loop */
-        esp_gdma_set_status(&state->int_state, R_GDMA_INTERRUPT_OUT_DONE_MASK);
-    }
-
-    return !error;
+desc_error:
+    esp_gdma_set_status(&state->int_state, R_GDMA_INTERRUPT_OUT_DSCR_ERR_MASK);
+    return false;
 }
 
 
@@ -465,100 +439,42 @@ bool esp_gdma_write_channel(ESPGdmaState *s, uint32_t chan, uint8_t* buffer, uin
         return false;
     }
 
-    /* Clear the number of bytes written to the "in" buffer and the owner */
-    in_list.config.length = 0;
+    /* As on TX, the request size bounds the number of descriptor visits. */
+    for (uint32_t consumed = 0; consumed < size; ) {
+        uint32_t len = MIN(in_list.config.size, size - consumed);
 
-    uint32_t consumed = 0;
-    bool exit_loop = false;
-    bool error = false;
-
-    while (!exit_loop && !error) {
-
-        /* Calculate the number of bytes to write to the in channel */
-        const uint32_t remaining = size - consumed;
-        const uint32_t min = MIN(in_list.config.size, remaining);
-
-        /* Perform the actual copy, the in buffer address will always be at the beginning because the data
-         * to write to it are contiguous (`buffer` parameter) */
-        valid = esp_gdma_write_guest(s, in_list.buf_addr, buffer + consumed, min);
-        if (!valid) {
-            esp_gdma_set_status(&state->int_state, R_GDMA_INTERRUPT_IN_DSCR_ERR_MASK);
-            error = true;
+        if (!len || !esp_gdma_write_guest(s, in_list.buf_addr,
+                                          buffer + consumed, len)) {
+            goto desc_error;
         }
-
-        /* Update the number of bytes written to the "in" buffer */
-        in_list.config.length += min;
-        consumed += min;
-
-        if (size == consumed) {
-            exit_loop = true;
-        }
-
-        /* If we reached the end of the "node", go to the next one */
-        if (in_list.config.size == in_list.config.length) {
-            /* Clear the owner bit, set the length to the maximum bytes readable */
-            in_list.config.owner = 0;
-
-            /* During peripheral-to-memory transfers, the eof bit is only used to set a status bit, and generate
-             * an interrupt if enabled. If we still have bytes to send, we won't stop the transfer.
-             * In all cases, reset this bit as it must be only set at the end of the buffer. */
-            if (in_list.config.suc_eof) {
-                in_list.config.suc_eof = 0;
-                esp_gdma_set_status(&state->int_state, R_GDMA_INTERRUPT_IN_SUC_EOF_MASK);
-            }
-
-            /* Write back the IN node to guest RAM */
-            valid = esp_gdma_write_descr(s, in_addr, &in_list);
-            assert(valid);
-
-            /* Get the next virtual address before replacing the current list node content */
-            const uint32_t next_addr = in_list.next_addr;
-
-            /* Even if we have to exit the loop, we still have to push the next address to the descriptors stack */
-            if (exit_loop) {
-                esp_gdma_push_descriptor(s, chan, ESP_GDMA_IN_IDX, next_addr);
-                break;
-            }
-
-            /* In the case where the transfer is finished, we should still fetch the next node,
-             * but we should not override the current in_list variable as it is used outside the loop
-             * to reset the owner and update the suc_eof flag */
-            valid = esp_gdma_next_list_node(s, chan, ESP_GDMA_IN_IDX, &in_list);
-
-            if (!valid || (owner_check_in && !in_list.config.owner)) {
-                /* Check the validity of the next node if we have to continue the loop (transfer finished) */
-                esp_gdma_set_status(&state->int_state, R_GDMA_INTERRUPT_IN_DSCR_ERR_MASK);
-                error = true;
-            } else {
-                /* Continue the loop normally, next RX descriptor set to current */
-                in_list.config.length = 0;
-
-                /* Update the current in guest address */
-                in_addr = next_addr;
-            }
-        }
-    }
-
-    if (!error) {
-        /* In all cases (error or not), let's set the End-of-list in the receiver */
-        in_list.config.suc_eof = 1;
+        consumed += len;
+        in_list.config.length = len;
         in_list.config.owner = 0;
-
-        valid = esp_gdma_write_descr(s, in_addr, &in_list);
-        assert(valid);
-
-        /* And store the EOF RX descriptor GUEST address in the correct register.
-         * This can be used in the ISR to know which buffer has just been processed. */
-        state->suc_eof_desc_addr = in_addr;
-
-        /* The peripheral ended this receive transaction, even if its last
-         * descriptor had room left. EOF is produced by hardware on RX. */
-        esp_gdma_set_status(&state->int_state,
-                            R_GDMA_INTERRUPT_IN_DONE_MASK |
-                            R_GDMA_INTERRUPT_IN_SUC_EOF_MASK);
+        in_list.config.suc_eof = consumed == size;
+        if (!esp_gdma_write_descr(s, in_addr, &in_list)) {
+            goto desc_error;
+        }
+        if (consumed == size) {
+            if (len == in_list.config.size) {
+                esp_gdma_push_descriptor(s, chan, ESP_GDMA_IN_IDX,
+                                         in_list.next_addr);
+            }
+            break;
+        }
+        in_addr = in_list.next_addr;
+        if (!esp_gdma_next_list_node(s, chan, ESP_GDMA_IN_IDX, &in_list) ||
+            (owner_check_in && !in_list.config.owner)) {
+            goto desc_error;
+        }
     }
+    state->suc_eof_desc_addr = in_addr;
+    esp_gdma_set_status(&state->int_state, R_GDMA_INTERRUPT_IN_DONE_MASK |
+                        R_GDMA_INTERRUPT_IN_SUC_EOF_MASK);
+    return true;
 
-    return !error;
+desc_error:
+    esp_gdma_set_status(&state->int_state, R_GDMA_INTERRUPT_IN_DSCR_ERR_MASK);
+    return false;
 }
 
 
@@ -673,21 +589,41 @@ static void esp_gdma_check_and_start_mem_transfer(ESPGdmaState *s, uint32_t chan
             return;
         }
 
-        while (!exit_loop && !error) {
+        /* A synchronous copy cannot walk more nodes than fit in both lists. */
+        unsigned budget = 2 * (GDMA_DRAM_END - ESP_GDMA_RAM_ADDR) /
+                          sizeof(GdmaLinkedList);
 
-            /* Calculate the number of bytes to send to the in channel */
-            const uint32_t min = MIN(in_list.config.size, out_list.config.length);
+        while (!exit_loop && !error) {
+            uint32_t available = in_list.config.size - in_list.config.length;
+            uint32_t min = MIN(available, remaining - consumed);
+
+            if (!min || !budget) {
+                if (!available || !budget) {
+                    esp_gdma_set_status(&state_in->int_state,
+                                        R_GDMA_INTERRUPT_IN_DSCR_ERR_MASK);
+                }
+                if (remaining == consumed || !budget) {
+                    esp_gdma_set_status(&state_out->int_state,
+                                        R_GDMA_INTERRUPT_OUT_DSCR_ERR_MASK);
+                }
+                error = true;
+                break;
+            }
+
+            budget--;
 
             /* Perform the actual copy, for the same reasons as stated above, use the error boolean */
             valid = esp_gdma_read_guest(s, out_list.buf_addr + consumed, tmp_buffer, min);
             if (!valid) {
                 esp_gdma_set_status(&state_out->int_state, R_GDMA_INTERRUPT_OUT_DSCR_ERR_MASK);
                 error = true;
+                break;
             }
             valid = esp_gdma_write_guest(s, in_list.buf_addr + in_list.config.length, tmp_buffer, min);
             if (!valid) {
                 esp_gdma_set_status(&state_in->int_state, R_GDMA_INTERRUPT_IN_DSCR_ERR_MASK);
                 error = true;
+                break;
             }
 
             /* Update the number of bytes written to the "in" buffer */
@@ -701,9 +637,12 @@ static void esp_gdma_check_and_start_mem_transfer(ESPGdmaState *s, uint32_t chan
                 /* Before jumping to the next node, clear the owner bit */
                 if (clear_out) {
                     out_list.config.owner = 0;
-                    /* Write back the modified descriptor, should always be valid */
-                    valid = esp_gdma_write_descr(s, out_addr, &out_list);
-                    assert(valid);
+                    if (!esp_gdma_write_descr(s, out_addr, &out_list)) {
+                        esp_gdma_set_status(&state_out->int_state,
+                                            R_GDMA_INTERRUPT_OUT_DSCR_ERR_MASK);
+                        error = true;
+                        break;
+                    }
                 }
                 exit_loop = out_list.config.suc_eof ? true : false;
 
@@ -729,8 +668,12 @@ static void esp_gdma_check_and_start_mem_transfer(ESPGdmaState *s, uint32_t chan
                 in_list.config.owner = 0;
 
                 /* Write back the IN node to guest RAM */
-                valid = esp_gdma_write_descr(s, in_addr, &in_list);
-                assert(valid);
+                if (!esp_gdma_write_descr(s, in_addr, &in_list)) {
+                    esp_gdma_set_status(&state_in->int_state,
+                                        R_GDMA_INTERRUPT_IN_DSCR_ERR_MASK);
+                    error = true;
+                    break;
+                }
 
                 /* Check that we do have more "in" buffers, if that's not the case, raise an error..
                  * TODO: Check if the behavior is the same as Peripheral-to-Memory transfers, where
@@ -775,8 +718,12 @@ static void esp_gdma_check_and_start_mem_transfer(ESPGdmaState *s, uint32_t chan
             in_list.config.owner = 0;
 
             /* Write back the previous changes */
-            valid = esp_gdma_write_descr(s, in_addr, &in_list);
-            assert(valid);
+            if (!esp_gdma_write_descr(s, in_addr, &in_list)) {
+                esp_gdma_set_status(&state_in->int_state,
+                                    R_GDMA_INTERRUPT_IN_DSCR_ERR_MASK);
+                g_free(tmp_buffer);
+                return;
+            }
 
             /* And store the EOF RX descriptor GUEST address in the correct register.
              * This can be used in the ISR to know which buffer has just been processed. */

@@ -350,15 +350,35 @@ fn stage(card: &Path, puts: &[String]) -> Result<Vec<Value>, String> {
     Ok(staged)
 }
 
+pub fn warn_machine(firmware: &Path, machine: Option<&str>, flash: &Flash) {
+    let Some(machine) = machine else { return };
+    let path = flash.app.as_deref().unwrap_or(firmware);
+    let chip = eink_core::firmware::Chip::from_id(flash.chip).unwrap();
+    let record = flash::image_record(&flash.image);
+    let hint = record.machine.filter(|&m| m != machine).or_else(|| chip.filename_device(path));
+    if let Some(hint) = hint.filter(|&hint| hint != machine) {
+        eprintln!("warning: {} suggests {hint}, using --machine {machine}", path.display());
+    }
+}
+
 pub fn prepare(args: &RunArgs, firmware: &Path, dir: PathBuf) -> Result<Prepared, String> {
     if !firmware.exists() {
         return Err(format!("{} does not exist", firmware.display()));
     }
-    let flash = flash::make_flash_with(firmware, args.machine.as_deref(), args.partitions.as_deref())
+    let flash = flash::make_flash_seeded(firmware, args.machine.as_deref(), args.partitions.as_deref(), !args.no_seed)
         .map_err(|e| format!("{}: {e}", firmware.display()))?;
+    warn_machine(firmware, args.machine.as_deref(), &flash);
+    let wifi = eink_core::session::image_wifi(&flash.image, args.wifi, true)?;
+    if flash::image_record(&flash.image).offline {
+        eprintln!("{}", eink_core::session::OFFLINE_NOTICE);
+    }
     let panel = match (flash.machine.as_str(), args.panel.as_deref()) {
+        ("sticky", None) => "ssd1677",
+        ("sticky", Some(panel @ ("ssd1677" | "ssd2677"))) => panel,
+        ("sticky", _) => return Err("sticky requires --panel ssd1677 or ssd2677".into()),
+        (_, Some("ssd2677")) => return Err("--panel ssd2677 requires sticky".into()),
         ("x4", panel) => panel.unwrap_or("ssd1677"),
-        (_, Some("ssd1677")) => return Err("--panel ssd1677 requires the x4 machine".into()),
+        (_, Some("ssd1677")) => return Err("--panel ssd1677 requires the x4 machine or sticky".into()),
         ("x4pro", panel) => panel.unwrap_or("uc8279-68"),
         _ => "",
     };
@@ -404,13 +424,13 @@ pub fn prepare(args: &RunArgs, firmware: &Path, dir: PathBuf) -> Result<Prepared
     let options = StartOptions {
         machine: flash.machine.clone(),
         panel: panel.into(),
-        wifi: args.wifi,
+        wifi,
         wifi_mode: args.wifi_mode,
         turbo: args.turbo,
         ghosting: args.ghosting,
         animate: Some(args.animate),
         power_hold_ms: args.power_hold,
-        console: Some(args.console.clone()),
+        console: Some(args.console.clone().unwrap_or_else(|| eink_core::session::default_console(&flash.machine).into())),
         extra,
     };
     Ok(Prepared { dir, firmware: firmware.to_path_buf(), flash, elf, elf_note, trace, card, card_info, qemu, guest_clock, options, card_lock })

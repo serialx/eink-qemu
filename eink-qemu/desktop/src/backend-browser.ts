@@ -7,9 +7,11 @@
    The page owns the card image while the emulator is not running; the
    runtime iframe owns it (MEMFS /sd.img) from boot until the stop snapshot
    returns it. Explorer operations go to whichever owns it. */
+import globalA4 from '../../profiles/eego-global.json' with { type: 'json' };
+import china from '../../profiles/eego-china.json' with { type: 'json' };
 import type { AttachHandlers, Backend, DropHandlers, FileRef, Screen } from './backend';
 import { firmwareStore, type KeptFirmware } from './firmware-store';
-import { deviceOf } from './devices';
+import { devicesOf, selectedDevice, machines as MACHINES, screenSize, shortNames } from './devices';
 import { forwardKeyboard } from './keyboard';
 import {
   AppError, type CardInfo, type FirmwareInfo, type MadeCard, type SdListing, type SessionInfo,
@@ -17,10 +19,7 @@ import {
 } from './types';
 
 const params = new URLSearchParams(location.search);
-const MACHINES: Machine[] = ['x3', 'x4', 'x4pro', 'picco'];
 const deviceOverride = MACHINES.find((device) => device === params.get('device'));
-const PANELS: Settings['panel'][] = ['uc8279-68', 'uc8179'];
-const shortNames: Record<Machine, string> = { x3: 'X3', x4: 'X4', x4pro: 'X4 Pro', picco: 'BOOX Picco' };
 const MiB = 1024 ** 2;
 const notSupported = (what: string) => Promise.reject(new AppError('ENOTSUP', `${what} is not available in the browser.`));
 const errorMessage = (error: unknown) => (error as Error)?.message ?? String(error);
@@ -51,11 +50,14 @@ function saveBlob(bytes: Uint8Array, name: string) {
 
 /* Settings: the URL first (?device= ?panel= ?wifi=off ?ghosting=0 ?turbo=0),
    then what this browser saved, then the defaults. */
-const KEYS = { device: 'eink-qemu-device', panel: 'eink-qemu-panel', wifi: 'eink-qemu-wifi', ghosting: 'eink-qemu-ghosting', turbo: 'eink-qemu-turbo' };
+const KEYS = { device: 'eink-qemu-device', panel: 'eink-qemu-panel', stickyPanel: 'eink-qemu-sticky-panel', wifi: 'eink-qemu-wifi', ghosting: 'eink-qemu-ghosting', turbo: 'eink-qemu-turbo' };
 const saved = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 function loadSettings(): Settings {
   const device = params.get('device') ?? saved(KEYS.device);
-  const panel = params.get('panel') ?? saved(KEYS.panel);
+  const legacy = saved(KEYS.panel);
+  const requested = params.get('panel');
+  const panel = requested?.startsWith('uc') ? requested : legacy;
+  const stickyPanel = params.get('stickyPanel') ?? (requested?.startsWith('ssd') ? requested : saved(KEYS.stickyPanel) ?? legacy);
   const on = (name: 'wifi' | 'ghosting' | 'turbo') => {
     const given = params.get(name);
     if (given !== null) return given !== '0' && given !== 'off';
@@ -64,7 +66,8 @@ function loadSettings(): Settings {
   };
   return {
     device: device === 'auto' || MACHINES.includes(device as Machine) ? device as Settings['device'] : 'auto',
-    panel: PANELS.includes(panel as Settings['panel']) ? panel as Settings['panel'] : 'uc8279-68',
+    panel: panel === 'uc8179' ? panel : 'uc8279-68',
+    stickyPanel: stickyPanel === 'ssd2677' ? stickyPanel : 'ssd1677',
     wifi: on('wifi'), wifiMode: 'nat', ghosting: on('ghosting'), turbo: on('turbo'),
     firmware: null, card: null, elf: null, elfAuto: false,
   };
@@ -145,13 +148,13 @@ const HEAD = 0xe0000 + 0x100;   // through the Picco app partition's descriptor
 function describeFirmware(name: string, size: number, head: Uint8Array, modified: number | null): FirmwareInfo {
   const chipOf = (at: number) => ({ 5: 'ESP32-C3', 9: 'ESP32-S3' } as const)[head[at + 12] | (head[at + 13] << 8)] ?? null;
   let chip: FirmwareInfo['chip'] = null;
-  if (size === 0x1000000) chip = head[12] === 5 ? 'ESP32-C3' : 'ESP32-S3';
+  if (size === 0x1000000 || size === 0x2000000) chip = head[12] === 5 ? 'ESP32-C3' : 'ESP32-S3';
   else if (head[0] === 0xe9 && head.length >= 14) chip = chipOf(0);
   else if (XOTA.isXota(head) || /\.xota$/i.test(name)) chip = 'ESP32-S3';
   if (!chip) throw new AppError('EINVAL', 'This file is not an ESP32-C3 or ESP32-S3 firmware image.');
   let version: string | null = null, project: string | null = null;
   // esp_app_desc_t follows the image header and the first segment header.
-  for (const at of [32, 0x10000 + 32, 0xe0000 + 32]) {
+  for (const at of [32, 0x10000 + 32, 0x90000 + 32, 0xe0000 + 32]) {
     if (at + 80 > head.length) continue;
     if (head[at] !== 0x32 || head[at + 1] !== 0x54 || head[at + 2] !== 0xcd || head[at + 3] !== 0xab) continue;
     const text = (from: number) => {
@@ -173,8 +176,14 @@ async function useFile(file: File, keep = true): Promise<Setup> {
   const head = new Uint8Array(await file.slice(0, HEAD).arrayBuffer());
   const info = { ...describeFirmware(file.name, file.size, head, file.lastModified || null), path: keptId(file) };
   const remembered = recent.find((r) => r.id === info.path)?.device;
-  settings.device = deviceOverride ?? deviceOf(info.chip, file.name, remembered) ?? 'auto';
-  firmware = { source: { kind: 'file', file }, info, bytes: null };
+  const saved = remembered && remembered !== 'auto' && devicesOf(info.chip).includes(remembered) ? remembered : 'auto';
+  const choice = deviceOverride ?? saved;
+  // China firmware has no distinctive descriptor. Its identifying strings
+  // can be anywhere in the app, beyond the metadata preview.
+  const bytes = choice === 'auto' && info.chip === 'ESP32-S3' && file.size <= 16 * MiB
+    ? new Uint8Array(await file.arrayBuffer()) : null;
+  settings.device = selectedDevice(choice, info, bytes ?? head) ?? 'auto';
+  firmware = { source: { kind: 'file', file }, info, bytes };
   if (keep) {
     // The list changes now; the copy is kept in the background.
     const entry: KeptFirmware = { id: info.path, name: file.name, size: file.size, modified: info.modified, device: settings.device, used: Date.now() };
@@ -196,7 +205,7 @@ class FrameScreen implements Screen {
   height: number;
   readonly ownPointer = true;
   constructor(machine: Machine, resized: () => void) {
-    [this.width, this.height] = machine === 'x3' ? [528, 792] : [480, 800];
+    [this.width, this.height] = screenSize(machine);
     this.el = document.createElement('iframe');
     this.el.width = String(this.width);
     this.el.height = String(this.height);
@@ -611,7 +620,7 @@ export const browser: Backend = {
         const bytes = await fetchBytes(flash);
         const name = flash.split('/').pop() || flash;
         firmware = { source: { kind: 'url', url: flash }, info: describeFirmware(name, bytes.length, bytes.subarray(0, HEAD), null), bytes };
-        settings.device = deviceOverride ?? deviceOf(firmware.info.chip, name) ?? 'auto';
+        settings.device = selectedDevice(deviceOverride ?? 'auto', firmware.info, bytes) ?? 'auto';
       } catch (error) { problems.push(`Firmware: ${errorMessage(error)}`); }
     } else if (recent.length) {
       // The firmware last chosen in this browser, ready for Start.
@@ -637,7 +646,7 @@ export const browser: Backend = {
       firmwareStore.device(id, device).catch(() => {});
     }
     try {
-      for (const key of ['device', 'panel', 'wifi', 'ghosting', 'turbo'] as const) {
+      for (const key of ['device', 'panel', 'stickyPanel', 'wifi', 'ghosting', 'turbo'] as const) {
         if (!(key in patch)) continue;
         const value = settings[key];
         localStorage.setItem(KEYS[key], typeof value === 'boolean' ? (value ? '1' : '0') : value);
@@ -647,7 +656,7 @@ export const browser: Backend = {
   },
 
   async pickFirmware() {
-    const [file] = await pick(inputs.firmware, '.bin,.xota');
+    const [file] = await pick(inputs.firmware, '');
     return file ? useFile(file) : null;
   },
   useFirmware: async (ref) => useFile(await fileOf(ref)),
@@ -662,7 +671,7 @@ export const browser: Backend = {
   },
   setup: async () => setupOf(),
   async readFirmware() {
-    if (!firmware) throw new AppError('ENOENT', 'Choose a firmware .bin, an X4 Pro .xota update, or a 16 MiB flash dump.');
+    if (!firmware) throw new AppError('ENOENT', 'Choose a firmware .bin, an X4 Pro .xota update, or a 16 or 32 MiB flash dump.');
     if (!firmware.bytes) {
       const source = firmware.source;
       firmware.bytes = source.kind === 'url' ? await fetchBytes(source.url)
@@ -688,7 +697,9 @@ export const browser: Backend = {
     // The flash goes over whole, so its buffer must hold nothing else.
     const bytes = flash.byteOffset === 0 && flash.byteLength === flash.buffer.byteLength ? flash : flash.slice();
     const sd = image.byteOffset === 0 && image.byteLength === image.buffer.byteLength ? image : image.slice();
+    const profile = machine === 'eego_a4' ? FlashImage.a4Profile(bytes, globalA4, china) : null;
     bootData = {
+      touchMap: profile?.touch_map, machineOptions: profile?.machine_options,
       type: 'boot', machine, panel: options.panel, flash: bytes.buffer, sd: sd.buffer, rom: rom.buffer,
       wifi: options.wifi, turbo: options.turbo, ghosting: options.ghosting,
     };

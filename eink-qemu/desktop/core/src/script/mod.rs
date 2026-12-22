@@ -1126,6 +1126,8 @@ impl Runner {
         match &step.kind {
             Kind::Ready { timeout } => {
                 let limit = timeout.unwrap_or(self.opts.ready_timeout);
+                let guest_limit = self.session.guest_quiet_s();
+                let mut guest_quiet = readiness::GuestQuiet::default();
                 let started = Instant::now();
                 loop {
                     let readiness = &mut self.readiness;
@@ -1147,7 +1149,18 @@ impl Runner {
                         .flatten();
                     // A device in deep sleep is not ready, whatever its last boot
                     // decided: it is ready again after its next boot.
-                    let verdict = match self.readiness.verdict(quiet, self.opts.ready_quiet, now) {
+                    let previous = screen.previous_update.map(|t| t.duration_since(self.events.started).as_secs_f64());
+                    let mut needed = self.opts.ready_quiet;
+                    if let Some(limit) = guest_limit {
+                        if quiet.is_none() {
+                            guest_quiet = readiness::GuestQuiet::default();
+                        } else if let Some(ms) = self.clock.now_ms().await {
+                            if guest_quiet.settled(screen.updates, ms, limit) {
+                                needed = 0.0;
+                            }
+                        }
+                    }
+                    let verdict = match self.readiness.verdict_with_previous(quiet, previous, needed, now) {
                         Verdict::Ready(_) if asleep => Verdict::Waiting,
                         verdict => verdict,
                     };
@@ -1570,7 +1583,7 @@ impl Runner {
 
     fn touch_panel(&self) -> Result<(u32, u32), Failure> {
         let machine = self.machine();
-        if machine != "x4pro" && machine != "picco" {
+        if !has_touch(&machine) {
             return Err(Failure::new(format!("the {machine} has no touchscreen; use press")));
         }
         let fb = self.session.screen().ok_or_else(|| Failure::new("no screen yet; put ready before touching"))?;
@@ -1640,6 +1653,10 @@ impl Runner {
     }
 }
 
+fn has_touch(machine: &str) -> bool {
+    matches!(machine, "x4pro" | "picco" | "eego_a4" | "sticky")
+}
+
 /// Check steps against the board before running them: keys it has, a
 /// touchscreen for touch and swipe, --trace for trace steps, and each
 /// trace-stop after its trace-start.
@@ -1650,8 +1667,8 @@ pub fn validate(steps: &[Step], machine: &str, traced: bool) -> Result<(), Strin
                 Kind::Press { key, .. } => {
                     key_path(machine, key).map_err(|e| format!("`{}`: {e}", step.text))?;
                 }
-                Kind::Touch { .. } | Kind::Swipe { .. } if machine != "x4pro" && machine != "picco" => {
-                    return Err(format!("`{}`: the {machine} has no touchscreen (the X4 Pro and the Picco do); use press", step.text));
+                Kind::Touch { .. } | Kind::Swipe { .. } if !has_touch(machine) => {
+                    return Err(format!("`{}`: the {machine} has no touchscreen; use press", step.text));
                 }
                 Kind::TraceStart { .. } | Kind::TraceStop { .. } if !traced => {
                     return Err(format!("`{}`: allocation traces need --trace (and the firmware's ELF)", step.text));
@@ -1674,6 +1691,8 @@ pub fn key_path(machine: &str, key: &str) -> Result<(String, String), String> {
     let (object, keys): (&str, &[&str]) = match machine {
         "x3" | "x4" => ("x3-keys", &["back", "confirm", "left", "right", "up", "down", "power"]),
         "x4pro" => ("x4pro-keys", &["up", "down", "power", "home"]),
+        "eego_a4" => ("eego_a4-keys", &["up", "down", "power", "home"]),
+        "sticky" => ("sticky-keys", &["up", "down", "power"]),
         "picco" => ("picco-keys", &["up", "down", "power"]),
         other => return Err(format!("unknown board {other:?}")),
     };
@@ -1681,7 +1700,8 @@ pub fn key_path(machine: &str, key: &str) -> Result<(String, String), String> {
         return Err(format!("the {machine} has no {key:?} key; its keys are {}", keys.join(", ")));
     }
     if key == "home" {
-        return Ok(("/machine/gt911".into(), "home".into()));
+        let touch = if machine == "eego_a4" { "/machine/gslx680" } else { "/machine/gt911" };
+        return Ok((touch.into(), "home".into()));
     }
     Ok((format!("/machine/{object}"), key.to_string()))
 }
@@ -1779,6 +1799,15 @@ mod tests {
     fn keys_by_board() {
         assert_eq!(key_path("x3", "confirm").unwrap(), ("/machine/x3-keys".into(), "confirm".into()));
         assert_eq!(key_path("x4pro", "home").unwrap().0, "/machine/gt911");
+        assert_eq!(key_path("eego_a4", "home").unwrap().0, "/machine/gslx680");
+        assert!(key_path("sticky", "home").is_err());
+        for board in ["eego_a4", "sticky"] {
+            for key in ["up", "down", "power"] {
+                assert_eq!(key_path(board, key).unwrap().0, format!("/machine/{board}-keys"));
+            }
+            let steps = steps::parse(&["touch:20,50".into(), "swipe:up".into()]).unwrap();
+            validate(&steps, board, false).unwrap();
+        }
         assert!(key_path("x4pro", "back").unwrap_err().contains("up, down, power, home"));
     }
 

@@ -173,6 +173,7 @@ struct SDState {
 
     int32_t state;    /* current card state, one of SDCardStates */
     uint32_t vhs;
+    bool spi_crc_enabled;
     bool wp_switch;
     unsigned long *wp_group_bmap;
     int32_t wp_group_bits;
@@ -746,13 +747,13 @@ static const uint8_t sd_tuning_block_pattern4[64] = {
     0xbb, 0xff, 0xf7, 0xff,     0xf7, 0x7f, 0x7b, 0xde
 };
 
-static int sd_req_crc_validate(SDRequest *req)
+static bool sd_bad_command_crc(const SDRequest *req)
 {
     uint8_t buffer[5];
+
     buffer[0] = 0x40 | req->cmd;
     stl_be_p(&buffer[1], req->arg);
-    return 0;
-    return sd_crc7(buffer, 5) != req->crc;  /* TODO */
+    return (sd_crc7(buffer, sizeof(buffer)) & 0x7f) != req->crc;
 }
 
 static size_t sd_response_size(SDState *sd, sd_rsp_type_t rtype)
@@ -932,6 +933,7 @@ static void sd_reset(DeviceState *dev)
     sect = sd_addr_to_wpnum(size) + 1;
 
     sd->state = sd_idle_state;
+    sd->spi_crc_enabled = false;
 
     /* card registers */
     sd->rca = sd_is_emmc(sd) ? 0x0001 : 0x0000;
@@ -1060,10 +1062,29 @@ static const VMStateDescription emmc_extcsd_vmstate = {
     },
 };
 
+static bool sd_spi_crc_needed(void *opaque)
+{
+    SDState *sd = opaque;
+
+    return sd->spi_crc_enabled;
+}
+
+static const VMStateDescription sd_spi_crc_vmstate = {
+    .name = "sd-card/spi-crc",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = sd_spi_crc_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(spi_crc_enabled, SDState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static int sd_vmstate_pre_load(void *opaque)
 {
     SDState *sd = opaque;
 
+    sd->spi_crc_enabled = false;
     /* If the OCR state is not included (prior versions, or not
      * needed), then the OCR must be set as powered up. If the OCR state
      * is included, this will be replaced by the state restore.
@@ -1107,6 +1128,7 @@ static const VMStateDescription sd_vmstate = {
     },
     .subsections = (const VMStateDescription * const []) {
         &sd_ocr_vmstate,
+        &sd_spi_crc_vmstate,
         &emmc_extcsd_vmstate,
         &emmc_rpmb_vmstate,
         NULL
@@ -2221,6 +2243,7 @@ static sd_rsp_type_t spi_cmd_READ_OCR(SDState *sd, SDRequest req)
 /* CMD59 */
 static sd_rsp_type_t spi_cmd_CRC_ON_OFF(SDState *sd, SDRequest req)
 {
+    sd->spi_crc_enabled = req.arg & 1;
     return sd_r1;
 }
 
@@ -2503,7 +2526,7 @@ static size_t sd_do_command(SDState *sd, SDRequest *req,
         goto send_response;
     }
 
-    if (sd_req_crc_validate(req)) {
+    if (sd_is_spi(sd) && sd->spi_crc_enabled && sd_bad_command_crc(req)) {
         sd->card_status |= COM_CRC_ERROR;
         rtype = sd_illegal;
         goto send_response;
@@ -2593,6 +2616,11 @@ send_response:
         sd->data_offset = 0;
         /* fall-through */
     case sd_illegal:
+        if (sd_is_spi(sd)) {
+            /* SPI reports command errors in this R1, not the next reply. */
+            sd_response_r1_make(sd, response);
+            sd->card_status &= ~(ILLEGAL_COMMAND | COM_CRC_ERROR);
+        }
         break;
     default:
         g_assert_not_reached();
