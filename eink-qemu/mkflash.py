@@ -37,16 +37,22 @@ def flash_size(machine):
 
 
 def device(path, chip, length=0):
-    tokens = {t.lower() for t in re.split("[^a-zA-Z0-9]+", Path(path).name)}
     if length > FLASH_SIZE:
         return "sticky"
+    return filename_device(path, chip) or CHIPS[chip][0]
+
+
+def filename_device(path, chip):
+    tokens = {t.lower() for t in re.split("[^a-zA-Z0-9]+", Path(path).name)}
     if chip == 5:
-        return "x4" if "x4" in tokens and "x3" not in tokens else "x3"
+        return "x3" if "x3" in tokens else "x4" if "x4" in tokens else None
     if "picco" in tokens:
         return "picco"
     if "sticky" in tokens:
         return "sticky"
-    return "eego_a4" if {"eego", "eegoread"} & tokens else "x4pro"
+    if {"eego", "eegoread"} & tokens:
+        return "eego_a4"
+    return "x4pro" if "x4pro" in tokens else None
 
 
 def detect_chip(data, machine=None):
@@ -395,6 +401,11 @@ def main():
     args = parser.parse_args()
     try:
         image = make_flash(args.source, args.machine, args.partitions, seed=not args.no_seed)
+        if args.machine:
+            path = build_files(args.source)[0] if args.source.is_dir() else args.source
+            hint = filename_device(path, 5 if args.machine in ("x3", "x4") else 9)
+            if hint and hint != args.machine:
+                print(f"warning: {path.name} suggests {hint}, using --machine {args.machine}", file=sys.stderr)
         args.output.write_bytes(image)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"mkflash: {exc}\n")

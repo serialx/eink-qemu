@@ -132,6 +132,27 @@ class Cli(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertRegex(result.stderr, 'incomplete.*Download it again')
 
+    def test_explicit_machine_warns_only_on_conflicting_filename(self):
+        out = self.tmp / 'out.bin'
+        for chip, name, board, hint in [
+            (9, 'crosspoint-2.1.0-eego_a4', 'sticky', 'eego_a4'),
+            (9, 'reterminal_sticky_1_2_0', 'eego_a4', 'sticky'),
+            (5, 'X3', 'x4', 'x3'), (9, 'firmware', 'picco', None), (9, 'picco', 'picco', None),
+        ]:
+            source = self.tmp / (name + '.bin')
+            source.write_bytes(app_image(chip))
+            for cmd in ([CLI, 'flash'], [sys.executable, ROOT / 'eink-qemu/mkflash.py']):
+                result = subprocess.run([*cmd, source, out, '--machine', board], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(out.stat().st_size, (32 if board == 'sticky' else 16) << 20)
+                if hint:
+                    self.assertIn(f'suggests {hint}, using --machine {board}', result.stderr)
+                else:
+                    self.assertNotIn('suggests', result.stderr)
+        source = self.tmp / 'crosspoint-2.1.0-eego_a4.bin'
+        result = cli('run', str(source), '--machine', 'sticky', '--panel', 'uc8179', '--out', str(self.tmp / 'run'))
+        self.assertIn('suggests eego_a4, using --machine sticky', result.stderr)
+
     def test_incomplete_segments_before_padding(self):
         from importlib import import_module
         mkflash = import_module('eink-qemu.mkflash')

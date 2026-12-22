@@ -33,15 +33,22 @@ impl Chip {
         if let Some(device) = devices.iter().find(|&&d| Some(d) == remembered) {
             return device;
         }
+        self.filename_device(path).unwrap_or(devices[0])
+    }
+
+    /// A missing hint should never cause a warning about a default device.
+    pub fn filename_device(self, path: &Path) -> Option<&'static str> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let tokens: Vec<_> = name.split(|c: char| !c.is_ascii_alphanumeric()).collect();
         let has = |token: &str| tokens.iter().any(|t| t.eq_ignore_ascii_case(token));
         match self {
-            Self::C3 if has("x4") && !has("x3") => "x4",
-            Self::S3 if has("picco") => "picco",
-            Self::S3 if has("sticky") => "sticky",
-            Self::S3 if has("eego") || has("eegoread") => "eego_a4",
-            _ => devices[0],
+            Self::C3 if has("x3") => Some("x3"),
+            Self::C3 if has("x4") => Some("x4"),
+            Self::S3 if has("picco") => Some("picco"),
+            Self::S3 if has("sticky") => Some("sticky"),
+            Self::S3 if has("eego") || has("eegoread") => Some("eego_a4"),
+            Self::S3 if has("x4pro") => Some("x4pro"),
+            _ => None,
         }
     }
 
