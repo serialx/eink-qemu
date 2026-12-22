@@ -1649,6 +1649,7 @@ static void sticky_machine_class_init(ObjectClass *oc, const void *data)
     static GlobalProperty globals[] = {
         { "ssd1677", "waveform-drive", "true" },
         { "bq27220", "design-cap-mah", "750" },
+        { "bq27220", "sticky-profile", "true" },
         { "x4pro-keys", "power-boot-ms", "3000" },
         { "x4pro-keys", "defer-boot-keys", "true" },
         { "gt911", "coords-at-byte0", "true" },

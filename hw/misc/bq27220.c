@@ -12,7 +12,9 @@
  * (0030). The data-memory window MACControl (0x3E) / MACData (0x40) /
  * MACDataSum (0x60) handles control replies and the gas gauging profile
  * (TI SLUUBD4A). Profile bytes are RAM, including the
- * big-endian Learned FCC and Design Capacity. Version numbers are synthetic.
+ * big-endian Learned FCC and Design Capacity. The sticky-profile property
+ * initializes charge thresholds for an installed battery. Version numbers
+ * are synthetic.
  * The X3 retains its original word-only protocol via legacy-word-access.
  * The "charging" input selects a fixed positive current while the board
  * charger is active. Otherwise current-ma describes the battery load.
@@ -56,9 +58,15 @@ OBJECT_DECLARE_SIMPLE_TYPE(BQ27220State, BQ27220)
 #define OPSTATUS_INITCOMP BIT(5)
 #define CONTROL_SNOOZE BIT(3)
 
-#define DM_BASE         0x9000
-#define DM_LEARNED_FCC  0x929D
-#define DM_DESIGN_CAP   0x929F
+#define DM_BASE            0x9000
+#define DM_TAPER_CURRENT   0x9201
+#define DM_FC_CLEAR_RSOC   0x928D
+#define DM_LEARNED_FCC     0x929D
+#define DM_DESIGN_CAP      0x929F
+#define DM_CHARGE_TERM_V   0x92A5
+#define DM_EDV0            0x92B4
+#define DM_EDV1            0x92B7
+#define DM_EDV2            0x92BA
 
 struct BQ27220State {
     I2CSlave parent_obj;
@@ -68,6 +76,7 @@ struct BQ27220State {
     bool charging;
     uint32_t soc;
     uint32_t design_cap;
+    bool sticky_profile;
     uint8_t dm[0x400];
     uint16_t control_status;
     bool response_moved;
@@ -376,10 +385,20 @@ static void bq27220_realize(DeviceState *dev, Error **errp)
 
     stw_be_p(s->dm + (DM_LEARNED_FCC - DM_BASE), s->design_cap);
     stw_be_p(s->dm + (DM_DESIGN_CAP - DM_BASE), s->design_cap);
+    /* An in-use Sticky keeps the gauge powered across ESP32 resets. */
+    if (s->sticky_profile) {
+        stw_be_p(s->dm + (DM_TAPER_CURRENT - DM_BASE), 600);
+        s->dm[DM_FC_CLEAR_RSOC - DM_BASE] = 99;
+        stw_be_p(s->dm + (DM_CHARGE_TERM_V - DM_BASE), 100);
+        stw_be_p(s->dm + (DM_EDV0 - DM_BASE), 2999);
+        stw_be_p(s->dm + (DM_EDV1 - DM_BASE), 3340);
+        stw_be_p(s->dm + (DM_EDV2 - DM_BASE), 3409);
+    }
 }
 
 static const Property bq27220_properties[] = {
     DEFINE_PROP_BOOL("legacy-word-access", BQ27220State, legacy, false),
+    DEFINE_PROP_BOOL("sticky-profile", BQ27220State, sticky_profile, false),
     DEFINE_PROP_UINT32("voltage-mv", BQ27220State, voltage_mv, 3900),
     DEFINE_PROP_INT32("current-ma", BQ27220State, current_ma, -80),
     DEFINE_PROP_UINT32("soc", BQ27220State, soc, 80),

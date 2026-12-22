@@ -303,6 +303,35 @@ class X3Gauge(import_module('eink-qemu.tests.test_x4_boot').C3PanelFixture):
 class StickyGauge(SensorBus):
     machine = 'sticky'
     flash_size = 32 << 20
+    send = Gauge.send
+    word = Gauge.word
+
+    def test_in_use_profile(self):
+        def read_dm(address, size=2):
+            self.send(0x3e, address)
+            return int.from_bytes(self.transfer(0x55, [0x40], size), 'big')
+
+        self.assertEqual(self.word(0x2c), 80)
+        self.assertEqual(self.word(0x10), 600)
+        self.assertEqual(self.word(0x12), 750)
+        self.send(0, 0x0414)
+        self.send(0, 0x3672)
+        self.assertEqual(read_dm(0x928d, 1), 99)
+        for address, value in ((0x9201, 600), (0x92a5, 100), (0x92b4, 2999),
+                               (0x92b7, 3340), (0x92ba, 3409)):
+            self.assertEqual(read_dm(address), value, hex(address))
+
+        # The gauge stays on battery power even if the ESP32 resets.
+        self.send(0, 0x90)
+        data = bytes.fromhex('01 92 02 59')
+        self.transfer(0x55, b'\x3e' + data)
+        self.transfer(0x55, [0x60, ~sum(data) & 255, 6])
+        self.send(0, 0x91)
+        self.qmp('system_reset')
+        self.send(0, 0x0414)
+        self.send(0, 0x3672)
+        self.assertEqual(read_dm(0x9201), 601)
+        self.assertEqual(self.word(0x2c), 80)
 
     def test_charge_current(self):
         def current():
