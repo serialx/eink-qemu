@@ -1027,6 +1027,10 @@ static void esp32s3_machine_init(MachineState *machine)
         }
     }
 
+    if (sticky) {
+        sysbus_create_simple("misc.esp32s3.apb-backup", 0x6001a000, NULL);
+    }
+
     {
         DeviceState *ble = qdev_new("misc.esp32s3.ble");
 
