@@ -146,3 +146,14 @@ class StickyRoutes(boot.StockBootHarness):
         self.qmp('query-status')
         self.assertEqual(self.read(0x60008038) & 63, 5)
         self.assertFalse(self.read(GPIO + 0x3c) & (1 << 10))
+
+    def test_detached_hardware_ss_does_not_become_gpio(self):
+        self.write(GPIO + 0x28, CS)
+        self.write(GPIO + 0x0c, CS)
+        self.write(GPIO + 0x24, CS)
+        self.write(SPI2 + 0x20, 0x3f)
+        # U0RTS is a separate IO_MUX function, disconnected from GPIO_OUT.
+        self.write(MUX + 4 * 16, 0x2200)
+        before = self.read(GPIO + 0x3c) & CS
+        self.write(GPIO + 8, CS)
+        self.assertEqual(self.read(GPIO + 0x3c) & CS, before)
