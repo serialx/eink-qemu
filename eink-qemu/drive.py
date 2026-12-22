@@ -12,7 +12,7 @@ The command-line tool (eink-qemu/cli, eink-qemu/desktop/cli/README.md) does
 this and more: waits on the log and the screen, heaps, comparisons."""
 import os, socket, subprocess, sys, time
 from mkflash import device, flash_size
-from touchmap import touch_map
+from touchmap import launch_options
 
 here = os.path.dirname(os.path.abspath(__file__))
 img, sd, log, steps = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
@@ -49,7 +49,7 @@ if turbo:
                                          text=True).splitlines())
 overrides = os.environ.get("QEMU_EXTRA", "").split()
 if machine == "eego_a4":
-    mapping = touch_map(img + ".run", overrides)
+    machine_args, mapping = launch_options(img + ".run", overrides)
     if mapping:
         extra.extend(["-global", f"gslx680.touch-map={mapping}"])
 sleep = "off" if turbo else "on"

@@ -63,16 +63,19 @@ class PanelLaunchers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'flash.bin'
             path.write_bytes(image)
-            self.assertEqual(touchmap.touch_map(path, []), 'linear')
-            self.assertFalse(touchmap.touch_map(path, ['-global', 'gslx680.touch-map=fitted']))
+            self.assertEqual(touchmap.launch_options(path, []), ('eego_a4,gauge=adc', 'linear'))
+            self.assertEqual(touchmap.launch_options(path, ['-machine', 'gauge=cw2015,frontlight=off']),
+                             ('eego_a4', 'linear'))
+            self.assertEqual(touchmap.launch_options(path, ['-global', 'gslx680.touch-map=fitted']),
+                             ('eego_a4,gauge=adc', None))
             struct.pack_into('<I', image, 0xf000, 2)
             struct.pack_into('<I', image, 0xf01c, zlib.crc32(image[0xf000:0xf004], 0xffffffff))
             path.write_bytes(image)
-            self.assertFalse(touchmap.touch_map(path, []))
+            self.assertEqual(touchmap.launch_options(path, []), ('eego_a4', None))
             image[0x780000:0x780000 + len(markers)] = markers
             image[0x780050:0x780070] = b'eegoread_firmware'.ljust(32, b'\0')
             path.write_bytes(image)
-            self.assertEqual(touchmap.touch_map(path, []), 'five-point')
+            self.assertEqual(touchmap.launch_options(path, []), ('eego_a4', 'five-point'))
 
     def test_a4_and_sticky_native_launchers(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -121,7 +124,7 @@ with open(os.environ['RECORD'], 'w') as log:
                         subprocess.run(cmd, env=env, check=True, timeout=10)
                         first, *commands = record.read_text().splitlines()
                         args = json.loads(first)
-                        machine = 'sticky,panel=ssd2677' if board == 'sticky' else board
+                        machine = 'sticky,panel=ssd2677' if board == 'sticky' else 'eego_a4,gauge=adc'
                         self.assertEqual(args[args.index('-machine') + 1], machine)
                         self.assertEqual(args[args.index('-serial') + 1], 'chardev:cdc' if board == 'sticky' else 'null')
                         self.assertIn('shift=0,sleep=off', args)
