@@ -3,6 +3,7 @@
 Optional integration: set CROSSPOINT_RELEASE_APP and CROSSPOINT_REFERENCE_FLASH.
 """
 import hashlib
+import json
 from importlib import import_module
 import os
 from pathlib import Path
@@ -56,6 +57,15 @@ class MkflashTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         return path
+
+    def test_device_cases(self):
+        cases = json.loads(Path(__file__).with_name('device-cases.json').read_text())
+        for name, c3, s3 in cases['names']:
+            for prefix in cases['prefixes']:
+                path = prefix + name + '.bin'
+                self.assertEqual(mkflash.device(path, 5), c3, path)
+                self.assertEqual(mkflash.device(path, 9), s3, path)
+                self.assertEqual(mkflash.device(path, 9, 0x1000001), 'sticky', path)
 
     def test_partition_reference(self):
         # SHA256 of CrossPoint 1.6.5 .pio/build/default/partitions.bin, which
