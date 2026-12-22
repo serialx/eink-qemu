@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import '../wasm/web/flash-image.js';
 import { readFileSync } from 'node:fs';
-import { deviceOf, devicesOf, selectedDevice, screenSize, panelFor } from '../desktop/src/devices.ts';
+import { deviceOf, devicesOf, selectedDevice, screenSize, panelFor, linkedPanel } from '../desktop/src/devices.ts';
 
 test('shared Rust/TypeScript matrix: filename, folder and remembered-choice cases', () => {
   const cases = JSON.parse(readFileSync(new URL('./device-cases.json', import.meta.url)));
@@ -77,6 +77,15 @@ test('large S3 images suggest Sticky and explicit choices survive detection', ()
   assert.equal(deviceOf('ESP32-S3', 'image.bin', undefined, 0x1000001), 'sticky');
   assert.equal(deviceOf('ESP32-S3', 'sticky.bin', 'eego_a4', 0x2000000), 'eego_a4');
   assert.equal(selectedDevice('auto', { chip: 'ESP32-S3', name: 'dump.bin', size: 0x2000000 }), 'sticky');
+});
+
+test('a panel link changes only the reader identified from the file', () => {
+  const machine = selectedDevice('auto', { chip: 'ESP32-S3', name: 'book-x4c.bin', size: 64 });
+  assert.deepEqual(linkedPanel(machine, 'ssd1677'), { x4cPanel: 'ssd1677' });
+  assert.deepEqual(linkedPanel(machine, 'uc8179'), { x4cPanel: 'uc8179' });
+  assert.deepEqual(linkedPanel('x4pro', 'uc8179'), { panel: 'uc8179' });
+  assert.deepEqual(linkedPanel('sticky', 'ssd2677'), { stickyPanel: 'ssd2677' });
+  assert.deepEqual(linkedPanel('x4pro', 'ssd1677'), {});
 });
 
 test('portrait sizes and panel defaults survive switching between S3 boards', () => {

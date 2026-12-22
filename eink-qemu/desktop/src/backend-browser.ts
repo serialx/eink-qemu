@@ -11,7 +11,7 @@ import globalA4 from '../../profiles/eego-global.json' with { type: 'json' };
 import china from '../../profiles/eego-china.json' with { type: 'json' };
 import type { AttachHandlers, Backend, DropHandlers, FileRef, Screen } from './backend';
 import { firmwareStore, type KeptFirmware } from './firmware-store';
-import { devicesOf, selectedDevice, machines as MACHINES, screenSize, shortNames } from './devices';
+import { devicesOf, selectedDevice, linkedPanel, machines as MACHINES, screenSize, shortNames } from './devices';
 import { forwardKeyboard } from './keyboard';
 import {
   AppError, type CardInfo, type FirmwareInfo, type MadeCard, type SdListing, type SessionInfo,
@@ -54,11 +54,9 @@ const KEYS = { device: 'eink-qemu-device', panel: 'eink-qemu-panel', x4cPanel: '
 const saved = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 function loadSettings(): Settings {
   const device = params.get('device') ?? saved(KEYS.device);
-  const legacy = saved(KEYS.panel);
-  const requested = device === 'x4c' ? null : params.get('panel');
-  const x4cPanel = (device === 'x4c' || device === 'auto' || !device ? params.get('panel') : null) ?? saved(KEYS.x4cPanel);
-  const panel = requested?.startsWith('uc') ? requested : legacy;
-  const stickyPanel = params.get('stickyPanel') ?? (requested?.startsWith('ssd') ? requested : saved(KEYS.stickyPanel) ?? legacy);
+  const panel = saved(KEYS.panel);
+  const x4cPanel = saved(KEYS.x4cPanel);
+  const stickyPanel = params.get('stickyPanel') ?? saved(KEYS.stickyPanel) ?? panel;
   const on = (name: 'wifi' | 'ghosting' | 'turbo') => {
     const given = params.get(name);
     if (given !== null) return given !== '0' && given !== 'off';
@@ -75,6 +73,17 @@ function loadSettings(): Settings {
   };
 }
 let settings = loadSettings();
+// Use ?panel once, after resolving the linked or first opened firmware.
+// A saved device can belong to a different file.
+let pendingPanel = params.get('panel');
+function applyLinkedPanel(device: Settings['device']) {
+  if (!pendingPanel || device === 'auto') return;
+  if (device !== 'sticky' || !params.has('stickyPanel')) {
+    Object.assign(settings, linkedPanel(device, pendingPanel));
+  }
+  pendingPanel = null;
+}
+if (deviceOverride) applyLinkedPanel(deviceOverride);
 
 /* Files: pickers and drops hand the page a token; the File or entry stays here. */
 type Source = { kind: 'file'; file: File } | { kind: 'entry'; entry: FileSystemEntry } | { kind: 'url'; url: string };
@@ -184,6 +193,7 @@ async function useFile(file: File, keep = true): Promise<Setup> {
   const bytes = choice === 'auto' && info.chip === 'ESP32-S3' && file.size <= 16 * MiB
     ? new Uint8Array(await file.arrayBuffer()) : null;
   settings.device = selectedDevice(choice, info, bytes ?? head) ?? 'auto';
+  applyLinkedPanel(settings.device);
   firmware = { source: { kind: 'file', file }, info, bytes };
   if (keep) {
     // The list changes now; the copy is kept in the background.
@@ -622,6 +632,7 @@ export const browser: Backend = {
         const name = flash.split('/').pop() || flash;
         firmware = { source: { kind: 'url', url: flash }, info: describeFirmware(name, bytes.length, bytes.subarray(0, HEAD), null), bytes };
         settings.device = selectedDevice(deviceOverride ?? 'auto', firmware.info, bytes) ?? 'auto';
+        applyLinkedPanel(settings.device);
       } catch (error) { problems.push(`Firmware: ${errorMessage(error)}`); }
     } else if (recent.length) {
       // The firmware last chosen in this browser, ready for Start.
