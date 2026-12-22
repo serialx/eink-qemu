@@ -60,6 +60,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(Esp32s3GpspiState, ESP32S3_GPSPI)
 #define INT_TRANS_DONE  BIT(12)
 #define DMA_TX_ENA      BIT(28)
 #define DMA_RX_ENA      BIT(27)
+#define CK_DIS          BIT(6)
 #define CS_KEEP_ACTIVE  BIT(30)
 #define USER_COMMAND    BIT(31)
 #define USER_ADDR       BIT(30)
@@ -309,7 +310,8 @@ static void gpspi_start_transfer(Esp32s3GpspiState *s)
             Esp32s3SpiBus *pins = &s->gpio->spi[n];
 
             s->route_version[n] = pins->route_version;
-            s->selected[n] = gpspi_selected(pins->bus);
+            s->selected[n] = (s->regs[R_MISC / 4] & CK_DIS) ? 0 :
+                             gpspi_selected(pins->bus);
         }
     }
     /* clkcnt_h/l set the duty cycle; clkcnt_n sets the complete period. */
@@ -385,6 +387,9 @@ static void gpspi_write(void *opaque, hwaddr addr, uint64_t value, unsigned int 
         uint32_t changed = s->regs[R_MISC / 4] ^ value;
 
         s->regs[R_MISC / 4] = value;
+        if (value & CK_DIS) {
+            memset(s->selected, 0, sizeof(s->selected));
+        }
         /* KEEP_ACTIVE describes the end of the next transaction. */
         if (gpspi_routed(s) && (changed & (0x3f | (0x3f << 7)))) {
             gpspi_cs(s, s->cs_active && ((value & CS_KEEP_ACTIVE) ||
