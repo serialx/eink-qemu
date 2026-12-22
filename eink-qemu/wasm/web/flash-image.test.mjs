@@ -147,3 +147,40 @@ test('merged Picco images preserve a populated recovery slot and original OTA se
     assert.deepEqual(expanded.subarray(0, merged.length), merged);
     assert.ok(expanded.subarray(merged.length).every(byte => byte === 255));
 });
+
+test('EEGO apps use the larger factory OTA slots and Sticky retains Arduino partitions', () => {
+    const partitions = table(), boot = app();
+    new DataView(partitions.buffer).setUint32(2 * 32 + 8, 0x770000, true);
+    const large = app(9, 0x680000);
+    const a4 = FlashImage.composeApp(large, {machine: 'eego_a4', boot, partitions});
+    assert.equal(FlashImage.appLayout('eego_a4').partitionAsset, 'partitions-eego-a4.bin');
+    assert.equal(a4.length, 0x1000000);
+    assert.deepEqual(a4.subarray(0x10000, 0x10000 + large.length), large);
+    assert.throws(() => FlashImage.composeApp(large, {machine: 'sticky', boot, partitions: table()}), /exceeds/);
+    const sticky = FlashImage.composeApp(app(), {machine: 'sticky', boot, partitions: table()});
+    assert.equal(sticky.length, 0x2000000);
+    assert.equal(sticky.at(-1), 255);
+    assert.equal(sticky[0x10000], 0xe9);
+});
+
+test('Sticky preserves high partitions and data, pads short images and rejects overflow', () => {
+    const input = merged();
+    assert.equal(FlashImage.expandMerged(input, 'sticky').length, 0x2000000);
+    const data = new Uint8Array(0x1000020).fill(255);
+    data.set(input);
+    const view = new DataView(data.buffer);
+    view.setUint16(0x8020, 0x50aa, true);
+    data[0x8022] = 1;
+    view.setUint32(0x8024, 0x1000000, true);
+    view.setUint32(0x8028, 0x1000000, true);
+    data[0x1000010] = 42;
+    const flash = FlashImage.expandMerged(data);
+    assert.equal(flash.length, 0x2000000);
+    assert.equal(flash[0x1000010], 42);
+    assert.equal(flash.at(-1), 255);
+    assert.deepEqual(FlashImage.expandMerged(flash, 'sticky'), flash);
+    assert.throws(() => FlashImage.expandMerged(data, 'eego_a4'), /16 MiB/);
+    assert.throws(() => FlashImage.expandMerged(merged(5), 'sticky'), /conflicts/);
+    view.setUint32(0x8028, 0x1000001, true);
+    assert.throws(() => FlashImage.expandMerged(data, 'sticky'), /partition/);
+});

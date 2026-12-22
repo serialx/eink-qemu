@@ -9,7 +9,7 @@
    returns it. Explorer operations go to whichever owns it. */
 import type { AttachHandlers, Backend, DropHandlers, FileRef, Screen } from './backend';
 import { firmwareStore, type KeptFirmware } from './firmware-store';
-import { deviceOf } from './devices';
+import { deviceOf, machines as MACHINES, screenSize, shortNames } from './devices';
 import { forwardKeyboard } from './keyboard';
 import {
   AppError, type CardInfo, type FirmwareInfo, type MadeCard, type SdListing, type SessionInfo,
@@ -17,10 +17,8 @@ import {
 } from './types';
 
 const params = new URLSearchParams(location.search);
-const MACHINES: Machine[] = ['x3', 'x4', 'x4pro', 'picco'];
 const deviceOverride = MACHINES.find((device) => device === params.get('device'));
-const PANELS: Settings['panel'][] = ['uc8279-68', 'uc8179'];
-const shortNames: Record<Machine, string> = { x3: 'X3', x4: 'X4', x4pro: 'X4 Pro', picco: 'BOOX Picco' };
+const PANELS: Settings['panel'][] = ['uc8279-68', 'uc8179', 'ssd1677', 'ssd2677'];
 const MiB = 1024 ** 2;
 const notSupported = (what: string) => Promise.reject(new AppError('ENOTSUP', `${what} is not available in the browser.`));
 const errorMessage = (error: unknown) => (error as Error)?.message ?? String(error);
@@ -145,13 +143,13 @@ const HEAD = 0xe0000 + 0x100;   // through the Picco app partition's descriptor
 function describeFirmware(name: string, size: number, head: Uint8Array, modified: number | null): FirmwareInfo {
   const chipOf = (at: number) => ({ 5: 'ESP32-C3', 9: 'ESP32-S3' } as const)[head[at + 12] | (head[at + 13] << 8)] ?? null;
   let chip: FirmwareInfo['chip'] = null;
-  if (size === 0x1000000) chip = head[12] === 5 ? 'ESP32-C3' : 'ESP32-S3';
+  if (size === 0x1000000 || size === 0x2000000) chip = head[12] === 5 ? 'ESP32-C3' : 'ESP32-S3';
   else if (head[0] === 0xe9 && head.length >= 14) chip = chipOf(0);
   else if (XOTA.isXota(head) || /\.xota$/i.test(name)) chip = 'ESP32-S3';
   if (!chip) throw new AppError('EINVAL', 'This file is not an ESP32-C3 or ESP32-S3 firmware image.');
   let version: string | null = null, project: string | null = null;
   // esp_app_desc_t follows the image header and the first segment header.
-  for (const at of [32, 0x10000 + 32, 0xe0000 + 32]) {
+  for (const at of [32, 0x10000 + 32, 0x90000 + 32, 0xe0000 + 32]) {
     if (at + 80 > head.length) continue;
     if (head[at] !== 0x32 || head[at + 1] !== 0x54 || head[at + 2] !== 0xcd || head[at + 3] !== 0xab) continue;
     const text = (from: number) => {
@@ -173,7 +171,7 @@ async function useFile(file: File, keep = true): Promise<Setup> {
   const head = new Uint8Array(await file.slice(0, HEAD).arrayBuffer());
   const info = { ...describeFirmware(file.name, file.size, head, file.lastModified || null), path: keptId(file) };
   const remembered = recent.find((r) => r.id === info.path)?.device;
-  settings.device = deviceOverride ?? deviceOf(info.chip, file.name, remembered) ?? 'auto';
+  settings.device = deviceOverride ?? deviceOf(info.chip, file.name, remembered, file.size) ?? 'auto';
   firmware = { source: { kind: 'file', file }, info, bytes: null };
   if (keep) {
     // The list changes now; the copy is kept in the background.
@@ -196,7 +194,7 @@ class FrameScreen implements Screen {
   height: number;
   readonly ownPointer = true;
   constructor(machine: Machine, resized: () => void) {
-    [this.width, this.height] = machine === 'x3' ? [528, 792] : [480, 800];
+    [this.width, this.height] = screenSize(machine);
     this.el = document.createElement('iframe');
     this.el.width = String(this.width);
     this.el.height = String(this.height);
@@ -611,7 +609,7 @@ export const browser: Backend = {
         const bytes = await fetchBytes(flash);
         const name = flash.split('/').pop() || flash;
         firmware = { source: { kind: 'url', url: flash }, info: describeFirmware(name, bytes.length, bytes.subarray(0, HEAD), null), bytes };
-        settings.device = deviceOverride ?? deviceOf(firmware.info.chip, name) ?? 'auto';
+        settings.device = deviceOverride ?? deviceOf(firmware.info.chip, name, undefined, bytes.length) ?? 'auto';
       } catch (error) { problems.push(`Firmware: ${errorMessage(error)}`); }
     } else if (recent.length) {
       // The firmware last chosen in this browser, ready for Start.
@@ -662,7 +660,7 @@ export const browser: Backend = {
   },
   setup: async () => setupOf(),
   async readFirmware() {
-    if (!firmware) throw new AppError('ENOENT', 'Choose a firmware .bin, an X4 Pro .xota update, or a 16 MiB flash dump.');
+    if (!firmware) throw new AppError('ENOENT', 'Choose a firmware .bin, an X4 Pro .xota update, or a 16 or 32 MiB flash dump.');
     if (!firmware.bytes) {
       const source = firmware.source;
       firmware.bytes = source.kind === 'url' ? await fetchBytes(source.url)

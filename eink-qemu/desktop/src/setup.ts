@@ -1,5 +1,6 @@
+import { machines, panelFor, shortNames as names } from './devices.ts';
 /* The top bar's firmware chip and its card: the firmware, the device that
-   runs it, the ELF built with it, the X4 Pro's display panel and recent
+   runs it, the ELF built with it, its display panel and recent
    firmware; and the run options as icon toggles. Rust decides the device
    and finds the ELF (src-tauri/src/lib.rs `choose_firmware`); this paints
    what it reports and hands choices back. */
@@ -21,13 +22,12 @@ export interface SetupHandlers {
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const names: Record<Machine, string> = { x3: 'X3', x4: 'X4', x4pro: 'X4 Pro', picco: 'BOOX Picco' };
 const otherChip: Record<string, string> = {
-  'ESP32-C3': 'X4 Pro and Picco take ESP32-S3 firmware', 'ESP32-S3': 'X3 and X4 take ESP32-C3 firmware',
+  'ESP32-C3': 'X4 Pro, Picco, EEGO A4 and Sticky take ESP32-S3 firmware', 'ESP32-S3': 'X3 and X4 take ESP32-C3 firmware',
 };
-const panels: Record<Settings['panel'], string> = { 'uc8279-68': 'UC8279 (0x68, default)', uc8179: 'UC8179' };
+const panels: Record<Settings['panel'], string> = { 'uc8279-68': 'UC8279 (0x68, default)', uc8179: 'UC8179', ssd1677: 'SSD1677 (default)', ssd2677: 'SSD2677' };
 const options: RunOption[] = ['wifi', 'ghosting', 'turbo'];
-export const hasGhosting = (device: Machine | null) => device === 'x3' || device === 'x4pro';
+export const hasGhosting = (device: Machine | null) => device === 'x3' || device === 'x4pro' || device === 'eego_a4';
 
 const chip = $<HTMLButtonElement>('flash');
 const card = $('setup-card');
@@ -87,11 +87,11 @@ export function paintSetup(next: Setup | null, nextIdle: boolean) {
       ? `<span class="warn">${icon('alert')}ELF</span>` : `<span class="ok">${icon('check')}ELF</span>`;
     meta.innerHTML = [device ? esc(names[device]) : 'Choose a device', elf].filter(Boolean).join('<span aria-hidden="true">·</span>');
   }
-  chip.title = firmware ? firmware.path || firmware.name : 'Firmware .bin (app or merged), X4 Pro .xota update, or a 16 MiB flash dump';
+  chip.title = firmware ? firmware.path || firmware.name : 'Firmware .bin (app or merged), X4 Pro .xota update, or a 16 or 32 MiB flash dump';
 
   // The file.
   $('setup-name').textContent = firmware ? firmware.name : 'No firmware chosen';
-  $('setup-folder').textContent = firmware ? firmware.folder : 'A .bin (app or merged), an X4 Pro .xota update, or a 16 MiB flash dump.';
+  $('setup-folder').textContent = firmware ? firmware.folder : 'A .bin (app or merged), an X4 Pro .xota update, or a 16 or 32 MiB flash dump.';
   $('setup-folder').title = firmware?.folder ?? '';
   $('setup-folder').hidden = !!firmware && !firmware.folder;
   $('setup-tags').innerHTML = !firmware ? '' : [
@@ -103,8 +103,8 @@ export function paintSetup(next: Setup | null, nextIdle: boolean) {
   choose.classList.toggle('primary', !firmware);
   choose.disabled = !idle;
 
-  // The device: those that take the firmware's chip, all four before one is chosen.
-  const offered = firmware?.chip ? devicesOf(firmware.chip) : (['x3', 'x4', 'x4pro', 'picco'] as Machine[]);
+  // The device: those that take the firmware's chip, all boards before one is chosen.
+  const offered = firmware?.chip ? devicesOf(firmware.chip) : machines;
   $('setup-devices').innerHTML = offered.map((d) =>
     `<button type="button" role="radio" data-device="${d}" aria-checked="${d === device}"${idle ? '' : ' disabled'}>${names[d]}</button>`).join('');
   $('setup-device-note').textContent = firmware?.chip ? otherChip[firmware.chip] : '';
@@ -130,13 +130,14 @@ export function paintSetup(next: Setup | null, nextIdle: boolean) {
     : !elf ? 'The Heap tab names heaps and allocation sites from it. A firmware.elf beside the firmware is picked up by itself.' : '';
   note.hidden = !note.textContent;
 
-  // The display panel, for the X4 Pro only.
   const panel = $<HTMLDetailsElement>('setup-panel');
-  panel.hidden = device !== 'x4pro';
+  panel.hidden = device !== 'x4pro' && device !== 'sticky';
   if (next) {
-    $('setup-panel-value').textContent = panels[next.settings.panel];
+    const selected = panelFor(device, next.settings.panel);
+    $('setup-panel-value').textContent = panels[selected];
     for (const b of panel.querySelectorAll<HTMLButtonElement>('[data-panel]')) {
-      b.setAttribute('aria-checked', String(b.dataset.panel === next.settings.panel));
+      b.hidden = b.dataset.panel!.startsWith('ssd') !== (device === 'sticky');
+      b.setAttribute('aria-checked', String(b.dataset.panel === selected));
       b.disabled = !idle;
     }
   }
