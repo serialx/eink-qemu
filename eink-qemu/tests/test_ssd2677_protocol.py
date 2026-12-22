@@ -180,8 +180,10 @@ class StickyPanels(unittest.TestCase):
         q = Panel(self, 'ssd1677', props=',waveform-drive=on')
         q.send(0x10, 3)
         q.advance(10000000)
+        self.assertTrue(q.prop('busy'))
         self.assertEqual(q.line, 1)
         q.reset()
+        self.assertFalse(q.prop('busy'))
         self.assertEqual(q.line, 0)
 
     def test_latch_gray_and_full_frame_difference(self):

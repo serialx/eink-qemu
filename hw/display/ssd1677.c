@@ -357,7 +357,7 @@ static void ssd1677_reset_regs(Ssd1677State *s)
     s->ye = H - 1;
     s->xc = s->yc = 0;
     s->ctrl1[0] = s->ctrl1[1] = 0;
-    s->ctrl2 = 0;
+    s->ctrl2 = s->waveform_drive ? 0xff : 0;
     s->temperature = 25;
     s->otp_gray = false;
     s->gray_lut = false;
@@ -388,10 +388,10 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
         /*
          * Count it as a refresh only when update control 2 includes the
          * display stage (bit 2): 0xc0, 0x03 or 0x91 only switch the clock
-         * and analog supply or load a LUT. 0 is the model's value before
-         * any 0x22 (the datasheet's power-on value, 0xff, includes it).
+         * and analog supply or load a LUT. Legacy boards use zero for
+         * the initial value instead of the power-on setting 0xff.
          */
-        s->refreshing = s->ctrl2 == 0 || (s->ctrl2 & 0x04);
+        s->refreshing = (s->ctrl2 & 4) || (!s->waveform_drive && !s->ctrl2);
         /*
          * Legacy boards draw immediately. On Sticky the frame is only
          * committed if the supply lasts until BUSY deasserts.
@@ -454,7 +454,15 @@ static uint32_t ssd1677_transfer(SSIPeripheral *dev, uint32_t data)
         ssd1677_ram_write(s, PLANE_RED, v);
         break;
     case 0x10:
-        if (v & 3) s->asleep = true;
+        if (s->waveform_drive) {
+            /* R10h holds BUSY high until a hardware reset. */
+            if ((v & 3) == 3) {
+                s->asleep = true;
+                qemu_set_irq(s->busy, 1);
+            }
+        } else if (v & 3) {
+            s->asleep = true;
+        }
         break;
     default:
         if (s->nargs < MAX_ARGS) {
@@ -544,6 +552,10 @@ static void ssd1677_set_rst(void *opaque, int n, int level)
     Ssd1677State *s = SSD1677(opaque);
     if (!level) {
         s->in_reset = true;
+        if (s->waveform_drive) {
+            s->asleep = false;
+            ssd1677_reset_regs(s);
+        }
         timer_del(&s->busy_timer);
         s->refreshing = false;  /* cut short: not a completed refresh */
         qemu_set_irq(s->busy, 0);
@@ -635,7 +647,9 @@ static const Property ssd1677_properties[] = {
 
 static bool ssd1677_get_busy(Object *obj, Error **errp)
 {
-    return timer_pending(&SSD1677(obj)->busy_timer);
+    Ssd1677State *s = SSD1677(obj);
+
+    return (s->waveform_drive && s->asleep) || timer_pending(&s->busy_timer);
 }
 
 static void ssd1677_get_refreshes(Object *obj, Visitor *v, const char *name,
