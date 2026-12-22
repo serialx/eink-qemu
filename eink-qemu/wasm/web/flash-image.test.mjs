@@ -1,6 +1,7 @@
 // node --test eink-qemu/wasm/web/flash-image.test.mjs
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import './flash-image.js';
 
@@ -308,4 +309,15 @@ test('a damaged partition digest cannot authorize Sticky settings', () => {
     input.set([0xeb, 0xeb], digest);
     input.fill(0, digest + 16, digest + 32);
     assert.throws(() => FlashImage.expandMerged(input, 'sticky'), /partition|MD5/i);
+});
+
+test('partition MD5 covers exactly the entries before the digest', () => {
+    const data = merged();
+    data.set(table(), 0x8000);
+    const pos = 0x8060;
+    data.set([0xeb, 0xeb], pos);
+    data.set(createHash('md5').update(data.subarray(0x8000, pos)).digest(), pos + 16);
+    assert.doesNotThrow(() => FlashImage.expandMerged(data));
+    data[0x800c] ^= 1;
+    assert.throws(() => FlashImage.expandMerged(data), /partition table MD5 mismatch/);
 });
