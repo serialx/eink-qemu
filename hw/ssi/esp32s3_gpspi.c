@@ -63,6 +63,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(Esp32s3GpspiState, ESP32S3_GPSPI)
 #define USER_COMMAND    BIT(31)
 #define USER_ADDR       BIT(30)
 #define USER_DUMMY      BIT(29)
+#define USER_SIO        BIT(17)
 #define USER_DOUTDIN    BIT(0)
 #define USER_MOSI       BIT(27)
 #define USER_MISO       BIT(28)
@@ -168,7 +169,9 @@ static void gpspi_shift(Esp32s3GpspiState *s)
                 ssi_transfer(bus, s->transfer_buf[i]);
             }
         }
-        bool input = esp32s3_gpio_spi_input(s->gpio, s->spi3, pins->miso);
+        bool sio = (user & USER_SIO) && !(user & USER_DOUTDIN);
+        int pin = sio ? pins->mosi : pins->miso;
+        bool input = esp32s3_gpio_spi_input(s->gpio, s->spi3, pin, sio);
         bool tx = (user & USER_MOSI) && !gpspi_half_duplex(user);
 
         for (int i = 0; i < s->transfer_bytes; i++) {

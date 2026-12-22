@@ -96,18 +96,20 @@ bool esp32s3_gpio_spi_output(ESP32S3GPIOState *s, int host, Esp32s3SpiBus *bus)
            gpio_signal(s, bus->mosi) == clk + 2;
 }
 
-bool esp32s3_gpio_spi_input(ESP32S3GPIOState *s, int host, int miso)
+bool esp32s3_gpio_spi_input(ESP32S3GPIOState *s, int host, int pin,
+                            bool sio)
 {
-    uint32_t sel = s->in_sel[host ? 67 : 102];
+    int signal = (host ? 67 : 102) + sio;
+    uint32_t sel = s->in_sel[signal];
 
-    if (miso < 0) {
+    if (pin < 0) {
         return false;
     }
     if (sel & BIT(7)) {
-        return (sel & 63) == miso && extract32(s->mux[miso], 12, 3) == 1;
+        return (sel & 63) == pin && extract32(s->mux[pin], 12, 3) == 1;
     }
-    return !host && (miso == 13 || miso == 37) &&
-           gpio_signal(s, miso) == 102 && extract32(s->mux[miso], 12, 3) != 1;
+    return !host && gpio_signal(s, pin) == signal &&
+           extract32(s->mux[pin], 12, 3) != 1;
 }
 
 static uint64_t gpio_output(ESP32S3GPIOState *s)
