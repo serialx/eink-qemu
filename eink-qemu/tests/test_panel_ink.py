@@ -283,6 +283,7 @@ class PanelInkTest(unittest.TestCase):
         for name in ('otp_frames', 'relax', 'run_frame'):
             ref = function(X4, 'uc8179_' + name)
             ref = ref.replace('s->visible_w', 'W').replace('s->visible_h', 'H')
+            ref = ref.replace('s->gray3', 'false')
             source += ref.replace('uc8179_', 'ref_').replace('ink_move', 'ref_ink_move') + '\n'
         source += '\nstatic void init(Uc8279State *s) {\n'
         for field, value in defaults(X3).values():
