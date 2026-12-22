@@ -55,6 +55,7 @@ typedef struct ESP32S3State {
 void esp32s3_gpio_add_spi_bus(ESP32S3GPIOState *s, struct SSIBus *bus,
                               int clk, int mosi, int miso);
 void esp32s3_gpio_spi_cs(ESP32S3GPIOState *s, int host, uint8_t levels);
-bool esp32s3_gpio_spi_output(ESP32S3GPIOState *s, int host, Esp32s3SpiBus *bus);
-bool esp32s3_gpio_spi_input(ESP32S3GPIOState *s, int host, int pin,
-                            bool sio);
+bool esp32s3_gpio_spi_output(ESP32S3GPIOState *s, int host, Esp32s3SpiBus *bus,
+                             uint8_t *invert);
+int esp32s3_gpio_spi_input(ESP32S3GPIOState *s, int host, bool sio,
+                           uint8_t *idle, uint8_t *invert);
