@@ -1,6 +1,6 @@
 /*
  * Xteink X4 Pro physical keys: Up (GPIO0), Down (GPIO7), Power (GPIO3),
- * active low with pull-ups. Driven from the host keyboard (Up/Down arrows, P)
+ * active low with pull-ups. Power can be active high for the EEGO A4. Driven from the host keyboard (Up/Down arrows, P)
  * and from QOM bool properties "up", "down", "power" for scripted presses:
  *   qom-set /machine/x4pro-keys down true
  * "power-boot-ms" holds Power pressed that long when the RTC controller
@@ -31,9 +31,10 @@ enum { KEY_UP, KEY_DOWN, KEY_POWER, KEY_COUNT };
 struct X4ProKeysState {
     SysBusDevice parent_obj;
     QemuInputHandlerState *input;
-    qemu_irq out[KEY_COUNT];    /* pin level: 1 released, 0 pressed */
+    qemu_irq out[KEY_COUNT];
     QEMUTimer boot_timer;
     uint32_t power_boot_ms;
+    bool power_active_high;
     bool boot_hold;
     bool pressed[KEY_COUNT];
     int64_t power_down_ms;      /* virtual ms Power was last pressed, or -1 */
@@ -46,7 +47,7 @@ static void keys_update(X4ProKeysState *s)
 {
     for (int k = 0; k < KEY_COUNT; k++) {
         bool down = s->pressed[k] || (k == KEY_POWER && s->boot_hold);
-        qemu_set_irq(s->out[k], !down);
+        qemu_set_irq(s->out[k], k == KEY_POWER && s->power_active_high ? down : !down);
     }
 }
 
@@ -163,6 +164,7 @@ static void keys_init(Object *obj)
 }
 
 static const Property keys_properties[] = {
+    DEFINE_PROP_BOOL("power-active-high", X4ProKeysState, power_active_high, false),
     DEFINE_PROP_UINT32("power-boot-ms", X4ProKeysState, power_boot_ms, 1500),
 };
 
