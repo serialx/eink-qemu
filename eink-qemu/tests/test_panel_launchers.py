@@ -46,3 +46,59 @@ class PanelLaunchers(unittest.TestCase):
                             if machine == 'x4pro' or (machine == 'x4' and panel):
                                 self.assertIn('uc8179.pon-ms=1', args)
                                 self.assertIn('uc8179.pof-ms=1', args)
+
+    def test_a4_and_sticky_native_launchers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / 'eink-qemu'
+            scripts.mkdir()
+            for name in ['run.sh', 'drive.py', 'turbo-args.sh', 'mkflash.py', 'mknvs.py']:
+                shutil.copyfile(ROOT / 'eink-qemu' / name, scripts / name)
+            shutil.copytree(ROOT / 'eink-qemu/profiles', scripts / 'profiles')
+            (root / 'build').mkdir()
+            recorder = root / 'build/qemu-system-xtensa'
+            recorder.write_text(r"""#!/usr/bin/env python3
+import json, os, socket, sys
+args = sys.argv[1:]
+with open(os.environ['RECORD'], 'w') as log:
+    print(json.dumps(args), file=log, flush=True)
+    if 'none' in args and '-display' in args and args[args.index('-display') + 1] == 'none':
+        sock = socket.socket(socket.AF_UNIX)
+        sock.bind(args[args.index('-monitor') + 1].split(',')[0][5:])
+        sock.listen()
+        stream, _ = sock.accept()
+        for line in stream.makefile():
+            print(line.strip(), file=log, flush=True)
+""")
+            recorder.chmod(0o755)
+            sd = root / 'sd.img'
+            sd.touch()
+            record = root / 'record'
+            for board, name, panel in [('eego_a4', 'EEGOREAD_A4_136', 'uc8279c-a4'),
+                                       ('sticky', 'reterminal_sticky_1_2_0', 'ssd2677')]:
+                flash = root / (name + '.bin')
+                flash.write_bytes(bytes(12) + bytes([9]))
+                env = {k: v for k, v in os.environ.items() if not k.startswith('X4')}
+                env.update(RECORD=str(record), X4TURBO='1', X4NET='-nic none')
+                if board == 'sticky':
+                    env['X4PANEL'] = panel
+                key = 'home' if board == 'eego_a4' else 'power'
+                for cmd in [['sh', scripts / 'run.sh', flash, sd],
+                            ['python3', scripts / 'drive.py', flash, sd, root / 'log', f'press:{key}:1', 'touch:10,20:1']]:
+                    with self.subTest(board=board, launcher=cmd[0]):
+                        subprocess.run(cmd, env=env, check=True, timeout=10)
+                        first, *commands = record.read_text().splitlines()
+                        args = json.loads(first)
+                        machine = 'sticky,panel=ssd2677' if board == 'sticky' else board
+                        self.assertEqual(args[args.index('-machine') + 1], machine)
+                        self.assertEqual(args[args.index('-serial') + 1], 'chardev:cdc' if board == 'sticky' else 'null')
+                        self.assertIn('shift=0,sleep=off', args)
+                        self.assertIn('ssi-sd.read-access-us=0', args)
+                        self.assertIn(panel + '.busy-ms=1', args)
+                        self.assertNotIn('dwc_sdmmc.timing=off', args)
+                        if cmd[0] == 'python3':
+                            touch = 'gslx680' if board == 'eego_a4' else 'gt911'
+                            keys = touch if key == 'home' else 'sticky-keys'
+                            self.assertIn(f'qom-set /machine/{keys} {key} true', commands)
+                            self.assertIn(f'qom-set /machine/{touch} touch 10,20', commands)
+                            self.assertIn(f'qom-set /machine/{touch} touch up', commands)

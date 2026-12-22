@@ -357,8 +357,12 @@ pub fn prepare(args: &RunArgs, firmware: &Path, dir: PathBuf) -> Result<Prepared
     let flash = flash::make_flash_with(firmware, args.machine.as_deref(), args.partitions.as_deref())
         .map_err(|e| format!("{}: {e}", firmware.display()))?;
     let panel = match (flash.machine.as_str(), args.panel.as_deref()) {
+        ("sticky", None) => "ssd1677",
+        ("sticky", Some(panel @ ("ssd1677" | "ssd2677"))) => panel,
+        ("sticky", _) => return Err("sticky requires --panel ssd1677 or ssd2677".into()),
+        (_, Some("ssd2677")) => return Err("--panel ssd2677 requires sticky".into()),
         ("x4", panel) => panel.unwrap_or("ssd1677"),
-        (_, Some("ssd1677")) => return Err("--panel ssd1677 requires the x4 machine".into()),
+        (_, Some("ssd1677")) => return Err("--panel ssd1677 requires the x4 machine or sticky".into()),
         ("x4pro", panel) => panel.unwrap_or("uc8279-68"),
         _ => "",
     };
@@ -410,7 +414,7 @@ pub fn prepare(args: &RunArgs, firmware: &Path, dir: PathBuf) -> Result<Prepared
         ghosting: args.ghosting,
         animate: Some(args.animate),
         power_hold_ms: args.power_hold,
-        console: Some(args.console.clone()),
+        console: Some(args.console.clone().unwrap_or_else(|| eink_core::session::default_console(&flash.machine).into())),
         extra,
     };
     Ok(Prepared { dir, firmware: firmware.to_path_buf(), flash, elf, elf_note, trace, card, card_info, qemu, guest_clock, options, card_lock })

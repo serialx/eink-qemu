@@ -1,42 +1,53 @@
 #!/usr/bin/env python3
-"""Boot an X4 Pro, X4 or X3 image headless and run a script of steps against it.
+"""Boot a flash image headless and run a script of steps against it.
 
 usage: drive.py flash.bin sd.img log.txt STEP...
-steps:  wait:SECONDS     press:KEY[:MS]     shot:FILE.png
+steps:  wait:SECONDS     press:KEY[:MS]     touch:X,Y[:MS]    shot:FILE.png
         hmp:COMMAND      (any monitor command, output printed)
-KEY: up|down|power on the X4 Pro; back|confirm|left|right|up|down|power on the X3/X4.
-The machine follows the image's chip (X4MACHINE=x3|x4|x4pro|picco overrides).
-X4PANEL selects the display on X4 (default ssd1677) and X4 Pro (default uc8279-68).
-The firmware log (USB-CDC) goes to log.txt.
+KEY: up|down|power on S3 boards (also home on X4 Pro and EEGO A4); back|confirm|left|right|up|down|power on the X3/X4.
+The machine follows the image's chip (X4MACHINE=x3|x4|x4pro|picco|eego_a4|sticky overrides).
+X4PANEL selects the display on X4 and Sticky (default ssd1677) and X4 Pro (default uc8279-68).
+X4CONSOLE selects uart0 (Sticky default) or usb (default elsewhere).
 The command-line tool (eink-qemu/cli, eink-qemu/desktop/cli/README.md) does
 this and more: waits on the log and the screen, heaps, comparisons."""
 import os, socket, subprocess, sys, time
+from mkflash import device
 
 here = os.path.dirname(os.path.abspath(__file__))
 img, sd, log, steps = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 with open(img, "rb") as f:
     chip = f.read(13)[12]    # bootloader image header: 5 = ESP32-C3, 9 = ESP32-S3
-machine = os.environ.get("X4MACHINE") or ("x3" if chip == 5 else "x4pro")
+machine = os.environ.get("X4MACHINE") or device(img, chip, os.path.getsize(img))
 qemu = os.path.join(here, "..", "build", "qemu-system-riscv32" if machine in ("x3", "x4") else "qemu-system-xtensa")
 if not os.path.exists(qemu):    # release archives have the binaries in bin/
     qemu = os.path.join(here, "..", "bin", os.path.basename(qemu))
-keys = "x3-keys" if machine in ("x3", "x4") else "picco-keys" if machine == "picco" else "x4pro-keys"
+keys = "x3-keys" if machine in ("x3", "x4") else machine + "-keys"
+touch = "gslx680" if machine == "eego_a4" else "gt911"
 sock = f"/tmp/eink-qemu-{os.getpid()}.sock"
 if not os.path.exists(sd):
     subprocess.run([sys.executable, os.path.join(here, "mksd.py"), sd], check=True)
 subprocess.run(["cp", img, img + ".run"], check=True)
-# X3 regional instruction costs are nanoseconds; Xtensa keeps 4 ns ticks.
-icount_shift = 0 if machine in ("x3", "x4", "x4pro") else 2
+icount_shift = 2 if machine == "picco" else 0
 machine_args = machine
-if machine in ("x4", "x4pro") and os.environ.get("X4PANEL"):
-    machine_args += ",panel=" + os.environ["X4PANEL"]
+panel = os.environ.get("X4PANEL", "")
+if machine in ("x4", "x4pro", "sticky") and panel:
+    machine_args += ",panel=" + panel
+console = os.environ.get("X4CONSOLE") or ("uart0" if machine == "sticky" else "usb")
+if console not in ("usb", "uart0"):
+    sys.exit("X4CONSOLE must be usb or uart0")
+extra = ["-serial", "chardev:cdc"] if console == "uart0" else [
+    "-serial", "null", "-global", "driver=misc.esp32s3.usb_serial_jtag,property=chardev,value=cdc"]
+turbo = os.environ.get("X4TURBO") == "1"
+if turbo:
+    extra.extend(subprocess.check_output(["sh", os.path.join(here, "turbo-args.sh"), machine, panel],
+                                         text=True).splitlines())
+sleep = "off" if turbo else "on"
 p = subprocess.Popen([qemu, "-machine", machine_args,
-                      "-icount", f"shift={icount_shift},sleep=on",
-                      "-display", "none", "-serial", "null",
+                      "-icount", f"shift={icount_shift},sleep={sleep}",
+                      "-display", "none",
                       "-drive", f"file={img}.run,if=mtd,format=raw", "-drive", f"file={sd},if=sd,format=raw",
                       "-chardev", f"file,id=cdc,path={log}",
-                      "-global", "driver=misc.esp32s3.usb_serial_jtag,property=chardev,value=cdc",
-                      "-monitor", f"unix:{sock},server,nowait"] + os.environ.get("QEMU_EXTRA", "").split(),
+                      "-monitor", f"unix:{sock},server,nowait"] + extra + os.environ.get("QEMU_EXTRA", "").split(),
                      stdout=subprocess.DEVNULL, stderr=sys.stderr)
 for _ in range(50):
     if os.path.exists(sock):
@@ -69,9 +80,16 @@ try:
             time.sleep(float(arg))
         elif kind == "press":
             key, _, ms = arg.partition(":")
-            hmp(f"qom-set /machine/{keys} {key} true")
+            target = touch if key == "home" and machine in ("x4pro", "eego_a4") else keys
+            hmp(f"qom-set /machine/{target} {key} true")
             time.sleep(int(ms or 150) / 1000)
-            hmp(f"qom-set /machine/{keys} {key} false")
+            hmp(f"qom-set /machine/{target} {key} false")
+        elif kind == "touch":
+            xy, _, ms = arg.partition(":")
+            x, y = map(int, xy.split(","))
+            hmp(f"qom-set /machine/{touch} touch {x},{y}")
+            time.sleep(int(ms or 150) / 1000)
+            hmp(f"qom-set /machine/{touch} touch up")
         elif kind == "shot":
             print(hmp(f"screendump {os.path.abspath(arg)} -f png panel") or f"shot {arg}")
         elif kind == "hmp":
