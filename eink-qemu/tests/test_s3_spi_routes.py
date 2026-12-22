@@ -109,3 +109,9 @@ class StickyRoutes(boot.StockBootHarness):
         self.assertFalse(self.read(GPIO + 0x3c) & CS)
         self.exchange(MOSI, 0)
         self.assertTrue(self.read(GPIO + 0x3c) & CS)
+
+    def test_spi3_module_reset(self):
+        self.write(SPI3 + 0x20, 0x3f)
+        self.write(0x600c0020, 1 << 16)
+        self.write(0x600c0020, 0)
+        self.assertEqual(self.read(SPI3 + 0x20) & 0x3f, 0x3e)
