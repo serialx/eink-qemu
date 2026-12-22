@@ -1063,15 +1063,28 @@ static void esp32s3_machine_init(MachineState *machine)
     }
 
     {
-        DeviceState *spi2 = qdev_new("ssi.esp32s3.gpspi");
-        object_property_add_child(OBJECT(ss), "spi2", OBJECT(spi2));
-        object_property_set_link(OBJECT(spi2), "gdma", OBJECT(&ss->gdma),
-                                 &error_abort);
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(spi2), &error_fatal);
-        memory_region_add_subregion_overlap(sys_mem, DR_REG_SPI2_BASE,
-                                            sysbus_mmio_get_region(SYS_BUS_DEVICE(spi2), 0), 1);
-        sysbus_connect_irq(SYS_BUS_DEVICE(spi2), 0,
-                           qdev_get_gpio_in(intmatrix_dev, ETS_SPI2_INTR_SOURCE));
+        DeviceState *spi2 = NULL;
+
+        for (int i = 0; i < 2; i++) {
+            DeviceState *spi = qdev_new("ssi.esp32s3.gpspi");
+            SysBusDevice *sbd = SYS_BUS_DEVICE(spi);
+            int irq = i ? ETS_SPI3_INTR_SOURCE : ETS_SPI2_INTR_SOURCE;
+            hwaddr base = i ? DR_REG_SPI3_BASE : DR_REG_SPI2_BASE;
+
+            if (!i) {
+                spi2 = spi;
+            }
+            object_property_add_child(OBJECT(ss), i ? "spi3" : "spi2", OBJECT(spi));
+            object_property_set_link(OBJECT(spi), "gdma", OBJECT(&ss->gdma),
+                                     &error_abort);
+            object_property_set_link(OBJECT(spi), "gpio", OBJECT(&ss->gpio),
+                                     &error_abort);
+            qdev_prop_set_bit(spi, "spi3", i);
+            sysbus_realize_and_unref(sbd, &error_fatal);
+            memory_region_add_subregion_overlap(sys_mem, base,
+                                                sysbus_mmio_get_region(sbd, 0), 1);
+            sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(intmatrix_dev, irq));
+        }
         if (object_dynamic_cast(OBJECT(machine), TYPE_X4PRO_MACHINE)) {
             x4pro_board_init(ss, spi2);
         } else if (object_dynamic_cast(OBJECT(machine), TYPE_PICCO_MACHINE)) {
@@ -1080,7 +1093,7 @@ static void esp32s3_machine_init(MachineState *machine)
     }
 
     esp32s3_soc_add_unimp_device(sys_mem, "esp32s3.rmt", DR_REG_RMT_BASE, 0x1000);
-    esp32s3_soc_add_unimp_device(sys_mem, "esp32s3.iomux", DR_REG_IO_MUX_BASE, 0x2000);
+    sysbus_mmio_map(SYS_BUS_DEVICE(&ss->gpio), 1, DR_REG_IO_MUX_BASE);
 
 
     esp32s3_machine_init_sd(ss);

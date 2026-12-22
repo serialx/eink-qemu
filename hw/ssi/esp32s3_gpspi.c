@@ -9,8 +9,11 @@
  * longer than one byte also add buffer-overhead-ns for the buffered PIO path.
  * These effective setup costs default to zero; boards can calibrate them with
  * the guest driver's existing instruction time included in the measurement.
- * CMD.UPDATE self-clears. Address/command/dummy phases and
- * hardware CS are not modeled: the X4 Pro drives CS and DC from GPIO.
+ * CMD.UPDATE self-clears. Routed boards support hardware CS,
+ * command/address/dummy and full or half duplex, single-lane, MSB first.
+ * SSI exchanges whole bytes at completion. Sub-byte framing, CS edge timing,
+ * slave mode, DDR, segmented transfers and multi-lane modes are omitted.
+ * Legacy boards retain their fixed bus and data-only timing.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 or
@@ -26,14 +29,19 @@
 #include "hw/core/irq.h"
 #include "hw/ssi/ssi.h"
 #include "hw/dma/esp_gdma.h"
+#include "hw/gpio/esp32s3_gpio.h"
 #include "trace.h"
 
 #define TYPE_ESP32S3_GPSPI "ssi.esp32s3.gpspi"
 OBJECT_DECLARE_SIMPLE_TYPE(Esp32s3GpspiState, ESP32S3_GPSPI)
 
 #define R_CMD           0x00
+#define R_ADDR          0x04
 #define R_CLOCK         0x0C
 #define R_USER          0x10
+#define R_USER1         0x14
+#define R_USER2         0x18
+#define R_MISC          0x20
 #define R_MS_DLEN       0x1C
 #define R_DMA_CONF      0x30
 #define R_DMA_INT_ENA   0x34
@@ -51,6 +59,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(Esp32s3GpspiState, ESP32S3_GPSPI)
 #define INT_TRANS_DONE  BIT(12)
 #define DMA_TX_ENA      BIT(28)
 #define DMA_RX_ENA      BIT(27)
+#define CS_KEEP_ACTIVE  BIT(30)
+#define USER_COMMAND    BIT(31)
+#define USER_ADDR       BIT(30)
+#define USER_DUMMY      BIT(29)
+#define USER_DOUTDIN    BIT(0)
 #define USER_MOSI       BIT(27)
 #define USER_MISO       BIT(28)
 #define MAX_TRANSFER_BYTES (1 << 15)
@@ -61,6 +74,9 @@ struct Esp32s3GpspiState {
     qemu_irq irq;
     SSIBus *bus;
     ESPGdmaState *gdma;
+    ESP32S3GPIOState *gpio;
+    bool spi3;
+    bool cs_active;
     uint32_t regs[REGS_SIZE / 4];
     uint32_t int_raw;
     uint32_t int_ena;
@@ -71,6 +87,7 @@ struct Esp32s3GpspiState {
     uint32_t buffer_overhead_ns;
     bool zero_wire_time;
     uint32_t transfer_bytes;
+    uint8_t rx_buf[MAX_TRANSFER_BYTES];
     uint8_t transfer_buf[MAX_TRANSFER_BYTES];
 };
 
@@ -79,19 +96,94 @@ static void gpspi_update_irq(Esp32s3GpspiState *s)
     qemu_set_irq(s->irq, (s->int_raw & s->int_ena) != 0);
 }
 
+static bool gpspi_routed(Esp32s3GpspiState *s)
+{
+    return s->gpio && s->gpio->num_spi;
+}
+
+static void gpspi_cs(Esp32s3GpspiState *s, bool active)
+{
+    uint32_t misc = s->regs[R_MISC / 4];
+    uint8_t level = (active ? misc : 0x3f) ^ (misc >> 7);
+
+    s->cs_active = active;
+    esp32s3_gpio_spi_cs(s->gpio, s->spi3, level & 0x3f);
+}
+
+static bool gpspi_half_duplex(uint32_t user)
+{
+    return (user & USER_MOSI) && (user & USER_MISO) && !(user & USER_DOUTDIN);
+}
+
+static void gpspi_shift(Esp32s3GpspiState *s)
+{
+    uint32_t user = s->regs[R_USER / 4];
+    uint32_t u1 = s->regs[R_USER1 / 4];
+    uint32_t u2 = s->regs[R_USER2 / 4];
+    uint32_t addr = s->regs[R_ADDR / 4];
+    bool received = false;
+    uint8_t *rx = s->rx_buf;
+
+    for (int n = 0; n < s->gpio->num_spi; n++) {
+        Esp32s3SpiBus *pins = &s->gpio->spi[n];
+        SSIBus *bus = pins->bus;
+
+        if (!esp32s3_gpio_spi_output(s->gpio, s->spi3, pins)) {
+            continue;
+        }
+        if (user & USER_COMMAND) {
+            for (int b = 0; b <= (u2 >> 28); b += 8) {
+                ssi_transfer(bus, (u2 >> b) & 0xff);
+            }
+        }
+        if (user & USER_ADDR) {
+            for (int b = 0; b <= (u1 >> 27); b += 8) {
+                ssi_transfer(bus, (addr >> (24 - b)) & 0xff);
+            }
+        }
+        if (user & USER_DUMMY) {
+            for (int b = 0; b < ((u1 & 255) + 1) / 8; b++) {
+                ssi_transfer(bus, 0xff);
+            }
+        }
+        if (gpspi_half_duplex(user)) {
+            for (int i = 0; i < s->transfer_bytes; i++) {
+                ssi_transfer(bus, s->transfer_buf[i]);
+            }
+        }
+        bool input = esp32s3_gpio_spi_input(s->gpio, s->spi3, pins->miso);
+        bool tx = (user & USER_MOSI) && !gpspi_half_duplex(user);
+
+        for (int i = 0; i < s->transfer_bytes; i++) {
+            uint8_t byte = ssi_transfer(bus, tx ? s->transfer_buf[i] : 0xff);
+            if (input) {
+                rx[i] = byte;
+            }
+        }
+        received |= input;
+    }
+    if (received) {
+        memcpy(s->transfer_buf, rx, s->transfer_bytes);
+    } else {
+        memset(s->transfer_buf, 0xff, s->transfer_bytes);
+    }
+    gpspi_cs(s, s->regs[R_MISC / 4] & CS_KEEP_ACTIVE);
+}
+
 static void gpspi_transfer(void *opaque)
 {
     Esp32s3GpspiState *s = opaque;
     uint8_t *buf = (uint8_t *)&s->regs[R_W0 / 4];
     uint32_t dma_conf = s->regs[R_DMA_CONF / 4];
     uint32_t chan;
+    int periph = s->spi3 ? GDMA_SPI3 : GDMA_SPI2;
 
     /* DMA channels can remain enabled between half-duplex transactions.
      * Only the active data phase may consume a descriptor or touch its buffer.
      */
     if ((dma_conf & DMA_TX_ENA) && (s->regs[R_USER / 4] & USER_MOSI)) {
         if (!s->gdma ||
-            !esp_gdma_get_channel_periph(s->gdma, GDMA_SPI2,
+            !esp_gdma_get_channel_periph(s->gdma, periph,
                                          ESP_GDMA_OUT_IDX, &chan) ||
             !esp_gdma_read_channel(s->gdma, chan, s->transfer_buf,
                                    s->transfer_bytes)) {
@@ -100,18 +192,22 @@ static void gpspi_transfer(void *opaque)
         }
     }
 
-    for (uint32_t i = 0; i < s->transfer_bytes; i++) {
-        s->transfer_buf[i] = ssi_transfer(s->bus, s->transfer_buf[i]);
+    if (gpspi_routed(s)) {
+        gpspi_shift(s);
+    } else {
+        for (uint32_t i = 0; i < s->transfer_bytes; i++) {
+            s->transfer_buf[i] = ssi_transfer(s->bus, s->transfer_buf[i]);
+        }
     }
     if ((dma_conf & DMA_RX_ENA) && (s->regs[R_USER / 4] & USER_MISO)) {
         if (!s->gdma ||
-            !esp_gdma_get_channel_periph(s->gdma, GDMA_SPI2,
+            !esp_gdma_get_channel_periph(s->gdma, periph,
                                          ESP_GDMA_IN_IDX, &chan) ||
             !esp_gdma_write_channel(s->gdma, chan, s->transfer_buf,
                                     s->transfer_bytes)) {
             qemu_log_mask(LOG_GUEST_ERROR, "esp32s3_gpspi: RX DMA failed\n");
         }
-    } else {
+    } else if (!gpspi_routed(s) || (s->regs[R_USER / 4] & USER_MISO)) {
         /* W registers hold bytes little-endian; the host is assumed LE too. */
         memcpy(buf, s->transfer_buf, MIN(s->transfer_bytes, 64));
     }
@@ -131,12 +227,40 @@ static void gpspi_start_transfer(Esp32s3GpspiState *s)
     if (!dma) {
         bits = MIN(bits, 512);
     }
+    uint32_t data_bits = bits;
+    if (gpspi_routed(s)) {
+        uint32_t user = s->regs[R_USER / 4];
+        uint32_t u1 = s->regs[R_USER1 / 4];
+
+        if (!(user & (USER_MOSI | USER_MISO))) {
+            data_bits = bits = 0;
+        }
+        if (gpspi_half_duplex(user)) {
+            bits *= 2;
+        }
+        if (user & USER_COMMAND) {
+            bits += (s->regs[R_USER2 / 4] >> 28) + 1;
+        }
+        if (user & USER_ADDR) {
+            bits += (u1 >> 27) + 1;
+        }
+        if (user & USER_DUMMY) {
+            bits += (u1 & 255) + 1;
+        }
+        if (user & BIT(7)) {
+            bits += extract32(u1, 17, 5) + 1;
+        }
+        if (user & BIT(6)) {
+            bits += extract32(u1, 22, 5) + 1;
+        }
+        gpspi_cs(s, true);
+    }
     /* clkcnt_h/l set the duty cycle; clkcnt_n sets the complete period. */
     int64_t duration_ns = DIV_ROUND_UP(((uint64_t)bits + s->transaction_overhead_clocks) * divider *
                                       NANOSECONDS_PER_SECOND, 80000000) +
                           (uint64_t)s->transaction_overhead_us * 1000;
 
-    s->transfer_bytes = DIV_ROUND_UP(bits, 8);
+    s->transfer_bytes = DIV_ROUND_UP(data_bits, 8);
     duration_ns += s->transaction_overhead_ns;
     if (s->transfer_bytes > 1) {
         duration_ns += s->buffer_overhead_ns;
@@ -193,6 +317,13 @@ static void gpspi_write(void *opaque, hwaddr addr, uint64_t value, unsigned int 
             gpspi_start_transfer(s);
         }
         break;
+    case R_MISC:
+        s->regs[R_MISC / 4] = value;
+        if (gpspi_routed(s)) {
+            gpspi_cs(s, s->cs_active && ((value & CS_KEEP_ACTIVE) ||
+                     (s->regs[R_CMD / 4] & CMD_USR)));
+        }
+        break;
     case R_DMA_INT_ENA: s->int_ena = value; break;
     case R_DMA_INT_CLR: s->int_raw &= ~value; break;
     case R_DMA_INT_SET: s->int_raw |= value; break;
@@ -243,6 +374,10 @@ static void gpspi_reset(DeviceState *dev)
     timer_del(s->transfer_timer);
     qatomic_set(&s->regs[R_CMD / 4], 0);
     memset(&s->regs[1], 0, sizeof(s->regs) - sizeof(s->regs[0]));
+    if (gpspi_routed(s)) {
+        s->regs[R_MISC / 4] = 0x3e;
+        gpspi_cs(s, false);
+    }
     s->int_raw = 0;
     s->int_ena = 0;
     s->transfer_bytes = 0;
@@ -250,6 +385,9 @@ static void gpspi_reset(DeviceState *dev)
 }
 
 static const Property gpspi_properties[] = {
+    DEFINE_PROP_BOOL("spi3", Esp32s3GpspiState, spi3, false),
+    DEFINE_PROP_LINK("gpio", Esp32s3GpspiState, gpio, TYPE_ESP32S3_GPIO,
+                     ESP32S3GPIOState *),
     DEFINE_PROP_LINK("gdma", Esp32s3GpspiState, gdma, TYPE_ESP_GDMA,
                      ESPGdmaState *),
     DEFINE_PROP_UINT32("transaction-overhead-us", Esp32s3GpspiState,
