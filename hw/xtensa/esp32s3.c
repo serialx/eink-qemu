@@ -386,11 +386,12 @@ struct Esp32s3MachineState {
 
     Esp32s3SocState esp32s3;
     DeviceState *flash_dev;
-    bool uc8279_68;
+    const char *x4_panel;
     bool frontlight;
     bool gauge_adc;
 };
 #define TYPE_ESP32S3_MACHINE MACHINE_TYPE_NAME("esp32s3")
+#define TYPE_X4C_MACHINE MACHINE_TYPE_NAME("x4c")
 #define TYPE_X4PRO_MACHINE MACHINE_TYPE_NAME("x4pro")
 #define TYPE_STICKY_MACHINE MACHINE_TYPE_NAME("sticky")
 #define TYPE_EEGO_A4_MACHINE MACHINE_TYPE_NAME("eego_a4")
@@ -986,7 +987,8 @@ static void esp32s3_machine_init(MachineState *machine)
     }
 
     /* Readers have their own panel. Keep it on console 0. */
-    if (sticky || object_dynamic_cast(OBJECT(machine), TYPE_X4PRO_MACHINE) ||
+    if (sticky || object_dynamic_cast(OBJECT(machine), TYPE_X4C_MACHINE) ||
+        object_dynamic_cast(OBJECT(machine), TYPE_X4PRO_MACHINE) ||
         object_dynamic_cast(OBJECT(machine), TYPE_EEGO_A4_MACHINE) ||
         object_dynamic_cast(OBJECT(machine), TYPE_PICCO_MACHINE)) {
         object_unparent(OBJECT(&ss->rgb));
@@ -1158,7 +1160,8 @@ static void esp32s3_machine_init(MachineState *machine)
                                                 sysbus_mmio_get_region(sbd, 0), 1);
             sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(intmatrix_dev, irq));
         }
-        if (object_dynamic_cast(OBJECT(machine), TYPE_X4PRO_MACHINE)) {
+        if (object_dynamic_cast(OBJECT(machine), TYPE_X4PRO_MACHINE) ||
+            object_dynamic_cast(OBJECT(machine), TYPE_X4C_MACHINE)) {
             x4pro_board_init(ss, spi2);
         } else if (object_dynamic_cast(OBJECT(machine), TYPE_PICCO_MACHINE)) {
             picco_board_init(ss, spi2);
@@ -1294,73 +1297,103 @@ static void x4pro_connect_boot(Esp32s3SocState *ss, DeviceState *keys)
     }
 }
 
-/*
- * Xteink X4 Pro board: UC8279/UC8179 panel on GPSPI2 (CS 13, DC 18, RST 14,
- * BUSY_N 6 through GPIO; SCLK 12 and SDA 11 also bit-banged for reads), the
- * Up/Down/Power keys (GPIO 0/7/3), and on I2C0 (SDA 39, SCL 38) the GT911
- * touch (INT 10, RST 4, power enable GPIO2 active-low), BM8563 RTC and
- * CW2017 gauge.
- */
+/* Both S3 Xteinks use GPSPI2 and bit-bang the ID read on MOSI. */
 static void x4pro_board_init(Esp32s3SocState *ss, DeviceState *spi2)
 {
+    static const struct {
+        int dc, rst, busy;
+        const char *keys;
+        int num_keys;
+        int key_pins[7]; /* Up, Down, Power, Back, Confirm, Left, Right */
+    } pro = { 18, 14, 6, "x4pro-keys", 3, { 0, 7, 3 } },
+      classic = { 14, 10, 18, "x4c-keys", 7, { 0, 7, 3, 9, 8, 5, 2 } };
     Esp32s3MachineState *machine = ESP32S3_MACHINE(qdev_get_machine());
+    bool x4c = object_dynamic_cast(OBJECT(machine), TYPE_X4C_MACHINE);
+    const typeof(pro) *pins = x4c ? &classic : &pro;
     DeviceState *gpio = DEVICE(&ss->gpio);
     SSIBus *bus = (SSIBus *)qdev_get_child_bus(spi2, "spi");
-    DeviceState *panel = qdev_new(machine->uc8279_68 ? "uc8279-68" : "uc8179");
+    DeviceState *panel = qdev_new(machine->x4_panel);
+    bool ultrachip = strcmp(machine->x4_panel, "ssd1677") != 0;
+    qemu_irq busy = qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, pins->busy);
+    DeviceState *keys = qdev_new(pins->keys);
+    DeviceState *i2c0 = DEVICE(object_resolve_path_component(OBJECT(ss), "i2c0"));
+    I2CBus *i2c = I2C_BUS(qdev_get_child_bus(i2c0, "i2c"));
+    DeviceState *touch;
+
     qdev_set_id(panel, g_strdup("panel"), &error_fatal);
     ssi_realize_and_unref(panel, bus, &error_fatal);
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 13,
+                                qdev_get_gpio_in_named(panel, SSI_GPIO_CS, 0));
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, pins->dc,
+                                qdev_get_gpio_in_named(panel, "dc", 0));
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, pins->rst,
+                                qdev_get_gpio_in_named(panel, "rst", 0));
+    qdev_connect_gpio_out_named(panel, "busy", 0, busy);
+    qemu_set_irq(busy, ultrachip);
+    if (ultrachip) {
+        qemu_irq sda = qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 11);
 
-    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 13, qdev_get_gpio_in_named(panel, SSI_GPIO_CS, 0));
-    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 18, qdev_get_gpio_in_named(panel, "dc", 0));
-    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 14, qdev_get_gpio_in_named(panel, "rst", 0));
-    qdev_connect_gpio_out_named(panel, "busy", 0, qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 6));
-    qemu_set_irq(qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 6), 1);
-    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 12, qdev_get_gpio_in_named(panel, "sclk", 0));
-    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 11, qdev_get_gpio_in_named(panel, "sda", 0));
-    qdev_connect_gpio_out_named(panel, "sda-out", 0, qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 11));
-    qemu_set_irq(qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 11), 1);
+        qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 12,
+                                    qdev_get_gpio_in_named(panel, "sclk", 0));
+        qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 11,
+                                    qdev_get_gpio_in_named(panel, "sda", 0));
+        qdev_connect_gpio_out_named(panel, "sda-out", 0, sda);
+        qemu_irq_raise(sda);
+    }
 
-    DeviceState *keys = qdev_new("x4pro-keys");
-    object_property_add_child(qdev_get_machine(), "x4pro-keys", OBJECT(keys));
-    static const int key_pins[] = { 0, 7, 3 };
-    for (int k = 0; k < ARRAY_SIZE(key_pins); k++) {
-        qdev_connect_gpio_out(keys, k, qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, key_pins[k]));
+    object_property_add_child(qdev_get_machine(), pins->keys, OBJECT(keys));
+    for (int k = 0; k < pins->num_keys; k++) {
+        qdev_connect_gpio_out(keys, k, qdev_get_gpio_in_named(
+            gpio, ESP32S3_GPIO_IN, pins->key_pins[k]));
     }
     x4pro_connect_boot(ss, keys);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(keys), &error_fatal);
 
-    DeviceState *i2c0 = DEVICE(object_resolve_path_component(OBJECT(ss), "i2c0"));
-    I2CBus *i2c = I2C_BUS(qdev_get_child_bus(i2c0, "i2c"));
-    DeviceState *touch = x4pro_add_i2c(i2c, "gt911", 0x5d);
+    if (x4c) {
+        qemu_irq_lower(qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 21));
+        x4pro_add_i2c(i2c, "qmi8658", 0x6b);
+    } else {
+        touch = x4pro_add_i2c(i2c, "gt911", 0x5d);
+    }
     x4pro_add_i2c(i2c, "bm8563", 0x51);
     x4pro_add_i2c(i2c, "cw2017", 0x63);
-    qdev_connect_gpio_out_named(touch, "int", 0, qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 10));
-    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 2,
-                                qemu_irq_invert(qdev_get_gpio_in_named(touch, "power", 0)));
-    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 4, qdev_get_gpio_in_named(touch, "rst", 0));
+    if (!x4c) {
+        qdev_connect_gpio_out_named(touch, "int", 0, qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 10));
+        qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 2,
+                                    qemu_irq_invert(qdev_get_gpio_in_named(touch, "power", 0)));
+        qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 4, qdev_get_gpio_in_named(touch, "rst", 0));
+    }
 }
 
 static char *x4pro_get_panel(Object *obj, Error **errp)
 {
     Esp32s3MachineState *s = ESP32S3_MACHINE(obj);
 
-    return g_strdup(s->uc8279_68 ? "uc8279-68" : "uc8179");
+    return g_strdup(s->x4_panel);
 }
 
 static void x4pro_set_panel(Object *obj, const char *value, Error **errp)
 {
     Esp32s3MachineState *s = ESP32S3_MACHINE(obj);
 
-    if (strcmp(value, "uc8179") && strcmp(value, "uc8279-68")) {
+    if (!strcmp(value, "uc8179")) {
+        s->x4_panel = "uc8179";
+    } else if (!strcmp(value, "uc8279-68")) {
+        s->x4_panel = "uc8279-68";
+    } else if (object_dynamic_cast(obj, TYPE_X4C_MACHINE)) {
+        if (!strcmp(value, "ssd1677")) {
+            s->x4_panel = "ssd1677";
+        } else {
+            error_setg(errp, "X4 Classic panel must be uc8179, uc8279-68 or ssd1677");
+        }
+    } else {
         error_setg(errp, "X4 Pro panel must be uc8179 or uc8279-68");
-        return;
     }
-    s->uc8279_68 = !strcmp(value, "uc8279-68");
 }
 
 static void x4pro_machine_instance_init(Object *obj)
 {
-    ESP32S3_MACHINE(obj)->uc8279_68 = true;
+    ESP32S3_MACHINE(obj)->x4_panel = "uc8279-68";
 }
 
 static void reader_machine_defaults(MachineClass *mc)
@@ -1405,6 +1438,17 @@ static void x4pro_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "panel", x4pro_get_panel, x4pro_set_panel);
     object_class_property_set_description(oc, "panel",
                                          "Panel: uc8279-68 (default) or uc8179");
+}
+
+static void x4c_machine_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    reader_machine_defaults(mc);
+    mc->desc = "Xteink X4 Classic (ESP32-S3R8, 800x480 e-paper)";
+    object_class_property_add_str(oc, "panel", x4pro_get_panel, x4pro_set_panel);
+    object_class_property_set_description(oc, "panel",
+        "Panel: uc8279-68 (default), uc8179 or ssd1677");
 }
 
 typedef struct StickyMachineState {
@@ -1904,6 +1948,13 @@ static const TypeInfo x4pro_info = {
     .instance_init = x4pro_machine_instance_init,
 };
 
+static const TypeInfo x4c_info = {
+    .name = TYPE_X4C_MACHINE,
+    .parent = TYPE_ESP32S3_MACHINE,
+    .class_init = x4c_machine_class_init,
+    .instance_init = x4pro_machine_instance_init,
+};
+
 /* Initialize machine type */
 static void esp32s3_machine_class_init(ObjectClass *oc, const void *data)
 {
@@ -1926,6 +1977,7 @@ static void esp32s3_machine_type_init(void)
 {
     type_register_static(&esp32s3_info);
     type_register_static(&x4pro_info);
+    type_register_static(&x4c_info);
     type_register_static(&eego_info);
     type_register_static(&picco_info);
     type_register_static(&sticky_info);
