@@ -4,9 +4,9 @@
 usage: drive.py flash.bin sd.img log.txt STEP...
 steps:  wait:SECONDS     press:KEY[:MS]     touch:X,Y[:MS]    shot:FILE.png
         hmp:COMMAND      (any monitor command, output printed)
-KEY: up|down|power on S3 boards (also home on X4 Pro and EEGOREAD A4); back|confirm|left|right|up|down|power on the X3/X4.
-The machine follows the image's chip (X4MACHINE=x3|x4|x4pro|picco|eego_a4|sticky overrides).
-X4PANEL selects the display on X4 and Sticky (default ssd1677) and X4 Pro (default uc8279-68).
+KEY: up|down|power on S3 boards (also home on X4 Pro and EEGOREAD A4); back|confirm|left|right|up|down|power on X3, X4 and X4 Classic.
+The machine follows the image's chip (X4MACHINE=x3|x4|x4pro|x4c|picco|eego_a4|sticky overrides).
+X4PANEL selects the display on X4 and Sticky (default ssd1677) and X4 Pro and X4 Classic (default uc8279-68).
 X4CONSOLE selects uart0 (Sticky default) or usb (default elsewhere).
 The command-line tool (eink-qemu/cli, eink-qemu/desktop/cli/README.md) does
 this and more: waits on the log and the screen, heaps, comparisons."""
@@ -91,6 +91,8 @@ try:
             time.sleep(int(ms or 150) / 1000)
             hmp(f"qom-set /machine/{target} {key} false")
         elif kind == "touch":
+            if machine == "x4c":
+                sys.exit("X4 Classic has no touchscreen")
             xy, _, ms = arg.partition(":")
             x, y = map(int, xy.split(","))
             hmp(f"qom-set /machine/{touch} touch {x},{y}")

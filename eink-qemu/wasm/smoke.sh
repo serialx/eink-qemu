@@ -102,7 +102,7 @@ def run(machine, flash, firmware=False):
             machine_args, mapping = launch_options(flash, [])
             if mapping:
                 timing += ['-global', 'gslx680.touch-map=' + mapping]
-        if machine in ('x4', 'x4pro', 'sticky') and os.environ.get('X4PANEL'):
+        if machine in ('x4', 'x4pro', 'x4c', 'sticky') and os.environ.get('X4PANEL'):
             machine_args += ',panel=' + os.environ['X4PANEL']
         command = [str(Path(native) / ('qemu-system-' + arch)),
             '-L', str(root / 'pc-bios'), '-machine', machine_args,
@@ -231,6 +231,7 @@ try:
     if firmware_machine != 'x4pro':
         run('x4pro', evidence / 'blank.bin')
     if rom_only:
+        run('x4c', evidence / 'blank.bin')
         run('eego_a4', evidence / 'blank.bin')
         blank = evidence / 'blank-sticky.bin'
         blank.write_bytes(bytes(32 * 1024 * 1024))

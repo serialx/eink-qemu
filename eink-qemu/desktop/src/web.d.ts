@@ -2,7 +2,7 @@
 // Globals installed by the browser page's dependency-free modules
 // (../wasm/web): imported as modules here, or loaded as classic scripts by
 // the web build's index.html (vite.config.ts).
-type Machine = 'x3' | 'x4' | 'x4pro' | 'picco' | 'eego_a4' | 'sticky';
+type Machine = 'x3' | 'x4' | 'x4pro' | 'x4c' | 'picco' | 'eego_a4' | 'sticky';
 declare const FlashImage: {
   imageRecord(bytes: Uint8Array): { machine: Machine | null; offline: boolean };
   writeRecord(flash: Uint8Array, machine: Machine, offline?: boolean): void;

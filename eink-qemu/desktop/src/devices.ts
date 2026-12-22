@@ -4,7 +4,7 @@ import seeed from '../../profiles/seeed.json' with { type: 'json' };
 import type { FirmwareInfo, Settings } from './types';
 
 export const devicesOf = (chip: FirmwareInfo['chip']): Machine[] =>
-  chip === 'ESP32-C3' ? ['x3', 'x4'] : chip === 'ESP32-S3' ? ['x4pro', 'picco', 'eego_a4', 'sticky'] : [];
+  chip === 'ESP32-C3' ? ['x3', 'x4'] : chip === 'ESP32-S3' ? ['x4pro', 'x4c', 'picco', 'eego_a4', 'sticky'] : [];
 
 /** Mirror core/src/firmware.rs. Ignore markers in inactive OTA slots. */
 export function vendorDevice(image: Uint8Array): Machine | null {
@@ -23,7 +23,10 @@ export function deviceOf(chip: FirmwareInfo['chip'], path: string, remembered?: 
   if (chip === 'ESP32-S3' && tokens.includes('picco')) return 'picco';
   if (chip === 'ESP32-S3' && tokens.includes('sticky')) return 'sticky';
   if (chip === 'ESP32-S3' && (tokens.includes('eego') || tokens.includes('eegoread'))) return 'eego_a4';
-  if (chip === 'ESP32-S3' && image && !tokens.includes('x4pro')) return vendorDevice(image) ?? 'x4pro';
+  if (chip === 'ESP32-S3' && !tokens.includes('x4pro')) {
+    if (tokens.some((t, i) => ['x4c', 'x4cla', 'x4classic'].includes(t) || (t === 'x4' && tokens[i + 1] === 'classic'))) return 'x4c';
+    if (image) return vendorDevice(image) ?? 'x4pro';
+  }
   return devices[0] ?? null;
 }
 
@@ -36,7 +39,7 @@ export function selectedDevice(device: Settings['device'], firmware: Pick<Firmwa
 }
 
 export const shortNames: Record<Machine, string> = {
-  x3: 'X3', x4: 'X4', x4pro: 'X4 Pro', picco: 'BOOX Picco', eego_a4: 'EEGOREAD A4', sticky: 'reTerminal Sticky',
+  x3: 'X3', x4: 'X4', x4pro: 'X4 Pro', x4c: 'X4 Classic', picco: 'BOOX Picco', eego_a4: 'EEGOREAD A4', sticky: 'reTerminal Sticky',
 };
 export const machines = Object.keys(shortNames) as Machine[];
 
@@ -50,7 +53,9 @@ export function machineName(machine: Machine) {
   return name + ' · ' + screenSize(machine).join(' × ');
 }
 
-export function panelFor(machine: Machine | null, panel: string, stickyPanel = panel) {
-  if (machine === 'sticky') return stickyPanel === 'ssd2677' ? stickyPanel : 'ssd1677';
-  return panel === 'uc8179' ? panel : 'uc8279-68';
+export const panelKey = (machine: Machine | null) =>
+  machine === 'sticky' ? 'stickyPanel' : machine === 'x4c' ? 'x4cPanel' : 'panel';
+
+export function panelFor(machine: Machine | null, settings: Pick<Settings, ReturnType<typeof panelKey>>) {
+  return settings[panelKey(machine)];
 }

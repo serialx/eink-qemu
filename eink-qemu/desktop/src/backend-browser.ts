@@ -50,12 +50,13 @@ function saveBlob(bytes: Uint8Array, name: string) {
 
 /* Settings: the URL first (?device= ?panel= ?wifi=off ?ghosting=0 ?turbo=0),
    then what this browser saved, then the defaults. */
-const KEYS = { device: 'eink-qemu-device', panel: 'eink-qemu-panel', stickyPanel: 'eink-qemu-sticky-panel', wifi: 'eink-qemu-wifi', ghosting: 'eink-qemu-ghosting', turbo: 'eink-qemu-turbo' };
+const KEYS = { device: 'eink-qemu-device', panel: 'eink-qemu-panel', x4cPanel: 'eink-qemu-x4c-panel', stickyPanel: 'eink-qemu-sticky-panel', wifi: 'eink-qemu-wifi', ghosting: 'eink-qemu-ghosting', turbo: 'eink-qemu-turbo' };
 const saved = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 function loadSettings(): Settings {
   const device = params.get('device') ?? saved(KEYS.device);
   const legacy = saved(KEYS.panel);
-  const requested = params.get('panel');
+  const requested = device === 'x4c' ? null : params.get('panel');
+  const x4cPanel = (device === 'x4c' || device === 'auto' || !device ? params.get('panel') : null) ?? saved(KEYS.x4cPanel);
   const panel = requested?.startsWith('uc') ? requested : legacy;
   const stickyPanel = params.get('stickyPanel') ?? (requested?.startsWith('ssd') ? requested : saved(KEYS.stickyPanel) ?? legacy);
   const on = (name: 'wifi' | 'ghosting' | 'turbo') => {
@@ -67,6 +68,7 @@ function loadSettings(): Settings {
   return {
     device: device === 'auto' || MACHINES.includes(device as Machine) ? device as Settings['device'] : 'auto',
     panel: panel === 'uc8179' ? panel : 'uc8279-68',
+    x4cPanel: x4cPanel === 'ssd1677' || x4cPanel === 'uc8179' ? x4cPanel : 'uc8279-68',
     stickyPanel: stickyPanel === 'ssd2677' ? stickyPanel : 'ssd1677',
     wifi: on('wifi'), wifiMode: 'nat', ghosting: on('ghosting'), turbo: on('turbo'),
     firmware: null, card: null, elf: null, elfAuto: false,
@@ -646,7 +648,7 @@ export const browser: Backend = {
       firmwareStore.device(id, device).catch(() => {});
     }
     try {
-      for (const key of ['device', 'panel', 'stickyPanel', 'wifi', 'ghosting', 'turbo'] as const) {
+      for (const key of ['device', 'panel', 'x4cPanel', 'stickyPanel', 'wifi', 'ghosting', 'turbo'] as const) {
         if (!(key in patch)) continue;
         const value = settings[key];
         localStorage.setItem(KEYS[key], typeof value === 'boolean' ? (value ? '1' : '0') : value);

@@ -62,7 +62,7 @@ impl Chip {
     /// A missing hint should never cause a warning about a default device.
     pub fn filename_device(self, path: &Path) -> Option<&'static str> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let tokens: Vec<_> = name.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+        let tokens: Vec<_> = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()).collect();
         let has = |token: &str| tokens.iter().any(|t| t.eq_ignore_ascii_case(token));
         match self {
             Self::C3 if has("x3") => Some("x3"),
@@ -71,6 +71,8 @@ impl Chip {
             Self::S3 if has("sticky") => Some("sticky"),
             Self::S3 if has("eego") || has("eegoread") => Some("eego_a4"),
             Self::S3 if has("x4pro") => Some("x4pro"),
+            Self::S3 if has("x4c") || has("x4cla") || has("x4classic") ||
+                tokens.windows(2).any(|pair| pair[0].eq_ignore_ascii_case("x4") && pair[1].eq_ignore_ascii_case("classic")) => Some("x4c"),
             _ => None,
         }
     }
@@ -79,7 +81,7 @@ impl Chip {
     pub fn devices(self) -> &'static [&'static str] {
         match self {
             Chip::C3 => &["x3", "x4"],
-            Chip::S3 => &["x4pro", "picco", "eego_a4", "sticky"],
+            Chip::S3 => &["x4pro", "x4c", "picco", "eego_a4", "sticky"],
         }
     }
 }

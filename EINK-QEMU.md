@@ -110,7 +110,7 @@ provenance, licenses and regeneration commands are in
 [eink-qemu/boot/](eink-qemu/boot/README.md). CrossPoint X3 images (those that
 carry its `cphw`/`dev_det` strings) get its cached device type in NVS.
 See [Sticky](#seeed-studio-reterminal-sticky) for the Seeed first-run settings.
-`--machine x3|x4|x4pro|picco|eego_a4|sticky` checks that the image matches
+`--machine x3|x4|x4pro|x4c|picco|eego_a4|sticky` checks that the image matches
 the requested machine.
 
 Other inputs:

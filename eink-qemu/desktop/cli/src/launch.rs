@@ -378,7 +378,8 @@ pub fn prepare(args: &RunArgs, firmware: &Path, dir: PathBuf) -> Result<Prepared
         ("sticky", _) => return Err("sticky requires --panel ssd1677 or ssd2677".into()),
         (_, Some("ssd2677")) => return Err("--panel ssd2677 requires sticky".into()),
         ("x4", panel) => panel.unwrap_or("ssd1677"),
-        (_, Some("ssd1677")) => return Err("--panel ssd1677 requires the x4 machine or sticky".into()),
+        ("x4c", panel) => panel.unwrap_or("uc8279-68"),
+        (_, Some("ssd1677")) => return Err("--panel ssd1677 requires x4, x4c or sticky".into()),
         ("x4pro", panel) => panel.unwrap_or("uc8279-68"),
         _ => "",
     };

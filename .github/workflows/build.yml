@@ -205,12 +205,14 @@ jobs:
         run: |
           # eink-qemu: the board machines must come up (no firmware: blank flash spins in the ROM)
           head -c 16777216 /dev/zero > blank.bin
-          if [ "${{ matrix.target }}" = xtensa-softmmu ]; then bin=qemu-system-xtensa; m=x4pro; else bin=qemu-system-riscv32; m=x3; fi
+          if [ "${{ matrix.target }}" = xtensa-softmmu ]; then bin=qemu-system-xtensa; machines="x4pro x4c"; else bin=qemu-system-riscv32; machines=x3; fi
           set +e
-          timeout 10 install/qemu/bin/$bin -machine $m -display none -serial null -monitor none \
-            -drive file=blank.bin,if=mtd,format=raw -nic user,model=esp32_wifi
-          rc=$?
-          [ $rc = 124 ] || { echo "machine $m exited with $rc"; exit 1; }
+          for m in $machines; do
+            timeout 10 install/qemu/bin/$bin -machine $m -display none -serial null -monitor none \
+              -drive file=blank.bin,if=mtd,format=raw -nic user,model=esp32_wifi
+            rc=$?
+            [ $rc = 124 ] || { echo "machine $m exited with $rc"; exit 1; }
+          done
 
       - name: Bundle Windows DLLs (${{ matrix.target }} @ ${{ matrix.platform }})
         if : ${{ matrix.platform == 'x86_64-w64-mingw32' }}

@@ -313,5 +313,17 @@ button.toggle[aria-pressed="true"]:hover:enabled { background: var(--brand-tint)
   content: ''; width: 7px; height: 7px; border-radius: 50%; background: #484742; box-shadow: 0 0 0 2px #bbb9af;
 }
 .bezel > #keys button[data-edge="bottom"]::after { display: none; }
-#setup-devices { flex-wrap: wrap; }
+/* X4 Classic has a page key on each side and two split rockers below the screen. */
+.bezel:has(> #keys[data-machine="x4c"]:not(:empty)) { padding-inline: 62px; padding-bottom: 56px; min-width: 268px; }
+.bezel > #keys[data-machine="x4c"] button { width: 52px; min-width: 0; padding-inline: 2px; }
+.bezel > #keys[data-machine="x4c"] [data-key="Up"] { left: 5px; }
+.bezel > #keys[data-machine="x4c"] :is([data-key="Up"], [data-key="Down"]) { top: max(60px, 27% - 28px, 12% + 32px); height: 56px; }
+.bezel > #keys[data-machine="x4c"] [data-edge="front"] { bottom: 6px; width: 62px; flex-direction: column; gap: 2px; }
+.bezel > #keys[data-machine="x4c"] [data-key="Back"] { left: calc(50% - 98px); }
+.bezel > #keys[data-machine="x4c"] [data-key="Confirm"] { left: calc(50% - 36px); }
+.bezel > #keys[data-machine="x4c"] [data-key="Left"] { left: calc(50% + 36px); }
+.bezel > #keys[data-machine="x4c"] [data-key="Right"] { left: calc(50% + 98px); }
+.bezel > #keys[data-machine="x4c"] :is([data-key="Back"], [data-key="Left"]) { border-radius: 10px 0 0 10px; }
+.bezel > #keys[data-machine="x4c"] :is([data-key="Confirm"], [data-key="Right"]) { border-radius: 0 10px 10px 0; }
+#setup-devices, #setup-panel .segmented { flex-wrap: wrap; }
 #screen:has(> canvas) { display: block; width: auto; aspect-ratio: auto; padding: 0; }

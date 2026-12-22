@@ -493,6 +493,7 @@ fn validate_start(options: &mut StartOptions, length: usize) -> Result<(), AppEr
     match options.machine.as_str() {
         "x4" => options.panel = "ssd1677".into(),
         "sticky" if !ssd => options.panel = "ssd1677".into(),
+        "x4c" if options.panel == "ssd2677" => options.panel = "uc8279-68".into(),
         "x4pro" if ssd => options.panel = "uc8279-68".into(),
         _ => {}
     }
@@ -1075,6 +1076,7 @@ pub fn run() {
                     settings.wifi_mode = spec.options.wifi_mode.as_str().into();
                     match spec.machine.as_str() {
                         "sticky" => settings.sticky_panel = spec.options.panel.clone(),
+                        "x4c" => settings.x4c_panel = spec.options.panel.clone(),
                         "x4pro" => settings.panel = spec.options.panel.clone(),
                         _ => {}
                     }
@@ -1241,6 +1243,7 @@ mod automation_tests {
         for (machine, mib, panel, expected) in [
             ("sticky", 32, "uc8179", "ssd1677"), ("sticky", 32, "ssd2677", "ssd2677"),
             ("eego_a4", 16, "uc8179", "uc8179"), ("x4pro", 16, "ssd2677", "uc8279-68"),
+            ("x4c", 16, "ssd1677", "ssd1677"), ("x4c", 16, "ssd2677", "uc8279-68"),
             ("x4", 16, "uc8179", "ssd1677"),
         ] {
             let mut options: StartOptions = serde_json::from_value(serde_json::json!({

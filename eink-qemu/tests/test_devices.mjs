@@ -56,7 +56,7 @@ test('filename hints and saved choices match core/src/firmware.rs', () => {
 
 test('only boards for the chip are offered, default first', () => {
   assert.deepEqual(devicesOf('ESP32-C3'), ['x3', 'x4']);
-  assert.deepEqual(devicesOf('ESP32-S3'), ['x4pro', 'picco', 'eego_a4', 'sticky']);
+  assert.deepEqual(devicesOf('ESP32-S3'), ['x4pro', 'x4c', 'picco', 'eego_a4', 'sticky']);
   assert.deepEqual(devicesOf(null), []);
   assert.equal(deviceOf(null, 'x4.bin'), null);
 });
@@ -70,16 +70,18 @@ test('large S3 images suggest Sticky and explicit choices survive detection', ()
 test('portrait sizes and panel defaults survive switching between S3 boards', () => {
   assert.deepEqual(screenSize('eego_a4'), [552, 768]);
   assert.deepEqual(screenSize('sticky'), [480, 800]);
-  assert.equal(panelFor('sticky', 'uc8179'), 'ssd1677');
-  assert.equal(panelFor('sticky', 'ssd2677'), 'ssd2677');
-  assert.equal(panelFor('x4pro', 'ssd2677'), 'uc8279-68');
-  assert.equal(panelFor('x4pro', 'uc8179'), 'uc8179');
+  assert.deepEqual(screenSize('x4c'), [480, 800]);
+  const settings = {panel: 'uc8179', x4cPanel: 'ssd1677', stickyPanel: 'ssd2677'};
+  assert.equal(panelFor('sticky', settings), 'ssd2677');
+  assert.equal(panelFor('x4c', settings), 'ssd1677');
+  assert.equal(panelFor('x4pro', settings), 'uc8179');
 });
 
 test('Auto rechecks the current image record before filename and chip on every start', () => {
   const image = new Uint8Array(0x8c40);
   for (const [chip, recorded, hint, fallback] of [
     ['ESP32-C3', 'x4', 'x3', 'x3'],
+    ['ESP32-S3', 'x4c', 'picco', 'x4pro'],
     ['ESP32-S3', 'picco', 'eego_a4', 'x4pro'],
     ['ESP32-S3', 'eego_a4', 'picco', 'x4pro'],
   ]) {

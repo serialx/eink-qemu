@@ -4,7 +4,7 @@
    is written only when the caller passes one (CrossPoint's, firmware.ts). */
 'use strict';
 globalThis.FlashImage = (() => {
-    const chips = {x3: 5, x4: 5, x4pro: 9, picco: 9, eego_a4: 9, sticky: 9};
+    const chips = {x3: 5, x4: 5, x4pro: 9, x4c: 9, picco: 9, eego_a4: 9, sticky: 9};
     const flashSize = machine => machine === 'sticky' ? 0x2000000 : 0x1000000;
     const recordAt = 0x8c00, recordSize = 64;
     const recordArea = bytes => bytes.subarray(recordAt, recordAt + recordSize);

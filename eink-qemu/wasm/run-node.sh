@@ -2,7 +2,7 @@
 # Headless Node launcher. Ctrl-a c switches between the guest console and the HMP monitor.
 # Accurate timing is the default; TURBO=1 opts into fast, non-accurate timing.
 # HMP screendump paths use /host followed by the absolute host path.
-# X4PANEL selects the display on X4 (default ssd1677), X4 Pro (default uc8279-68) and Sticky (default ssd1677).
+# X4PANEL selects the display on X4 (default ssd1677), X4 Pro and X4 Classic (default uc8279-68) and Sticky (default ssd1677).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 case "${WASM64_MODE:-32}" in
@@ -30,7 +30,7 @@ machine=${machine_args%%,*}
 if [ "$offline" = 1 ] && [ -n "${WIFI_ASSETS:-}" ]; then exit 2; fi
 case "$machine" in
     x3|x4) arch=riscv32; shift_bits=0; accel=tcg,tb-size=64 ;;
-    x4pro|sticky|eego_a4) arch=xtensa; shift_bits=0; accel=tcg,tb-size=64 ;;
+    x4pro|x4c|sticky|eego_a4) arch=xtensa; shift_bits=0; accel=tcg,tb-size=64 ;;
     picco) arch=xtensa; shift_bits=2; accel=tcg,tb-size=64 ;;
     *) echo "unsupported machine: $machine" >&2; exit 2 ;;
 esac

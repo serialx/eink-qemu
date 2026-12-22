@@ -34,7 +34,7 @@ FLAGS = {"encrypted": 1, "readonly": 2}
 
 RECORD = TABLE_OFFSET + TABLE_SIZE
 RECORD_END = RECORD + 64
-BOARDS = {"x3": 5, "x4": 5, "x4pro": 9, "picco": 9, "eego_a4": 9, "sticky": 9}
+BOARDS = {"x3": 5, "x4": 5, "x4pro": 9, "x4c": 9, "picco": 9, "eego_a4": 9, "sticky": 9}
 
 
 def image_record(image, *, check_chip=False):
@@ -92,16 +92,21 @@ def device(path, chip, length=0, image=None):
 
 
 def filename_device(path, chip):
-    tokens = {t.lower() for t in re.split("[^a-zA-Z0-9]+", Path(path).name)}
+    tokens = [t.lower() for t in re.findall("[a-zA-Z0-9]+", Path(path).name)]
     if chip == 5:
         return "x3" if "x3" in tokens else "x4" if "x4" in tokens else None
     if "picco" in tokens:
         return "picco"
     if "sticky" in tokens:
         return "sticky"
-    if {"eego", "eegoread"} & tokens:
+    if "eego" in tokens or "eegoread" in tokens:
         return "eego_a4"
-    return "x4pro" if "x4pro" in tokens else None
+    if "x4pro" in tokens:
+        return "x4pro"
+    if chip == 9 and (any(t in ("x4c", "x4cla", "x4classic") for t in tokens)
+                      or ("x4", "classic") in zip(tokens, tokens[1:])):
+        return "x4c"
+    return None
 
 
 def detect_chip(data, machine=None):

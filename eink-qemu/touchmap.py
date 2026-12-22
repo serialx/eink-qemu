@@ -44,7 +44,7 @@ def inspect_flash(path):
 def machine_options(machine):
     args = os.environ.get("X4MACHINE") or machine
     panel = os.environ.get("X4PANEL", "")
-    if machine in ("x4", "x4pro", "sticky"):
+    if machine in ("x4", "x4pro", "x4c", "sticky"):
         for option in args.split(",")[1:]:
             if option.startswith("panel="):
                 return args, option[6:]

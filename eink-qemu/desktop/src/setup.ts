@@ -5,14 +5,14 @@
    what it reports and hands choices back. */
 import type { Settings, Setup } from './types';
 import type { BridgeInspection } from './bridge-types';
-import { selectedDevice, devicesOf, machines, panelFor, shortNames as names } from './devices.ts';
+import { selectedDevice, devicesOf, machines, panelFor, panelKey, shortNames as names } from './devices.ts';
 
 export type RunOption = 'wifi' | 'ghosting' | 'turbo';
 export interface SetupHandlers {
   choose(): void;
   recent(path: string): void;
   device(device: Machine): void;
-  panel(panel: Settings['panel' | 'stickyPanel']): void;
+  panel(patch: Partial<Pick<Settings, ReturnType<typeof panelKey>>>): void;
   option(option: RunOption, on: boolean): void;
   wifiMode(mode: Settings['wifiMode']): void;
   manageBridge?(trigger: HTMLElement): void;
@@ -22,11 +22,12 @@ export interface SetupHandlers {
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const otherChip: Record<string, string> = {
-  'ESP32-C3': 'X4 Pro, Picco, EEGOREAD A4 and Sticky take ESP32-S3 firmware', 'ESP32-S3': 'X3 and X4 take ESP32-C3 firmware',
+  'ESP32-C3': 'X4 Pro, X4 Classic, Picco, EEGOREAD A4 and Sticky take ESP32-S3 firmware', 'ESP32-S3': 'X3 and X4 take ESP32-C3 firmware',
 };
 const panels: Record<Settings['panel' | 'stickyPanel'], string> = { 'uc8279-68': 'UC8279 (0x68, default)', uc8179: 'UC8179', ssd1677: 'SSD1677 (default)', ssd2677: 'SSD2677' };
 const options: RunOption[] = ['wifi', 'ghosting', 'turbo'];
-export const hasGhosting = (device: Machine | null) => device === 'x3' || device === 'x4pro' || device === 'eego_a4';
+export const hasGhosting = (device: Machine | null, settings: Settings) =>
+  device === 'x3' || device === 'x4pro' || device === 'eego_a4' || (device === 'x4c' && settings.x4cPanel !== 'ssd1677');
 
 const chip = $<HTMLButtonElement>('flash');
 const card = $('setup-card');
@@ -132,12 +133,14 @@ export function paintSetup(next: Setup | null, nextIdle: boolean) {
   const panel = $<HTMLDetailsElement>('setup-panel');
   $('setup-sticky').hidden = device !== 'sticky';
   $<HTMLInputElement>('sticky-guide').disabled = !idle;
-  panel.hidden = device !== 'x4pro' && device !== 'sticky';
+  panel.hidden = device !== 'x4pro' && device !== 'sticky' && device !== 'x4c';
   if (next) {
-    const selected = panelFor(device, next.settings.panel, next.settings.stickyPanel);
-    $('setup-panel-value').textContent = panels[selected];
+    const selected = panelFor(device, next.settings);
+    $('setup-panel-value').textContent = device === 'x4c' && selected === 'ssd1677' ? 'SSD1677' : panels[selected];
+    panel.querySelector<HTMLElement>('[data-panel="ssd1677"] span')!.hidden = device !== 'sticky';
     for (const b of panel.querySelectorAll<HTMLButtonElement>('[data-panel]')) {
-      b.hidden = b.dataset.panel!.startsWith('ssd') !== (device === 'sticky');
+      b.hidden = device === 'x4c' ? b.dataset.panel === 'ssd2677'
+        : b.dataset.panel!.startsWith('ssd') !== (device === 'sticky');
       b.setAttribute('aria-checked', String(b.dataset.panel === selected));
       b.disabled = !idle;
     }
@@ -168,7 +171,7 @@ export function paintSetup(next: Setup | null, nextIdle: boolean) {
   }).join('');
 
   // The run options.
-  $('ghosting').closest<HTMLElement>('.option')!.hidden = !hasGhosting(device);
+  $('ghosting').closest<HTMLElement>('.option')!.hidden = !next || !hasGhosting(device, next.settings);
   for (const option of options) {
     const on = next?.settings[option] ?? true;
     const toggle = $<HTMLButtonElement>(option);
@@ -210,7 +213,11 @@ $('setup-devices').addEventListener('click', (event) => {
 });
 $('setup-panel').addEventListener('click', (event) => {
   const b = (event.target as Element).closest<HTMLButtonElement>('[data-panel]');
-  if (b && b.getAttribute('aria-checked') !== 'true') { open(false); handlers?.panel(b.dataset.panel as Settings['panel' | 'stickyPanel']); }
+  if (state && b && !b.disabled && b.getAttribute('aria-checked') !== 'true') {
+    const device = selectedDevice(state.settings.device, state.firmware);
+    open(false);
+    handlers?.panel({ [panelKey(device)]: b.dataset.panel });
+  }
 });
 $('setup-wifi')?.addEventListener('click', (event) => {
   const b = (event.target as Element).closest<HTMLButtonElement>('[data-wifi-mode]');

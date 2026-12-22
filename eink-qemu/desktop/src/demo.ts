@@ -205,10 +205,12 @@ function demoSetup(machine: Machine) {
   };
   const elfOf = (env: string) => ({ path: `/Users/me/crosspoint/.pio/build/${env}/firmware.elf`, name: 'firmware.elf', size: 88_223_200 });
   const params = new URLSearchParams(location.search);
-  const panel = params.get('panel') === 'uc8179' ? 'uc8179' : 'uc8279-68';
+  const panel = machine !== 'x4c' && params.get('panel') === 'uc8179' ? 'uc8179' : 'uc8279-68';
   const stickyPanel = (params.get('stickyPanel') ?? params.get('panel')) === 'ssd2677' ? 'ssd2677' : 'ssd1677';
   let setup: Setup = {
-    settings: { device: machine, panel, stickyPanel, wifi: true, wifiMode: 'nat', ghosting: true, turbo: true, firmware: builds.current.path,
+    settings: { device: machine, panel, stickyPanel,
+      x4cPanel: machine === 'x4c' && params.get('panel') === 'ssd1677' ? 'ssd1677'
+        : machine === 'x4c' && params.get('panel') === 'uc8179' ? 'uc8179' : 'uc8279-68', wifi: true, wifiMode: 'nat', ghosting: true, turbo: true, firmware: builds.current.path,
       card: null, elf: elfOf(machine).path, elfAuto: true },
     firmware: builds.current, elf: elfOf(machine), elfMatches: true, elfSkipped: null,
     recent: [
@@ -238,7 +240,7 @@ function demoSetup(machine: Machine) {
         recent: [entry, ...setup.recent.filter((r) => r !== entry)] });
     },
     device: (device) => settings({ device }),
-    panel: (panel) => settings(panel === 'ssd1677' || panel === 'ssd2677' ? { stickyPanel: panel } : { panel }),
+    panel: settings,
     option: (option, on) => settings({ [option]: on }),
     wifiMode: (wifiMode) => settings({ wifiMode }),
     chooseElf: () => paint({ ...setup, elf: elfOf(setup.firmware!.parent), elfMatches: true, settings: { ...setup.settings, elfAuto: false } }),

@@ -813,10 +813,10 @@ impl Session {
         if let Some(share) = &self.qemu.share {
             args.extend(["-L".into(), share.to_string_lossy().into_owned()]);
         }
-        let x4_ultrachip = machine == "x4" && options.panel != "ssd1677";
+        let x4_ultrachip = matches!(machine, "x4" | "x4c") && options.panel != "ssd1677";
         args.extend([
             "-machine".into(),
-            if matches!(machine, "x4pro" | "sticky") || x4_ultrachip {
+            if matches!(machine, "x4pro" | "x4c" | "sticky") || x4_ultrachip {
                 format!("{machine},panel={}", options.panel)
             } else {
                 machine.to_string()
@@ -834,6 +834,7 @@ impl Session {
                 .map_err(|_| AppError::new("EQEMU", "Invalid turbo resources; run prepare-resources.sh again."))?;
             let key = match machine {
                 "x4" if x4_ultrachip => "x4-uc",
+                "x4c" if !x4_ultrachip => "x4c-ssd",
                 "sticky" if options.panel == "ssd2677" => "sticky-2677",
                 _ => machine,
             };
@@ -850,7 +851,7 @@ impl Session {
             }
         }
         if let Some(ms) = options.power_hold_ms {
-            let keys = if machine == "x3" || machine == "x4" { "x3-keys" } else { "x4pro-keys" };
+            let keys = match machine { "x3" | "x4" => "x3-keys", "x4c" => "x4c-keys", _ => "x4pro-keys" };
             args.extend(["-global".into(), format!("{keys}.power-boot-ms={ms}")]);
         }
         args.extend([

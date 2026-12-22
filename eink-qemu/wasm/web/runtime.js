@@ -77,22 +77,22 @@ for (const type of ['keydown', 'keyup']) document.addEventListener(type, event =
 window.addEventListener('blur', () => homeKey(false));
 // Keep these overrides in sync with eink-qemu/turbo-args.sh.
 function turboProperties(machine, panel) {
+    const sdmmc = ['x4pro', 'x4c', 'picco'].includes(machine);
     const controller = machine === 'eego_a4' ? 'uc8279c-a4' : 'uc8179';
     const properties = [
-        // The X4 Pro and Picco cards sit on the S3's SDMMC host, not on SPI.
-        ...(machine === 'x4pro' || machine === 'picco' ? [] : ['read-access-us', 'read-seq-access-us', 'read-repeat-us', 'read-next-us',
+        ...(sdmmc ? [] : ['read-access-us', 'read-seq-access-us', 'read-repeat-us', 'read-next-us',
             'write-busy-us', 'write-random-busy-us', 'write-repeat-busy-us',
             'write-block-busy-us', 'write-stop-busy-us', 'write-stop-decrement-us',
             'write-stop-random-extra-us'].map(name => `ssi-sd.${name}=0`)),
         ...['transaction-overhead-us', 'transaction-overhead-ns', 'buffer-overhead-ns']
             .map(name => `driver=ssi.esp32s3.gpspi,property=${name},value=0`),
         'driver=ssi.esp32s3.gpspi,property=zero-wire-time,value=on',
-        ...(['x4pro', 'picco'].includes(machine) ? ['dwc_sdmmc.timing=off'] : []),
+        ...(sdmmc ? ['dwc_sdmmc.timing=off'] : []),
         'esp32_wifi.rx-frame-us=500',
         ...(machine === 'x3' ?
             [...['frame-us', 'refresh-overhead-us'].map(name => `uc8279.${name}=0`),
                 ...['pon-ms', 'pof-ms', 'busy-ms'].map(name => `uc8279.${name}=1`)] :
-            machine === 'sticky' ? [`${panel}.busy-ms=1`] :
+            machine === 'sticky' || (machine === 'x4c' && panel === 'ssd1677') ? [`${panel}.busy-ms=1`] :
             (machine === 'x4' || machine === 'picco') ? ['ssd1677.busy-ms=1'] :
             [`${controller}.frame-us=1`, ...['pon-ms', 'pof-ms', 'busy-ms'].map(name => `${controller}.${name}=1`)])
     ];
@@ -217,13 +217,13 @@ window.addEventListener('message', async ({source, origin, data}) => {
         const {machine, touchMap, panel = machine === 'sticky' ? 'ssd1677' : 'uc8279-68', flash, sd, rom, wifi = true, turbo = false, ghosting = true} = data;
         machineType = machine;
         const machineArgs = [machine];
-        if (machine === 'x4pro' || machine === 'sticky') machineArgs.push(`panel=${panel}`);
+        if (['x4pro', 'x4c', 'sticky'].includes(machine)) machineArgs.push(`panel=${panel}`);
         if (machine === 'eego_a4') {
             for (const [key, value] of Object.entries(data.machineOptions ?? {})) {
                 machineArgs.push(`${key}=${value}`);
             }
         }
-        const ink = {x3: 'uc8279', x4pro: 'uc8179', eego_a4: 'uc8279c-a4'}[machine];
+        const ink = {x3: 'uc8279', x4pro: 'uc8179', x4c: panel === 'ssd1677' ? null : 'uc8179', eego_a4: 'uc8279c-a4'}[machine];
         // Touch firmware distinguishes taps from long presses in guest time. Keep its
         // interactive clock paced even with faster peripheral timings, or an
         // ordinary host click can become a multi-second guest long press.

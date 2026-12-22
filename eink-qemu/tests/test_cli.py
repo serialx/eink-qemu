@@ -83,20 +83,20 @@ class Cli(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.tmp = Path(self.dir.name)
 
-    def test_ssd1677_requires_c3_x4(self):
+    def test_x4pro_rejects_ssd1677(self):
         app = self.tmp / 'app.bin'
         app.write_bytes(app_image(9))
         result = cli('run', str(app), '--machine', 'x4pro', '--panel', 'ssd1677',
                      '--out', str(self.tmp / 'run'))
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('--panel ssd1677 requires the x4 machine', result.stdout)
+        self.assertIn('--panel ssd1677 requires x4, x4c or sticky', result.stdout)
 
     def test_flash_matches_mkflash(self):
         sys.path.insert(0, str(ROOT))
         from importlib import import_module
         mkflash = import_module('eink-qemu.mkflash')
         out = self.tmp / 'flash.bin'
-        for chip, board in [(5, 'x3'), (5, 'x4'), (9, 'x4pro'), (9, 'picco'), (9, 'eego_a4'), (9, 'sticky')]:
+        for chip, board in [(5, 'x3'), (5, 'x4'), (9, 'x4pro'), (9, 'x4c'), (9, 'picco'), (9, 'eego_a4'), (9, 'sticky')]:
             with self.subTest(board=board):
                 build = self.tmp / board
                 build.mkdir()
@@ -195,7 +195,7 @@ class Cli(unittest.TestCase):
         from importlib import import_module
         mkflash = import_module('eink-qemu.mkflash')
         flash, dest = self.tmp / 'flash.bin', self.tmp / 'copy.bin'
-        for board in ('x4', 'picco', 'eego_a4', 'sticky'):
+        for board in ('x4', 'x4c', 'picco', 'eego_a4', 'sticky'):
             src = self.tmp / (board + '.bin')
             src.write_bytes(app_image(5 if board == 'x4' else 9))
             flash.write_bytes(mkflash.make_flash(src))

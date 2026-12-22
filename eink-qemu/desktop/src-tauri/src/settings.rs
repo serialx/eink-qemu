@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 pub struct Settings {
     pub device: String,
     pub panel: String,
+    pub x4c_panel: String,
     pub sticky_panel: String,
     pub wifi: bool,
     pub wifi_mode: String,
@@ -46,6 +47,7 @@ impl Default for Settings {
         Self {
             device: "auto".into(),
             panel: "uc8279-68".into(),
+            x4c_panel: "uc8279-68".into(),
             sticky_panel: "ssd1677".into(),
             wifi: true,
             wifi_mode: WifiMode::default().as_str().into(),
@@ -68,6 +70,7 @@ impl Default for Settings {
 pub struct SettingsPatch {
     pub device: Option<String>,
     pub panel: Option<String>,
+    pub x4c_panel: Option<String>,
     pub sticky_panel: Option<String>,
     pub wifi: Option<bool>,
     pub wifi_mode: Option<String>,
@@ -75,7 +78,7 @@ pub struct SettingsPatch {
     pub turbo: Option<bool>,
 }
 
-pub const DEVICES: [&str; 7] = ["auto", "x3", "x4", "x4pro", "picco", "eego_a4", "sticky"];
+pub const DEVICES: [&str; 8] = ["auto", "x3", "x4", "x4pro", "x4c", "picco", "eego_a4", "sticky"];
 pub const PANELS: [&str; 4] = ["uc8279-68", "uc8179", "ssd1677", "ssd2677"];
 
 impl Settings {
@@ -120,6 +123,10 @@ impl Settings {
         if !DEVICES.contains(&settings.device.as_str()) {
             problems.push(format!("Unknown device \"{}\" in the settings; using Auto.", settings.device));
             settings.device = "auto".into();
+        }
+        if !matches!(settings.x4c_panel.as_str(), "uc8279-68" | "uc8179" | "ssd1677") {
+            problems.push(format!("Unknown X4 Classic panel {}. Using UC8279.", settings.x4c_panel));
+            settings.x4c_panel = "uc8279-68".into();
         }
         if !matches!(settings.sticky_panel.as_str(), "ssd1677" | "ssd2677") {
             problems.push(format!("Unknown Sticky panel {}. Using SSD1677.", settings.sticky_panel));
@@ -169,6 +176,12 @@ impl Settings {
                 return Err(format!("Unknown panel: {panel}."));
             }
             next.panel = panel;
+        }
+        if let Some(panel) = patch.x4c_panel {
+            if !matches!(panel.as_str(), "uc8279-68" | "uc8179" | "ssd1677") {
+                return Err(format!("Unknown X4 Classic panel: {panel}."));
+            }
+            next.x4c_panel = panel;
         }
         if let Some(panel) = patch.sticky_panel {
             if !matches!(panel.as_str(), "ssd1677" | "ssd2677") {
@@ -262,10 +275,13 @@ mod tests {
         let mut problems = Vec::new();
         let mut settings = Settings::decode(br#"{"panel":"uc8179"}"#, &mut problems).unwrap();
         assert_eq!(settings.sticky_panel, "ssd1677");
+        assert_eq!(settings.x4c_panel, "uc8279-68");
+        settings.apply(serde_json::from_str(r#"{"x4cPanel":"ssd1677"}"#).unwrap()).unwrap();
         settings.apply(serde_json::from_str(r#"{"stickyPanel":"ssd2677"}"#).unwrap()).unwrap();
         let bytes = serde_json::to_vec(&settings).unwrap();
         let loaded = Settings::decode(&bytes, &mut problems).unwrap();
         assert_eq!(loaded.panel, "uc8179");
+        assert_eq!(loaded.x4c_panel, "ssd1677");
         assert_eq!(loaded.sticky_panel, "ssd2677");
         assert!(settings.apply(serde_json::from_str(r#"{"stickyPanel":"uc8179"}"#).unwrap()).is_err());
         let old = Settings::decode(br#"{"panel":"ssd2677"}"#, &mut problems).unwrap();

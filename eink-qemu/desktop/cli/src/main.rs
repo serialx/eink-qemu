@@ -171,7 +171,7 @@ enum Command {
     Flash {
         firmware: PathBuf,
         output: PathBuf,
-        #[arg(long, value_parser = ["x3", "x4", "x4pro", "picco", "eego_a4", "sticky"])]
+        #[arg(long, value_parser = ["x3", "x4", "x4pro", "x4c", "picco", "eego_a4", "sticky"])]
         machine: Option<String>,
         /// Partition table for an app .bin or a build directory (CSV or binary; default: the bundled board layout).
         #[arg(long, value_name = "CSV|BIN")]
@@ -208,10 +208,10 @@ pub struct RunArgs {
     /// Copy a host file or folder onto the card before boot: HOST or HOST=/CARD/DIR (default /). Repeatable.
     #[arg(long, value_name = "HOST[=DIR]")]
     pub put: Vec<String>,
-    /// Board: x3, x4, x4pro, picco, eego_a4 or sticky. Default: filename hint, else the chip's default (ESP32-C3 = x3, ESP32-S3 = x4pro).
-    #[arg(long, value_parser = ["x3", "x4", "x4pro", "picco", "eego_a4", "sticky"])]
+    /// Board: x3, x4, x4pro, x4c, picco, eego_a4 or sticky. Default: filename hint, else the chip's default (ESP32-C3 = x3, ESP32-S3 = x4pro).
+    #[arg(long, value_parser = ["x3", "x4", "x4pro", "x4c", "picco", "eego_a4", "sticky"])]
     pub machine: Option<String>,
-    /// Display panel for X4 (default ssd1677) or Sticky (default ssd1677), or X4 Pro (default uc8279-68).
+    /// Display panel for X4 (default ssd1677) or Sticky (default ssd1677), or X4 Pro and X4 Classic (default uc8279-68).
     #[arg(long, value_parser = ["ssd1677", "ssd2677", "uc8279-68", "uc8179"])]
     pub panel: Option<String>,
     /// Partition table for an app .bin or a build directory: the firmware's partitions.csv or its binary table.

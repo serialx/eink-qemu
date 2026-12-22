@@ -2,8 +2,8 @@
 # Boot a flash image. X4CONSOLE=usb|uart0 overrides the firmware log source.
 # usage: eink-qemu/run.sh flash.bin [sd.img] [extra qemu args...]
 # The record wins over filename hints. Chip defaults: ESP32-S3 -> x4pro,
-# ESP32-C3 -> x3. X4MACHINE=x3|x4|x4pro|picco|eego_a4|sticky overrides filename hints.
-# X4PANEL selects the display on X4 and Sticky (default ssd1677) and X4 Pro (default uc8279-68).
+# ESP32-C3 -> x3. X4MACHINE=x3|x4|x4pro|x4c|picco|eego_a4|sticky overrides filename hints.
+# X4PANEL selects the display on X4 and Sticky (default ssd1677) and X4 Pro and X4 Classic (default uc8279-68).
 # Wi-Fi: "PICSimLabWifi" uses NAT, forwarding host port 8080 to guest port 80.
 #   X4WIFI_MODE=bridge opts into LAN bridging; X4BR selects the interface.
 #   Bridge defaults: Linux br0, macOS en0, Windows TAP adapter eink-qemu.
