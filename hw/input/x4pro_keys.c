@@ -1,8 +1,8 @@
 /*
  * Xteink X4 Pro physical keys: Up (GPIO0), Down (GPIO7), Power (GPIO3),
  * active low with pull-ups. X4 Classic adds Back, Confirm, Left and Right.
- * Power can be active high for the EEGOREAD A4. Driven from the host keyboard (Up/Down arrows, P)
- * and from QOM bool properties "up", "down", "power" for scripted presses:
+ * Power can be active high for the EEGOREAD A4. Use the host keyboard
+ * or QOM bool properties for scripted presses e.g.
  *   qom-set /machine/x4pro-keys down true
  * "power-boot-ms" holds Power pressed that long when the RTC controller
  * signals a cold power-on ("boot" line 0), or a wake from deep sleep by a pad
