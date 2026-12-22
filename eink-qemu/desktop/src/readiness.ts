@@ -34,6 +34,8 @@ const SETTLE_MS = 5000;
 const bootFailure = /No bootable app partitions|invalid segment length|Image hash failed|Failed to verify app image|invalid magic byte|Checksum failure|ota data partition invalid and no factory/;
 /** Quiet screen (and no new ROM banner) for this long makes firmware without a profile ready. */
 export const QUIET_MS = 5000;
+// A later release may rename its UI marker. Allow a longer quiet screen to finish boot.
+const MISSING_MARKER_QUIET_MS = 120_000;
 
 export class Readiness {
   /** Seconds from boot to the Home screen (CrossPoint), or to the last screen
@@ -238,9 +240,12 @@ export class Readiness {
   screen(blank = false) {
     // A blank panel (before the firmware draws, mid-flash) is not a finished
     // boot: it drops the quiet-screen candidate until something is drawn.
-    if (this.awaitRom || this.beforeDraw) return;
-    this.lastScreenAt = blank || this.skipFirstDraw ? null : this.now();
-    this.skipFirstDraw = false;
+    if (this.awaitRom) return;
+    if (!this.beforeDraw && this.skipFirstDraw) {
+      this.skipFirstDraw = false;
+      return;
+    }
+    this.lastScreenAt = blank ? null : this.now();
   }
 
   /** Called every second or so: decides a quiet screen, which no event marks. */
@@ -264,8 +269,9 @@ export class Readiness {
       }
       return;
     }
-    if (this.beforeDraw || this.lastScreenAt === null) return;
-    if (now - this.lastScreenAt < QUIET_MS || (this.lastRomAt !== null && now - this.lastRomAt < QUIET_MS)) return;
+    if (this.lastScreenAt === null) return;
+    const quietNeeded = this.beforeDraw ? MISSING_MARKER_QUIET_MS : QUIET_MS;
+    if (now - this.lastScreenAt < quietNeeded || (this.lastRomAt !== null && now - this.lastRomAt < QUIET_MS)) return;
     this.decided = true;
     this.bootSeconds = Math.max(0, this.lastScreenAt - this.startedAt) / 1000;
     this.status(`${this.prefix()} · Ready · screen settled ${this.bootSeconds.toFixed(2)} s after boot`);

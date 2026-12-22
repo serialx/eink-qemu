@@ -12,6 +12,9 @@ use crate::profiles::{CROSSPOINT, XTEINK_STOCK};
 use regex::Regex;
 use std::sync::LazyLock;
 
+/// A later release may rename its UI marker. Fall back only after this long without a draw.
+const MISSING_MARKER_QUIET_S: f64 = 120.0;
+
 /// The ESP ROM or second-stage bootloader refusing the image.
 static BOOT_FAILURE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"No bootable app partitions|invalid segment length|Image hash failed|Failed to verify app image|invalid magic byte|Checksum failure|ota data partition invalid and no factory").unwrap()
@@ -244,10 +247,13 @@ impl Readiness {
         // The stock firmware's power gate turned the device off: its quiet
         // screen is not a finished boot.
         let settled = screen_quiet.is_some_and(|q| {
+            if self.before_draw.is_some() {
+                return q >= quiet_needed.max(MISSING_MARKER_QUIET_S);
+            }
             let first = if self.skip_first_draw { previous_update } else { Some(now - q) };
             q >= quiet_needed && self.draw_after.is_none_or(|t| first.is_some_and(|draw| draw > t))
         });
-        if !self.crosspoint && !self.await_rom && !self.power_wait && rom_quiet && self.before_draw.is_none() && settled {
+        if !self.crosspoint && !self.await_rom && !self.power_wait && rom_quiet && settled {
             return Verdict::Ready("screen-quiet");
         }
         Verdict::Waiting
@@ -304,6 +310,19 @@ mod tests {
             r.feed("ESP-ROM:esp32s3-20210327", 64.0);
             r.feed("I (836) app_init: Project name:     another_project", 65.0);
             assert_eq!(r.verdict(Some(6.0), 5.0, 72.0), Verdict::Ready("screen-quiet"));
+        }
+    }
+
+    #[test]
+    fn missing_ui_marker_falls_back_after_two_quiet_minutes() {
+        for project in ["reterminal_template", "eegoread_firmware"] {
+            let mut r = Readiness::new();
+            r.feed(&format!("I (835) app_init: Project name:     {project}"), 1.0);
+            assert_eq!(r.verdict(None, 5.0, 130.0), Verdict::Waiting);
+            assert_eq!(r.verdict(Some(119.99), 5.0, 260.0), Verdict::Waiting);
+            assert!(r.waiting_for().contains("waiting for the firmware to start drawing its UI"));
+            assert_eq!(r.verdict(Some(120.0), 150.0, 260.01), Verdict::Waiting);
+            assert_eq!(r.verdict(Some(120.0), 5.0, 260.01), Verdict::Ready("screen-quiet"));
         }
     }
 
