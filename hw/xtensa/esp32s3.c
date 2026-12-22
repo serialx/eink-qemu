@@ -156,6 +156,7 @@ typedef struct Esp32s3SocState {
     ESP32S3SysTimerState systimer;
 
     DeviceState *jtag;
+    DeviceState *ble;
     ESPRgbState rgb;
 
     MemoryRegion iomem;
@@ -186,6 +187,13 @@ static void remove_cpu_watchpoints(XtensaCPU* xcs)
             cpu_watchpoint_remove_by_ref(CPU(xcs), xcs->env.cpu_watchpoint[i]);
             xcs->env.cpu_watchpoint[i] = NULL;
         }
+    }
+}
+
+static void esp32s3_ble_power_down(void *opaque, int n, int level)
+{
+    if (level) {
+        device_cold_reset(DEVICE(opaque));
     }
 }
 
@@ -1014,8 +1022,6 @@ static void esp32s3_machine_init(MachineState *machine)
         } stubs[] = {
             /* Wi-Fi MAC: hal_init waits for bit 0 after a reset write */
             { 0x60033000, 0x1000, { 0xD14 }, { 1u << 0 }, 1, false },
-            /* BLE controller clock ready. No RF activity. */
-            { 0x60042000, 0x1000, { 0 }, { BIT(15) }, 1, true },
             /* LEDC clock and duty readback, with no audible buzzer. */
             { DR_REG_LEDC_BASE, 0x1000, { 0 }, { 0 }, 0, true },
         };
@@ -1038,11 +1044,27 @@ static void esp32s3_machine_init(MachineState *machine)
         }
     }
 
+    /* S3 ROM ets_backup_dma_copy accesses this bank via 0x6001a000. */
+    sysbus_create_simple("misc.esp32s3.apb-backup", 0x6001a000,
+                         qdev_get_gpio_in(intmatrix_dev,
+                                          ETS_PERI_BACKUP_INTR_SOURCE));
+
     {
         DeviceState *ble = qdev_new("misc.esp32s3.ble");
 
+        ss->ble = ble;
         object_property_add_child(OBJECT(ss), "ble", OBJECT(ble));
+        qdev_prop_set_bit(ble, "low-power", sticky);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(ble), &error_fatal);
+        if (sticky) {
+            qdev_connect_gpio_out_named(DEVICE(&ss->rtc_cntl),
+                "digital-power-down", 0,
+                qemu_allocate_irq(esp32s3_ble_power_down, ble, 0));
+            sysbus_mmio_map(SYS_BUS_DEVICE(ble), 1, 0x60042000);
+            sysbus_connect_irq(SYS_BUS_DEVICE(ble), 0,
+                               qdev_get_gpio_in(intmatrix_dev,
+                                                ETS_RWBLE_INTR_SOURCE));
+        }
         memory_region_add_subregion_overlap(sys_mem, 0x60031000,
                                             sysbus_mmio_get_region(SYS_BUS_DEVICE(ble), 0), 1);
     }
@@ -1438,6 +1460,7 @@ static void sticky_rail_timeout(void *opaque)
         return;
     }
     esp32s3_latch_off(ss);
+    device_cold_reset(ss->ble);
     qemu_irq_lower(s->imu_power);
     qemu_irq_lower(s->climate_power);
     qemu_irq_lower(s->touch_power);

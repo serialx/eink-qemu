@@ -166,9 +166,12 @@ static void esp32s3_rtc_start_sleep(Esp32s3RtcCntlState *s)
     bool timer = (ena & WAKE_TIMER) && (s->slp_timer[1] & SLP_TIMER1_ALARM_EN);
     uint32_t awake;
 
-    if (deep && (s->dig_iso & DIG_AUTOHOLD_EN)) {
-        s->dig_iso |= DIG_AUTOHOLD;
-        esp32s3_rtc_hold(s);
+    if (deep) {
+        if (s->dig_iso & DIG_AUTOHOLD_EN) {
+            s->dig_iso |= DIG_AUTOHOLD;
+            esp32s3_rtc_hold(s);
+        }
+        qemu_irq_pulse(s->digital_power_down);
     }
     s->sleeping = true;
     qemu_set_irq(s->sleep_state, 1);
@@ -575,6 +578,8 @@ static void esp32s3_rtc_cntl_init(Object *obj)
     sysbus_init_irq(sbd, &s->irq);
     qdev_init_gpio_out_named(DEVICE(sbd), s->hold, "hold", ARRAY_SIZE(s->hold));
     qdev_init_gpio_out_named(DEVICE(sbd), &s->sleep_state, "sleep", 1);
+    qdev_init_gpio_out_named(DEVICE(sbd), &s->digital_power_down,
+                             "digital-power-down", 1);
     qdev_init_gpio_out_named(DEVICE(sbd), &s->dig_reset_req, ESP32S3_RTC_DIG_RESET_GPIO, 1);
     qdev_init_gpio_out_named(DEVICE(sbd), &s->cpu_reset_req[0], ESP32S3_RTC_CPU_RESET_GPIO, ESP32S3_CPU_COUNT);
     qdev_init_gpio_out_named(DEVICE(sbd), &s->cpu_stall_req[0], ESP32S3_RTC_CPU_STALL_GPIO, ESP32S3_CPU_COUNT);
