@@ -35,7 +35,7 @@ and Kohei Tokunaga's WebAssembly JIT. Where each piece came from is in
 | Xteink X4 Classic | ESP32-S3 | `x4c` | `qemu-system-xtensa` | Seven keys plus Reset, SDMMC, UC8279 (default), UC8179 or SSD1677. Timing is approximate. |
 | Xteink X3 | ESP32-C3 | `x3` | `qemu-system-riscv32` | Full board, SD, panel and CPU timing calibrated on a real X3 |
 | Xteink X4 | ESP32-C3 | `x4` | `qemu-system-riscv32` | SSD1677 (default), UC8179 or UC8279-68; SSD1677 refresh timing simplified |
-| BOOX Picco | ESP32-S3 | `picco` | `qemu-system-xtensa` | Runs firmware; panel waveforms and charging simplified |
+| BOOX Picco | ESP32-S3 | `picco` | `qemu-system-xtensa` | DEPG0397 with uploaded SSD1677 waveforms. Refresh timing and charging are approximate. |
 | EEGOREAD A4 | ESP32-S3 | `eego_a4` | `qemu-system-xtensa` | UC8279C, touch and Home, SPI card, ADC or CW2015 battery gauge, optional frontlight controller |
 | Seeed Studio reTerminal Sticky | ESP32-S3 | `sticky` | `qemu-system-xtensa` | SSD1677 or SSD2677, touch, shared SPI card bus, 32 MiB flash, UART0 |
 

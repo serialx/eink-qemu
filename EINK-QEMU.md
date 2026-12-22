@@ -1127,9 +1127,23 @@ empty `spiffs` partition for LittleFS; this allocation is for the emulator.
 Merged flash images retain their original layout and contents.
 
 The board includes the SSD1677 display, Up/Down/Power keys, TMA525C touch,
-SGM41562 charger, BM8563 RTC, QMI8658 motion sensor and SDMMC card. Display
-waveforms and charging are simplified; frontlight brightness, multitouch and
-touch-controller firmware updates are not simulated.
+SGM41562 charger, BM8563 RTC, QMI8658 motion sensor and SDMMC card. Charging
+is simplified. Frontlight brightness, multitouch and touch-controller
+firmware updates are not simulated.
+
+The display reports the DEPG0397 panel ID. For each pair of RED and BW bits,
+the model applies the uploaded waveform to the previous shade. This lets a
+single refresh clear old text, draw new text with gray edges and leave the
+white background white. Image waveforms can produce four shades. Both
+built-in modes use the BW plane. The Picco model has no inverted four-gray
+OTP table at temperature code `0x67`.
+
+The display ignores transfers while BUSY is high and shows the new picture
+when BUSY falls. Switching the panel rails alone leaves the picture intact.
+Master activation takes a fixed 300 ms of guest time by default
+(`-global ssd1677.busy-ms=N`), regardless of waveform length. The model
+approximates ink saturation and omits voltage and temperature effects.
+Other Picco panel variants are not emulated.
 
 Host pointer taps last at least 100 ms of guest time so slower emulation does
 not collapse a click between UI polls. Set `-global tma525c.host-touch-ms=0`
