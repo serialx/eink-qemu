@@ -1,0 +1,60 @@
+"""ESP32-S3 matrix routing on the Sticky shared display/card bus."""
+from importlib import import_module
+
+boot = import_module('eink-qemu.tests.test_x4pro_boot')
+GPIO = 0x60004000
+MUX = 0x60009000
+SPI2 = 0x60024000
+SPI3 = 0x60025000
+MOSI, MISO, SIO = 1 << 27, 1 << 28, 1 << 17
+CS, DC = 1 << 15, 1 << 16
+PANEL = '/machine/peripheral/panel'
+
+
+class StickyRoutes(boot.StockBootHarness):
+    machine = 'sticky,panel=ssd2677'
+    flash_size = 32 << 20
+    extra_qemu_args = ["-global", "x4pro-keys.power-boot-ms=0"]
+
+    def setUp(self):
+        super().setUp()
+        for pin in (8, 12, 13, 14, 15, 16, 17):
+            self.write(MUX + 4 * (pin + 1), 0x1200)  # matrix, input enabled
+        self.output(13, 101)
+        self.output(14, 103)
+        self.output(15, 110)
+        self.input(103, 14)
+        self.write(GPIO + 8, DC | (1 << 8) | (1 << 17))
+        self.write(GPIO + 0x24, DC | (1 << 8) | (1 << 17))
+        self.write(GPIO + 0x0c, 1 << 17)
+        self.write(GPIO + 8, 1 << 17)
+        self.write(GPIO + 0x14, 1 << 15)
+        self.write(GPIO + 0x30, 1 << 15)
+        self.write(SPI2 + 0x20, 0x3e)
+        self.write(SPI2 + 0x0c, 7 << 12)
+        self.command('clock_step 10000000')
+
+    def output(self, pin, signal):
+        self.write(GPIO + 0x554 + 4 * pin, signal)
+
+    def input(self, signal, pin):
+        self.write(GPIO + 0x154 + 4 * signal, 0x80 | pin)
+
+    def start(self, user, value, bits=8):
+        self.write(SPI2 + 0x10, user)
+        self.write(SPI2 + 0x98, value)
+        self.write(SPI2 + 0x1c, bits - 1)
+        self.write(SPI2, 1 << 23)  # UPDATE
+        self.write(SPI2, 1 << 24)  # USR
+
+    def exchange(self, user, value=0):
+        self.start(user, value)
+        self.command('clock_step 100000')
+        return self.read(SPI2 + 0x98) & 255
+
+    def test_three_wire_uses_d_without_q(self):
+        # SPI_DEVICE_HALFDUPLEX | SPI_DEVICE_3WIRE, no SD MISO installed.
+        self.write(GPIO + 0x0c, DC)
+        self.exchange(MOSI | SIO, 0x70)
+        self.write(GPIO + 8, DC)
+        self.assertEqual(self.exchange(MISO | SIO), 7)
