@@ -121,7 +121,8 @@ Other inputs:
 - A complete 16 MiB (Sticky 32 MiB) flash image passes through unchanged:
   `python3 eink-qemu/mkflash.py dump.bin flash.bin`.
 - A real-device dump: `esptool.py --chip esp32s3 read_flash 0 0x1000000 flash.bin`
-  (works only if the device does not use flash encryption).
+  for a 16 MiB board. Use `esptool.py --chip esp32s3 read_flash 0 0x2000000 flash.bin`
+  for Sticky. These commands require unencrypted flash.
 
 `mkflash.sh` remains a compatibility wrapper. `run.sh` and `drive.py` select
 the board from flash size, chip and filename. Set `X4MACHINE` to override it.
@@ -1013,7 +1014,7 @@ when comparing with captures from before this change.
 
 The X4 shares the X3's ESP32-C3, so the chip header cannot tell them apart.
 The desktop app, browser page, CLI and composer default a C3 image to `x3`.
-The desktop app, browser page and Rust CLI also recognize filename tokens:
+The desktop app, browser page, CLI, composer and shell launchers recognize filename tokens.
 `x4` without `x3` selects X4; both or neither select X3. Tokens contain ASCII
 letters and digits and ignore case; folders and `x4pro` do not
 count as `x4`. A saved choice for that firmware wins over the filename.
@@ -1043,8 +1044,9 @@ in landscape.
 
 ## BOOX Picco (`-machine picco`, ESP32-S3)
 
-ESP32-S3 chip detection alone defaults to the X4 Pro, so the Picco needs an
-explicit board selection: `X4MACHINE=picco` and `--machine picco`, or
+ESP32-S3 chip detection alone defaults to the X4 Pro. The shell launchers,
+composer, CLI, desktop app and browser recognize the filename token `picco`.
+To choose it explicitly, use `X4MACHINE=picco`, `--machine picco` or
 **BOOX Picco** / `?device=picco` in the browser.
 
 ```sh
@@ -1182,8 +1184,9 @@ describes the side buttons. Hold AI / Power for three seconds to start.
 The emulator supplies this hold at power-on.
 When online, tap it for Home or hold for one second for voice input.
 Up and Down turn pages. Hold both for one second to turn off. CrossPoint
-uses AI / Power for Confirm on tap and sleep on hold. P and Enter both
-press AI / Power. The bottom Reset pinhole resets the chip.
+uses AI / Power for Confirm on tap and sleep on hold. In the desktop app
+and browser, P and Enter both press AI / Power. In the SDL window use P,
+Up and Down. The bottom Reset pinhole resets the chip.
 
 ## Hardware to model (X4 Pro pin map, from freeink-sdk BoardConfig.h `XTEINK_X4_PRO`)
 
