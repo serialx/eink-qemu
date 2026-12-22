@@ -62,11 +62,13 @@ if [ "${TURBO:-0}" = 1 ]; then
         timing+=("$arg")
     done < <(sh "$ROOT/eink-qemu/turbo-args.sh" "$machine" "${X4PANEL:-}")
 fi
+machine_args=$machine
 if [ "$machine" = eego_a4 ]; then
-    touch_map=$(python3 "$ROOT/eink-qemu/touchmap.py" "$flash.run" "$@")
+    profile=$(python3 "$ROOT/eink-qemu/touchmap.py" "$flash.run" "$@")
+    machine_args=${profile%%:*}
+    touch_map=${profile#*:}
     [ -z "$touch_map" ] || set -- -global "gslx680.touch-map=$touch_map" "$@"
 fi
-machine_args=$machine
 if { [ "$machine" = sticky ] || [ "$machine" = x4pro ] || [ "$machine" = x4 ]; } && [ -n "${X4PANEL:-}" ]; then
     machine_args="$machine,panel=$X4PANEL"
 fi

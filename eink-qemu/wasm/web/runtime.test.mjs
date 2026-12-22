@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import vm from 'node:vm';
 import {test} from 'node:test';
 
-async function boot(machine, panel, turbo = false, wifi = false, touchMap) {
+async function boot(machine, panel, turbo = false, wifi = false, touchMap, machineOptions) {
     const listeners = {}, scripts = [];
     const window = {addEventListener: (name, fn) => { listeners[name] = fn; }};
     const parent = {location: {search: ''}, postMessage() {}};
@@ -17,7 +17,7 @@ async function boot(machine, panel, turbo = false, wifi = false, touchMap) {
             createElement: () => ({}), body: {append: script => scripts.push(script.src)}}});
     vm.runInContext(readFileSync(new URL('./runtime.js', import.meta.url), 'utf8'), context);
     await listeners.message({source: parent, origin: 'http://localhost',
-        data: {type: 'boot', machine, panel, turbo, wifi, touchMap}});
+        data: {type: 'boot', machine, panel, turbo, wifi, touchMap, machineOptions}});
     return {args: Array.from(window.Module.arguments), scripts, context};
 }
 
@@ -148,8 +148,18 @@ test('Node auto-detects S3 filenames, routes UART0 and sends the selected turbo 
             writeFileSync(file, data);
             const run = extra => execFileSync('bash', [launcher, file, sd, ...extra],
                 {env, encoding: 'utf8', timeout: 5000});
-            assert.match(run([]), /gslx680\.touch-map=linear/);
-            assert.doesNotMatch(run(['-global', 'gslx680.touch-map=fitted']), /gslx680\.touch-map=linear/);
+            const china = run([]);
+            assert.match(china, /-machine eego_a4,gauge=adc /);
+            assert.match(china, /gslx680\.touch-map=linear/);
+            const manualTouch = run(['-global', 'gslx680.touch-map=fitted']);
+            assert.doesNotMatch(manualTouch, /gslx680\.touch-map=linear/);
+            assert.match(manualTouch, /-machine eego_a4,gauge=adc /);
+            assert.doesNotMatch(run(['-machine', 'gauge=cw2015']), /gauge=adc/);
+            data.write('eegoread_firmware\0', 0x10050);
+            writeFileSync(file, data);
+            const globalA4 = run([]);
+            assert.match(globalA4, /-machine eego_a4 /);
+            assert.match(globalA4, /gslx680\.touch-map=five-point/);
         }
     }
 });
@@ -160,5 +170,14 @@ test('only regional A4 builds override the default fitted touch map', async () =
         const {args} = await boot(machine, undefined, false, false, map);
         const override = machine === 'eego_a4' && map && map !== 'fitted';
         assert.deepEqual(args.filter(a => a.includes('gslx680.touch-map=')), override ? [`gslx680.touch-map=${map}`] : []);
+    }
+});
+
+test('the China profile selects the ADC A4 without affecting global or other boards', async () => {
+    for (const [machine, region, expected] of [['eego_a4', 'china', 'eego_a4,gauge=adc'],
+        ['eego_a4', 'global', 'eego_a4'], ['sticky', 'china', 'sticky,panel=ssd1677']]) {
+        const profile = JSON.parse(readFileSync(new URL(`../../profiles/eego-${region}.json`, import.meta.url)));
+        const {args} = await boot(machine, undefined, false, false, profile.touch_map, profile.machine_options);
+        assert.equal(args[args.indexOf('-machine') + 1], expected);
     }
 });

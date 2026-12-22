@@ -1109,14 +1109,20 @@ the Chinese factory layout with two 0x770000-byte slots, app0 at 0x10000
 and both OTA selection sectors initialized. The GPIO matrix routes the
 panel and card by pin so firmware can swap SPI hosts.
 
-The defaults are `-machine eego_a4,frontlight=on,gauge=cw2015`. Use
-`frontlight=off` for the unlit model or `gauge=adc` for the older board.
-The gauge and ADC report synthetic values. The light controller records
-the two brightness levels without simulating illumination. Touch handles
-one contact. On each launch the tools check the active app in flash.
-CrossPoint 2.1.0 uses the default fitted touch calibration. EEGO global
-1.2.0 needs `-global gslx680.touch-map=five-point` and the China builds
-use `-global gslx680.touch-map=linear`. The Home pad has a separate
+The launchers check the active app in flash on each start and select the
+board variant and touch calibration automatically. EEGO China 1.3.2 and
+1.3.6 expect the older ADC board. They leave the card unpowered on the
+CW2015 board and ask you to insert a card even when one is present.
+
+| Firmware | Machine | Touch option |
+| --- | --- | --- |
+| EEGO China 1.3.2 and 1.3.6 | `eego_a4,gauge=adc` | `-global gslx680.touch-map=linear` |
+| EEGO global 1.2.0 | `eego_a4,gauge=cw2015` (default) | `-global gslx680.touch-map=five-point` |
+| CrossPoint 2.1.0 | `eego_a4,gauge=cw2015` (default) | fitted (default) |
+
+Use `frontlight=off` for the unlit model. The gauge and ADC report synthetic
+values. The light controller records the two brightness levels without
+simulating illumination. Touch handles one contact. The Home pad has a separate
 report. For example, send
 `qom-set /machine/gslx680 home true`, then set it to `false` to release.
 In the desktop app and browser, Esc, H and Home do the same. CrossPoint
