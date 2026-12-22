@@ -132,7 +132,7 @@ globalThis.FlashImage = (() => {
         });
     }
     // Match touchmap.py on each launch. Ignore stale markers in inactive OTA slots.
-    function linearTouch(flash, detect) {
+    function touchMap(flash, globalA4, china) {
         const parts = readPartitions(flash, flash.length, 0x8000);
         const slots = parts.filter(p => p.type === 0 && p.subtype >= 0x10 && p.subtype < 0x20)
             .sort((a, b) => a.subtype - b.subtype);
@@ -153,10 +153,11 @@ globalThis.FlashImage = (() => {
                 target = slots[(seq - 1) % slots.length];
             }
         }
-        if (!target) return false;
+        if (!target) return 'fitted';
         const app = flash.subarray(target.offset, target.offset + target.size);
         const project = new TextDecoder().decode(app.subarray(80, 112)).split('\0')[0];
-        return project !== detect.exclude_project && hasCStrings(app, detect.image_strings);
+        if (project === globalA4.detect.project) return globalA4.touch_map;
+        return hasCStrings(app, china.detect.image_strings) ? china.touch_map : 'fitted';
     }
-    return Object.freeze({linearTouch, blankSettingsPage, flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
+    return Object.freeze({touchMap, blankSettingsPage, flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
 })();

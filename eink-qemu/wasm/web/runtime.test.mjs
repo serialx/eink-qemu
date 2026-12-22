@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import vm from 'node:vm';
 import {test} from 'node:test';
 
-async function boot(machine, panel, turbo = false, wifi = false, fullRange = false) {
+async function boot(machine, panel, turbo = false, wifi = false, touchMap) {
     const listeners = {}, scripts = [];
     const window = {addEventListener: (name, fn) => { listeners[name] = fn; }};
     const parent = {location: {search: ''}, postMessage() {}};
@@ -17,7 +17,7 @@ async function boot(machine, panel, turbo = false, wifi = false, fullRange = fal
             createElement: () => ({}), body: {append: script => scripts.push(script.src)}}});
     vm.runInContext(readFileSync(new URL('./runtime.js', import.meta.url), 'utf8'), context);
     await listeners.message({source: parent, origin: 'http://localhost',
-        data: {type: 'boot', machine, panel, turbo, wifi, fullRange}});
+        data: {type: 'boot', machine, panel, turbo, wifi, touchMap}});
     return {args: Array.from(window.Module.arguments), scripts, context};
 }
 
@@ -148,15 +148,17 @@ test('Node auto-detects S3 filenames, routes UART0 and sends the selected turbo 
             writeFileSync(file, data);
             const run = extra => execFileSync('bash', [launcher, file, sd, ...extra],
                 {env, encoding: 'utf8', timeout: 5000});
-            assert.match(run([]), /gslx680\.full-range=on/);
-            assert.doesNotMatch(run(['-global', 'gslx680.full-range=off']), /gslx680\.full-range=on/);
+            assert.match(run([]), /gslx680\.touch-map=linear/);
+            assert.doesNotMatch(run(['-global', 'gslx680.touch-map=fitted']), /gslx680\.touch-map=linear/);
         }
     }
 });
 
-test('linear GSLX680 coordinates are opt-in and specific to A4', async () => {
-    for (const [machine, linear] of [['eego_a4', true], ['eego_a4', false], ['sticky', true]]) {
-        const {args} = await boot(machine, undefined, false, false, linear);
-        assert.equal(args.includes('gslx680.full-range=on'), machine === 'eego_a4' && linear);
+test('only regional A4 builds override the default fitted touch map', async () => {
+    for (const [machine, map] of [['eego_a4', 'linear'], ['eego_a4', 'five-point'],
+        ['eego_a4', undefined], ['eego_a4', 'fitted'], ['sticky', 'linear']]) {
+        const {args} = await boot(machine, undefined, false, false, map);
+        const override = machine === 'eego_a4' && map && map !== 'fitted';
+        assert.deepEqual(args.filter(a => a.includes('gslx680.touch-map=')), override ? [`gslx680.touch-map=${map}`] : []);
     }
 });
