@@ -72,6 +72,7 @@ impl From<SeedFile> for NvsSeed {
 
 #[derive(Deserialize)]
 pub struct Seeed {
+    ready: ScreenReady,
     pub detect: AppDescriptor,
     pub nvs_seed: NvsSeed,
 }
@@ -203,21 +204,43 @@ pub(crate) struct LaunchProfile {
     pub machine_options: BTreeMap<String, String>,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct ScreenReady {
+    pub before_draw: String,
+    pub skip_first_draw_if: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct A4Profile<D> {
+    detect: D,
+    ready: Option<ScreenReady>,
+    #[serde(flatten)]
+    launch: LaunchProfile,
+}
+
+#[derive(Deserialize)]
+struct Global {
+    project: String,
+}
+
+static GLOBAL: LazyLock<A4Profile<Global>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../profiles/eego-global.json")).expect("profiles/eego-global.json")
+});
+
+/// The project banner precedes even the splash screen. Wait for the first
+/// panel update after this project's UI startup message.
+pub(crate) fn first_screen_marker(project: &str) -> Option<&'static ScreenReady> {
+    if project == SEEED.detect.project {
+        Some(&SEEED.ready)
+    } else if project == GLOBAL.detect.project {
+        GLOBAL.ready.as_ref()
+    } else {
+        None
+    }
+}
+
 pub(crate) fn eego_profile(image: &[u8]) -> Option<&'static LaunchProfile> {
-    #[derive(Deserialize)]
-    struct Profile<D> {
-        detect: D,
-        #[serde(flatten)]
-        launch: LaunchProfile,
-    }
-    #[derive(Deserialize)]
-    struct Global {
-        project: String,
-    }
-    static GLOBAL: LazyLock<Profile<Global>> = LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../../profiles/eego-global.json")).expect("profiles/eego-global.json")
-    });
-    static CHINA: LazyLock<Profile<Detect>> = LazyLock::new(|| {
+    static CHINA: LazyLock<A4Profile<Detect>> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../../../profiles/eego-china.json")).expect("profiles/eego-china.json")
     });
     let app = crate::flash::boot_app(image);

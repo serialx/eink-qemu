@@ -22,6 +22,7 @@ pub struct ScreenState {
     /// Display messages so far; every update of the panel adds one.
     pub updates: u64,
     pub first_update: Option<Instant>,
+    pub previous_update: Option<Instant>,
     pub last_update: Option<Instant>,
 }
 
@@ -142,7 +143,7 @@ impl Events for RunEvents {
         let mut screen = self.screen.lock().unwrap();
         screen.updates += 1;
         screen.first_update.get_or_insert(now);
-        screen.last_update = Some(now);
+        screen.previous_update = screen.last_update.replace(now);
     }
 }
 

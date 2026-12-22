@@ -1147,7 +1147,8 @@ impl Runner {
                         .flatten();
                     // A device in deep sleep is not ready, whatever its last boot
                     // decided: it is ready again after its next boot.
-                    let verdict = match self.readiness.verdict(quiet, self.opts.ready_quiet, now) {
+                    let previous = screen.previous_update.map(|t| t.duration_since(self.events.started).as_secs_f64());
+                    let verdict = match self.readiness.verdict_with_previous(quiet, previous, self.opts.ready_quiet, now) {
                         Verdict::Ready(_) if asleep => Verdict::Waiting,
                         verdict => verdict,
                     };
