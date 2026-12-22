@@ -43,9 +43,27 @@ globalThis.FlashImage = (() => {
         }
         return partitions;
     }
+    // Check against the bytes actually downloaded, before adding erased flash.
+    function appSegments(bytes) {
+        const incomplete = () => { throw new Error('The firmware file is incomplete. Download it again.'); };
+        if (bytes.length < 24) incomplete();
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const segments = [];
+        let at = 24;
+        for (let i = 0; i < bytes[1]; i++) {
+            if (at + 8 > bytes.length) incomplete();
+            const address = view.getUint32(at, true), length = view.getUint32(at + 4, true);
+            at += 8;
+            if (at + length > bytes.length) incomplete();
+            segments.push({address, offset: at, length});
+            at += length;
+        }
+        return segments;
+    }
     function composeApp(input, {machine, boot, partitions, nvs = null, selectOta = false}) {
         const bytes = new Uint8Array(input), layout = appLayout(machine);
-        if (bytes.length < 24 || bytes[0] !== 0xe9) throw new Error('Expected an ESP application image.');
+        if (bytes[0] !== 0xe9) throw new Error('Expected an ESP application image.');
+        appSegments(bytes);
         const chip = bytes[12] | bytes[13] << 8;
         selectMachine(chip, machine);
         if (bytes.length > layout.appSize) throw new Error(`App image exceeds the ${machine} app partition (${layout.appSize} bytes).`);
@@ -91,6 +109,13 @@ globalThis.FlashImage = (() => {
         const capacity = flashSize(machine);
         if (bytes.length > capacity) throw new Error(`Merged firmware exceeds ${capacity >> 20} MiB flash on ${machine}.`);
         const partitions = readPartitions(bytes, capacity, 0x8000);
+        if (bytes.length !== 0x1000000 && bytes.length !== 0x2000000) {
+            for (const p of partitions) {
+                if (p.type === 0 && bytes[p.offset] === 0xe9) {
+                    appSegments(bytes.subarray(p.offset, p.offset + p.size));
+                }
+            }
+        }
         const app = partitions.some(p => p.type === 0 && p.offset + 24 <= bytes.length &&
             bytes[p.offset] === 0xe9 && view.getUint16(p.offset + 12, true) === chip);
         if (!app) throw new Error('Merged firmware has no matching application image.');
@@ -159,5 +184,5 @@ globalThis.FlashImage = (() => {
         if (project === globalA4.detect.project) return globalA4.touch_map;
         return hasCStrings(app, china.detect.image_strings) ? china.touch_map : 'fitted';
     }
-    return Object.freeze({touchMap, blankSettingsPage, flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
+    return Object.freeze({appSegments, touchMap, blankSettingsPage, flashSize, expandMerged, selectMachine, appLayout, composeApp, hasCStrings});
 })();

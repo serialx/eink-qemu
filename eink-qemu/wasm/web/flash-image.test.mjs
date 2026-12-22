@@ -7,7 +7,9 @@ import './flash-image.js';
 function merged(chip = 9) {
     const data = new Uint8Array(0x10100).fill(0xff), view = new DataView(data.buffer);
     for (const offset of [0, 0x10000]) {
-        data[offset] = 0xe9; view.setUint16(offset + 12, chip, true);
+        data[offset] = 0xe9; data[offset + 1] = 1;
+        view.setUint16(offset + 12, chip, true);
+        view.setUint32(offset + 28, 16, true);
     }
     view.setUint16(0x8000, 0x50aa, true); data[0x8002] = 0;
     view.setUint32(0x8004, 0x10000, true); view.setUint32(0x8008, 0x7e0000, true);
@@ -57,7 +59,9 @@ test('device selection defaults C3 to X3 and validates the chip', () => {
 function app(chip = 9, length = 64) {
     const bytes = new Uint8Array(length).fill(0x42);
     bytes[0] = 0xe9;
+    bytes[1] = 1;
     new DataView(bytes.buffer).setUint16(12, chip, true);
+    new DataView(bytes.buffer).setUint32(28, length - 32, true);
     return bytes;
 }
 function table(picco = false) {
@@ -243,4 +247,35 @@ test('A4 touch calibration follows the active OTA slot, including global firmwar
     assert.equal(match(), 'linear');
     flash.set(new TextEncoder().encode('eegoread_firmware\0'), 0x650050);
     assert.equal(match(), 'five-point');
+});
+
+test('standalone app downloads need complete headers and every segment payload', () => {
+    const data = app(), view = new DataView(data.buffer);
+    const options = {machine: 'sticky', boot: app(), partitions: table()};
+    data[1] = 2;
+    view.setUint32(28, 8, true);
+    view.setUint32(44, 16, true);
+    assert.equal(FlashImage.appSegments(data).length, 2);
+    for (const end of [1, 23, 31, 39, 47, 63]) {
+        assert.throws(() => FlashImage.composeApp(data.subarray(0, end), options), /incomplete\. Download it again/);
+    }
+});
+
+test('check all populated app slots before padding, bounded by the file and each partition', () => {
+    const input = merged(), view = new DataView(input.buffer);
+    const expand = bytes => FlashImage.expandMerged(bytes, 'eego_a4');
+    const incomplete = /incomplete\. Download it again/;
+    view.setUint32(0x8008, 0x80, true);
+    input.set(input.subarray(0x8000, 0x8020), 0x8020);
+    view.setUint32(0x8024, 0x10080, true);
+    assert.throws(() => expand(input.subarray(0, 0x1002f)), incomplete);
+    assert.doesNotThrow(() => expand(input.subarray(0, 0x10030)));
+    assert.doesNotThrow(() => expand(input)); // erased second slot
+    input.set(app(), 0x10080);
+    for (const end of [1, 23, 31, 63]) {
+        assert.throws(() => expand(input.subarray(0, 0x10080 + end)), incomplete);
+    }
+    assert.doesNotThrow(() => expand(input.subarray(0, 0x100c0)));
+    view.setUint32(0x1001c, 0x61, true);
+    assert.throws(() => expand(input), incomplete);
 });

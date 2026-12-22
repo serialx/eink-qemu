@@ -54,7 +54,7 @@ export async function prepareFlash(input: Uint8Array, device: string, progress: 
   if (bytes.length === 0x1000000 || bytes.length === 0x2000000) {
     throw new Error('This file is not an ESP flash image: no bootloader or partition table.');
   }
-  if (bytes.length < 24 || bytes[0] !== 0xe9) {
+  if (bytes[0] !== 0xe9) {
     throw new Error('Choose a firmware .bin, an X4 Pro .xota update, or a 16 or 32 MiB flash dump.');
   }
   await validateApp(bytes);
@@ -75,16 +75,15 @@ export async function prepareFlash(input: Uint8Array, device: string, progress: 
 
 async function validateApp(bytes: Uint8Array): Promise<void> {
   const invalid = (reason: string): never => { throw new Error(`Invalid ESP application image: ${reason}.`); };
-  if (bytes.length < 24 || bytes[0] !== 0xe9 || bytes[1] < 1 || bytes[1] > 16) invalid('bad header or segment count');
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (bytes[0] !== 0xe9) invalid('bad header');
+  const segments = FlashImage.appSegments(bytes);
+  if (!segments.length || segments.length > 16) invalid('bad segment count');
   let offset = 24, checksum = 0xef;
-  for (let segment = 0; segment < bytes[1]; segment++) {
-    if (offset + 8 > bytes.length) invalid('truncated segment header');
-    const address = view.getUint32(offset, true), length = view.getUint32(offset + 4, true);
-    offset += 8;
-    if (length > 0x1000000 || offset + length > bytes.length || address + length > 0x100000000) invalid('truncated or invalid segment length');
-    for (let i = offset; i < offset + length; i++) checksum ^= bytes[i];
-    offset += length;
+  for (const segment of segments) {
+    const { address, length } = segment;
+    if (length > 0x1000000 || address + length > 0x100000000) invalid('invalid segment length');
+    offset = segment.offset + length;
+    for (let i = segment.offset; i < offset; i++) checksum ^= bytes[i];
   }
   const checksumOffset = Math.floor(offset / 16) * 16 + 15;
   if (checksumOffset >= bytes.length) invalid('truncated checksum');
