@@ -51,6 +51,7 @@ typedef struct ESP32S3ClockState {
     uint32_t cpu_hz;
     uint32_t core1_control;
     bool rtc_stalled[2];
+    bool cache_clock_rates;
     uint32_t bt_lpck_div_int;
     uint32_t bt_lpck_div_frac;
 

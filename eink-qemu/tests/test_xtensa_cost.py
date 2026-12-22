@@ -15,6 +15,8 @@ CC = Path(os.environ.get('XTENSA_CC', Path.home() / '.platformio/packages/toolch
 
 @unittest.skipUnless(QEMU.exists() and CC.exists(), 'requires Xtensa QEMU and compiler')
 class XtensaCosts(unittest.TestCase):
+    cache_rates = ['driver=esp32s3.soc.clk,property=cache-clock-rates,value=on']
+
     def execute(self, operations, props=(), clock=False, single=False, setup=(), machine="esp32s3",
                 globals=(), iterations=10000):
         with tempfile.TemporaryDirectory() as tmp:
@@ -117,8 +119,10 @@ class XtensaCosts(unittest.TestCase):
 
     def test_clock_switches_reuse_translations(self):
         props = ['cost-clock-scaling=on', 'cost-sram-ns=4']
-        _, initial = self.execute(['nop'] * 4, props, clock=True)
-        values, final = self.execute(['nop'] * 12, props, clock=True)
+        _, initial = self.execute(['nop'] * 4, props, clock=True,
+                                  globals=self.cache_rates)
+        values, final = self.execute(['nop'] * 12, props, clock=True,
+                                     globals=self.cache_rates)
         for ticks, scale in zip(values, [1, 1.5, 3, 6] * 3):
             self.assertAlmostEqual(ticks / values[0], scale, delta=.005)
         self.assertEqual(final, initial)
@@ -126,7 +130,7 @@ class XtensaCosts(unittest.TestCase):
     def test_clock_dividers_bound_cached_variants(self):
         props = ['cost-clock-scaling=on', 'cost-sram-ns=4']
         ticks, flushes = self.execute(['nop'] * 12, props, clock='dividers',
-                                      iterations=1000)
+                                      globals=self.cache_rates, iterations=1000)
         self.assertGreaterEqual(flushes, len(ticks) - 1)
         for divider, value in enumerate(ticks, 2):
             self.assertAlmostEqual(value / ticks[0], divider / 2, delta=.05)
