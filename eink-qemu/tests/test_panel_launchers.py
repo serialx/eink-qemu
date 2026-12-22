@@ -32,6 +32,8 @@ class PanelLaunchers(unittest.TestCase):
             for launcher in ('run.sh', 'wasm/run-node.sh'):
                 for machine, chip in (('x4pro', 9), ('x3', 5), ('x4', 5)):
                     flash.write_bytes(bytes(12) + bytes([chip]))
+                    with flash.open('ab') as f:
+                        f.truncate(16 << 20)
                     for panel in ('', 'uc8179', 'uc8279-68'):
                         with self.subTest(launcher=launcher, machine=machine, panel=panel):
                             env = {k: v for k, v in os.environ.items()
@@ -102,7 +104,6 @@ with open(os.environ['RECORD'], 'w') as log:
             for board, name, panel in [('eego_a4', 'EEGOREAD_A4_136', 'uc8279c-a4'),
                                        ('sticky', 'reterminal_sticky_1_2_0', 'ssd2677')]:
                 flash = root / (name + '.bin')
-                flash.write_bytes(bytes(12) + bytes([9]) + b"EEGOREADER-A4\0airpage.eegoread.cn\0")
                 env = {k: v for k, v in os.environ.items() if not k.startswith('X4')}
                 env.update(RECORD=str(record), X4TURBO='1', X4NET='-nic none')
                 if board == 'sticky':
@@ -111,6 +112,12 @@ with open(os.environ['RECORD'], 'w') as log:
                 for cmd in [['sh', scripts / 'run.sh', flash, sd],
                             ['python3', scripts / 'drive.py', flash, sd, root / 'log', f'press:{key}:1', 'touch:10,20:1']]:
                     with self.subTest(board=board, launcher=cmd[0]):
+                        flash.write_bytes(bytes(12) + bytes([9]) + b"EEGOREADER-A4\0airpage.eegoread.cn\0")
+                        raw = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=10)
+                        self.assertNotEqual(raw.returncode, 0)
+                        self.assertIn('mkflash.py', raw.stderr)
+                        with flash.open('ab') as f:
+                            f.truncate((32 if board == 'sticky' else 16) << 20)
                         subprocess.run(cmd, env=env, check=True, timeout=10)
                         first, *commands = record.read_text().splitlines()
                         args = json.loads(first)

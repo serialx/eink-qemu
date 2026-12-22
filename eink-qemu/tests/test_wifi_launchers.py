@@ -32,6 +32,8 @@ class WifiLauncher(unittest.TestCase):
         uname.chmod(0o755)
         self.flash, self.sd = self.root / 'flash.bin', self.root / 'sd.img'
         self.flash.write_bytes(bytes(12) + bytes([5]))
+        with self.flash.open('ab') as f:
+            f.truncate(16 << 20)
         self.sd.touch()
 
     def launch(self, host, **variables):

@@ -11,14 +11,19 @@ X4CONSOLE selects uart0 (Sticky default) or usb (default elsewhere).
 The command-line tool (eink-qemu/cli, eink-qemu/desktop/cli/README.md) does
 this and more: waits on the log and the screen, heaps, comparisons."""
 import os, socket, subprocess, sys, time
-from mkflash import device
+from mkflash import device, flash_size
 from touchmap import full_range
 
 here = os.path.dirname(os.path.abspath(__file__))
 img, sd, log, steps = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 with open(img, "rb") as f:
-    chip = f.read(13)[12]    # bootloader image header: 5 = ESP32-C3, 9 = ESP32-S3
-machine = os.environ.get("X4MACHINE") or device(img, chip, os.path.getsize(img))
+    header = f.read(13)
+    chip = header[12] if len(header) == 13 else None
+size = os.path.getsize(img)
+machine = os.environ.get("X4MACHINE") or device(img, chip, size)
+sizes = (flash_size(machine),) if machine in ("eego_a4", "sticky") else (2 << 20, 4 << 20, 8 << 20, 16 << 20)
+if size not in sizes:
+    sys.exit(f'Expected a complete flash image for {machine}. Run python3 eink-qemu/mkflash.py "{img}" "{img}.flash.bin" first.')
 qemu = os.path.join(here, "..", "build", "qemu-system-riscv32" if machine in ("x3", "x4") else "qemu-system-xtensa")
 if not os.path.exists(qemu):    # release archives have the binaries in bin/
     qemu = os.path.join(here, "..", "bin", os.path.basename(qemu))
