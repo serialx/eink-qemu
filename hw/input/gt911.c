@@ -5,7 +5,7 @@
  * Models the command/config block 0x8040-0x8100 as storage, the read-only
  * product ID/resolution block at 0x8140, buffer status 0x814E (bit 7 frame
  * ready, bit 4 key down, low nibble contact count; a host write clears it)
- * and the first 8-byte point record 0x814F-0x8156. A new frame is latched when
+ * and an 8-byte record at 0x814F (X4 Pro) or 0x8150 (Sticky). Latch when
  * input changes and the previous one has been cleared, and again after every
  * clear while a contact or the key is held. "int" idles low and pulses high
  * on each latch. GPIO inputs "power" (rail on when high) and "rst" (reset
@@ -49,6 +49,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(GT911State, GT911)
 #define GT911_CONFIG        0x8047
 #define GT911_CONFIG_FRESH  0x8100
 #define GT911_PRODUCT_ID    0x8140
+#define GT911_RESOLUTION    0x8146
 #define GT911_GESTURE       0x814b
 #define GT911_STATUS        0x814e
 #define GT911_POINT1        0x814f
@@ -96,15 +97,18 @@ static uint8_t *gt911_reg(GT911State *s, uint16_t reg)
 static void gt911_latch(GT911State *s)
 {
     /* Both panels put X at 0x8150. Sticky reads 8 bytes starting there. */
-    uint8_t *pt = gt911_reg(s, GT911_POINT1 + s->coords_at_byte0);
+    uint8_t *pt = gt911_reg(s, GT911_POINT1 + 1);
 
     *gt911_reg(s, GT911_STATUS) = GT911_STATUS_READY |
                                   (s->key ? GT911_STATUS_KEY : 0) | s->touch;
-    memset(pt, 0, 8);
+    memset(s->coords_at_byte0 ? pt : pt - 1, 0, 8);
     if (s->touch) {
-        pt += !s->coords_at_byte0;
-        stw_le_p(pt, s->x);
-        stw_le_p(pt + 2, s->y);
+        uint8_t *res = gt911_reg(s, GT911_RESOLUTION);
+        uint16_t x = s->x * lduw_le_p(res) / GT911_RES_X;
+        uint16_t y = s->y * lduw_le_p(res + 2) / GT911_RES_Y;
+
+        stw_le_p(pt, x);
+        stw_le_p(pt + 2, y);
         stw_le_p(pt + 4, 0x20);     /* contact size */
     }
     s->changed = false;
@@ -165,11 +169,12 @@ static void gt911_write_reg(GT911State *s, uint16_t reg, uint8_t val)
         *gt911_reg(s, reg) = val;
         s->last_tap_ms = -1;
         *gt911_reg(s, GT911_STATUS) = 0;
-        memcpy(gt911_reg(s, GT911_PRODUCT_ID), val == GT911_DOZE ? "GEST" : "911", 4);
+        memcpy(gt911_reg(s, GT911_PRODUCT_ID),
+               val == GT911_DOZE ? "GEST" : "911", 4);
         s->changed = s->touch || s->key;
         gt911_kick(s);
     } else if (s->coords_at_byte0 && reg == GT911_CONFIG_FRESH && (val & 1)) {
-        memcpy(gt911_reg(s, GT911_PRODUCT_ID + 6),
+        memcpy(gt911_reg(s, GT911_RESOLUTION),
                gt911_reg(s, GT911_CONFIG + 1), 4);
         *gt911_reg(s, reg) = 0;
     } else if (reg >= GT911_COMMAND && reg <= GT911_CONFIG_FRESH) {
@@ -321,8 +326,8 @@ static void gt911_load_regs(GT911State *s)
     memset(s->regs, 0, sizeof(s->regs));
     memcpy(gt911_reg(s, GT911_PRODUCT_ID), "911", 4);
     stw_le_p(gt911_reg(s, GT911_PRODUCT_ID + 4), 0x1060);   /* firmware version */
-    stw_le_p(gt911_reg(s, GT911_PRODUCT_ID + 6), GT911_RES_X);
-    stw_le_p(gt911_reg(s, GT911_PRODUCT_ID + 8), GT911_RES_Y);
+    stw_le_p(gt911_reg(s, GT911_RESOLUTION), GT911_RES_X);
+    stw_le_p(gt911_reg(s, GT911_RESOLUTION + 2), GT911_RES_Y);
     *gt911_reg(s, GT911_CONFIG) = 0x41;                     /* config version */
     stw_le_p(gt911_reg(s, GT911_CONFIG + 1), GT911_RES_X);
     stw_le_p(gt911_reg(s, GT911_CONFIG + 3), GT911_RES_Y);

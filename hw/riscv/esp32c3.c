@@ -991,7 +991,12 @@ static void esp32c3_machine_class_init(ObjectClass *oc, const void *data)
 
 static void x3_machine_class_init(ObjectClass *oc, const void *data)
 {
+    static GlobalProperty globals[] = {
+        { "bq27220", "legacy-word-access", "on" },
+    };
     MachineClass *mc = MACHINE_CLASS(oc);
+
+    compat_props_add(mc->compat_props, globals, ARRAY_SIZE(globals));
     mc->desc = "Xteink X3 (ESP32-C3, UC8279d e-paper)";
 }
 
