@@ -64,3 +64,9 @@ class StickyRoutes(boot.StockBootHarness):
         self.write(MUX + 4 * 13, 0x1300)  # GPIO12 input and pull-up
         self.write(SPI2 + 0x20, 0x3f)
         self.assertEqual(self.exchange(MISO), 255)
+
+    def test_matrix_input_constant_and_inversion(self):
+        for source, expected in [(0x3c, 0), (0x38, 255), (0x38 | 64, 0)]:
+            with self.subTest(source=source):
+                self.input(102, source)
+                self.assertEqual(self.exchange(MISO), expected)
