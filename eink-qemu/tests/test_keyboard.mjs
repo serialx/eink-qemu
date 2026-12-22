@@ -15,12 +15,13 @@ test('X3, X4 and X4 Classic keep Esc and Backspace as Back', () => {
   }
 });
 
-test('X4 Classic has two front rockers and a page key on each side', () => {
+test('X4 Classic has two front rockers, side page keys and Reset on top', () => {
   assert.equal(keyboardKey('x4c', 'Home'), undefined);
+  assert.equal(keyboardKey('x4c', 'KeyR'), undefined);
   assert.doesNotMatch(keyboardHint('x4c'), /touch|Home/);
   assert.deepEqual(keyLayout('x4c').map(({name, edge}) => [name, edge]), [
     ['Back', 'front'], ['Confirm', 'front'], ['Left', 'front'], ['Right', 'front'],
-    ['Power', 'right'], ['Up', 'left'], ['Down', 'right'],
+    ['Power', 'right'], ['Up', 'left'], ['Down', 'right'], ['Reset', 'top'],
   ]);
 });
 

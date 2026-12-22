@@ -64,6 +64,7 @@ export function keyLayout(machine: Machine) {
   if (machine === 'x4c') return [
     ...['Back', 'Confirm', 'Left', 'Right'].map(name => ({ name, edge: 'front' })),
     { name: 'Power', edge: 'right' }, { name: 'Up', edge: 'left' }, { name: 'Down', edge: 'right' },
+    { name: 'Reset', edge: 'top' },
   ];
   if (machine === 'sticky' || machine === 'eego_a4') return [
     { name: 'Power', edge: machine === 'sticky' ? 'right' : 'top' },
@@ -90,7 +91,7 @@ export function renderKeys(machine: Machine, bind?: (button: HTMLButtonElement, 
     button.dataset.key = name;
     button.dataset.edge = edge;
     if (name === 'Reset') {
-      button.title = 'Reset pinhole · restart the board';
+      button.title = machine === 'x4c' ? 'Reset button · restart the board' : 'Reset pinhole · restart the board';
       button.addEventListener('click', () => document.getElementById('reset')!.click());
     } else {
       button.title = keyTitle(machine, name);

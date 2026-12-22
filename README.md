@@ -32,7 +32,7 @@ and Kohei Tokunaga's WebAssembly JIT. Where each piece came from is in
 | Board | SoC | Machine | Emulator binary | Fidelity |
 | --- | --- | --- | --- | --- |
 | Xteink X4 Pro | ESP32-S3 | `x4pro` | `qemu-system-xtensa` | Full board; CPU, PSRAM, SD, SPI and UC8279 timing [calibrated on a real X4 Pro](eink-qemu/x4cal/README.md) |
-| Xteink X4 Classic | ESP32-S3 | `x4c` | `qemu-system-xtensa` | Seven keys, SDMMC, UC8279 (default), UC8179 or SSD1677. Timing is approximate. |
+| Xteink X4 Classic | ESP32-S3 | `x4c` | `qemu-system-xtensa` | Seven keys plus Reset, SDMMC, UC8279 (default), UC8179 or SSD1677. Timing is approximate. |
 | Xteink X3 | ESP32-C3 | `x3` | `qemu-system-riscv32` | Full board, SD, panel and CPU timing calibrated on a real X3 |
 | Xteink X4 | ESP32-C3 | `x4` | `qemu-system-riscv32` | SSD1677 (default), UC8179 or UC8279-68; SSD1677 refresh timing simplified |
 | BOOX Picco | ESP32-S3 | `picco` | `qemu-system-xtensa` | Runs firmware; panel waveforms and charging simplified |
@@ -66,9 +66,10 @@ your own card image, and download the card.
 
 For **X4 Classic** (`?device=x4c`), press Esc or Backspace for Back, Enter
 for Confirm and ← or → for the other front keys. ↑ and ↓ are the left
-and right side keys. Press P for Power. Stop the reader, then choose
-**Display panel** in the firmware card. Selecting a panel starts the
-reader again. Each board remembers its own panel. A link such as
+and right side keys. Press P for Power. The Reset button on top restarts
+the reader. To change panels, stop the reader and open **Display panel**
+in the firmware card. Selecting a panel starts the reader again.
+Each board remembers its own panel. A link such as
 `?device=x4c&panel=uc8179` overrides it for one visit.
 
 For **EEGOREAD A4** (`?device=eego_a4`), use ↑ and ↓ for the two right
@@ -277,8 +278,9 @@ The X4 Pro:
 | Frontlight, charger STAT, USB OTG | | not yet |
 
 **X4 Classic** has a 480 × 800 portrait screen, four front keys,
-two side keys and Power. It has no touchscreen or frontlight. The UC
-panels use the X4 Pro timing model. We have no measurements from a Classic.
+a page key on each side, Power on the right and Reset on top. It has no
+touchscreen or frontlight. The UC panels use the X4 Pro timing model.
+We have no measurements from a Classic.
 
 **The X3** has a UC8279d or UC8253 792x528 panel, an SD card in SPI mode, six
 keys on an ADC ladder plus Power, a BQ27220 gauge, a DS3231 clock, a QMI8658

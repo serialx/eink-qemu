@@ -1087,13 +1087,14 @@ give the pin assignments. Numbers below are GPIOs.
 | GPSPI2 display | SCLK 12, MOSI 11, CS 13, DC 14, reset 10, BUSY 18 | 800×480, half-duplex reads on MOSI, no MISO |
 | Side keys | Up 0, Down 7, Power 3 | Active low. GPIO0 keeps the flash boot strap as on X4 Pro. |
 | Front keys | Back 9, Confirm 8, Left 5, Right 2 | Independent active-low inputs |
+| Reset button | Top edge | Restarts the chip. Use `system_reset` in the monitor. |
 | SDMMC slot 1 | CLK 41, CMD 42, D0 40, enable 6 | One-bit bus. The active-low card power gate has no effect. |
 | I2C0 | SDA 39, SCL 38 | BM8563 clock at 0x51, CW2017 gauge at 0x63, QMI8658 IMU at 0x6B without an interrupt line |
 | Other | Main rail 1, charge status 21, input 4 | Rail assumed on. Charge status stays low (discharging). GPIO4 has no known function and floats high in the model. |
 
 Use the arrow keys, Esc or Backspace, Enter and P. The monitor accepts
 `qom-set /machine/x4c-keys confirm true` and `false` for press and release.
-Each key is an RTC pad and can wake light or deep sleep when armed.
+The seven GPIO keys are RTC pads and can wake light or deep sleep when armed.
 The panel retains its image. A cold boot or a Power wake from deep sleep
 holds Power for 2500 ms by default (`-global x4c-keys.power-boot-ms=2500`).
 This gives Xteink Licorice time to finish its Power check on first start.

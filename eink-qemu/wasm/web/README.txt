@@ -152,7 +152,9 @@ SDL adopts that size and resamples the framebuffer, producing moire in dithering
 
 Use the on-screen controls or arrows, Enter, Backspace/Esc for Back on X3, X4
 and X4 Classic, and P for Power. X4 Classic has two front rockers for
-Back/Confirm and Left/Right, with Up on the left and Down on the right. X4 Pro has a Home control (keyboard: Esc, H or Home) and
+Back/Confirm and Left/Right, with Up on the left and Down on the right.
+The Reset button on top restarts the board.
+X4 Pro has a Home control (keyboard: Esc, H or Home) and
 accepts pointer/touch input on its canvas. Picco has no Home key. P holds Power
 while the key is down: hold it for a long press, which many firmwares use to
 sleep or power off. The action and required hold time depend on the firmware.
