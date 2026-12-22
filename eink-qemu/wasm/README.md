@@ -25,9 +25,11 @@ be reused. Native Memory64 needs Chrome 133+ or Firefox 134+, not Safari;
 the lowered mode is the portable option. Emulator acceptance covers Chrome
 155 and Node 26, not Firefox/Safari.
 
-`smoke.sh flash.bin sd.img` detects the board by size, chip and filename and verifies Home, settled
-startup, JIT activity and the panel; X3 also checks the X4 Pro blank-flash ROM.
-`smoke.sh --rom-only` needs no firmware. Smoke copies both input images;
+`smoke.sh flash.bin sd.img` checks a CrossPoint log milestone followed by a
+memory report, JIT activity and a nonuniform panel capture of the expected
+size. Compare the capture with a known-good reference to identify the page.
+`smoke.sh --rom-only` checks blank-flash ROM output and panel dimensions
+on X4 Pro, A4 and Sticky without firmware. Smoke copies both input images.
 `run-node.sh` copies flash but writes the supplied SD directly. Use copies.
 Evidence defaults to `build-wasm/evidence/smoke` in either mode.
 `package-web.sh` packages existing binaries without rebuilding, copies the
@@ -45,7 +47,19 @@ without esptool or PlatformIO. CrossPoint's NVS entry (its cached X3/X4
 detection) goes only into C3 apps that carry its strings, as its profile in
 [eink-qemu/profiles](../profiles/README.md) says. Merged images and full
 flash dumps keep their own layouts. The A4 has 16 MiB flash, Sticky 32 MiB.
-Use `?device=eego_a4` or `?device=sticky&panel=ssd2677` (default SSD1677).
+Use `?device=eego_a4` or `?device=sticky&stickyPanel=ssd2677` (default SSD1677).
+The old `?panel=ssd2677` link also works. Sticky and X4 Pro save their panel
+choices separately. The URL overrides saved settings for one visit.
+
+An explicit board or remembered choice takes priority over the record at
+0x8c00, then the filename and chip defaults apply. The launchers reject
+C3 images over 16 MiB. A merged image must have intact app segments and
+a matching partition checksum if the table carries one. With erased NVS
+and a free record area, active Seeed 1.2.0 gets an offline first-run
+setting. Reopening the image keeps Wi-Fi off without changing preferences.
+To use the original setup guide, open the original download with
+`?device=sticky&seed=0` or use `mkflash.py --no-seed`. Keep test runs offline.
+
 For Node set `X4MACHINE=eego_a4` or `X4MACHINE=sticky X4PANEL=ssd2677`
 before `run-node.sh flash.bin sd.img`. Sticky uses UART0. Both use SPI
 cards. Neither board's panel timing has been calibrated on a real device.
@@ -54,9 +68,12 @@ The page says a boot is finished as the CLI does: firmware with a profile
 (CrossPoint's refresh milestones and memory report) by its log, any other
 firmware once its screen has been quiet for 5 s, unless the ROM keeps
 rebooting it.
-The browser smoke test accepts `PICKER_FLASH=<app.bin>` or
-`RELEASE_APP=<local-app.bin>` for a URL input, verifies composition status,
-and compares SHA256 against `mkflash.py` output before checking Home and controls. Set
+The browser smoke test accepts `PICKER_FLASH=<firmware.bin>` or
+`RELEASE_APP=<local-file.bin>` for a URL input. It distinguishes apps from
+merged images and dumps and compares SHA-256 against `mkflash.py`.
+On A4 and Sticky it checks for a nonblank draw, five seconds without
+further changes, the display size and control layout. The capture can
+show a splash screen or setup guide. Set
 `WEB_MACHINE=x4pro` for X4 Pro firmware and its Library touch check. See [web/README.txt](web/README.txt) for complete commands.
 
 `WASM_SYSROOT=/absolute/path/to/sysroot-wasm64` lets both build scripts reuse
