@@ -33,6 +33,7 @@
 #include "qemu/guest-random.h"
 #include "exec/cpu-common.h"
 #include "accel/tcg/cpu-loop.h"
+#include "accel/tcg/cpu-ops.h"
 #include "tcg/startup.h"
 #include "tcg-accel-ops.h"
 #include "tcg-accel-ops-rr.h"
@@ -190,6 +191,69 @@ static int rr_cpu_count(void)
     return cpu_count;
 }
 
+typedef struct RRTurn {
+    int64_t grace_end;
+    bool interleave;
+} RRTurn;
+
+static uint32_t rr_grace_ns(CPUState *cpu)
+{
+    const TCGCPUOps *ops = cpu->cc->tcg_ops;
+
+    if (cpu->halted || !ops->icount_grace_ns) {
+        return 0;
+    }
+    return ops->icount_grace_ns(cpu);
+}
+
+/* An idle peer needs no time slice until work or a timer wakes it. */
+static bool rr_peer_active(CPUState *cpu)
+{
+    CPUState *other;
+
+    CPU_FOREACH(other) {
+        if (other != cpu && !cpu_thread_is_idle(other)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Some guests wake another CPU before the interrupt epilogue is done. */
+static bool rr_extend_turn(CPUState *cpu, RRTurn *turn)
+{
+    uint32_t ns = rr_grace_ns(cpu);
+    int64_t now;
+
+    if (turn->interleave) {
+        CPUState *other;
+
+        /* Leave short turns once both CPUs are outside critical sections. */
+        CPU_FOREACH(other) {
+            if (other != cpu && rr_grace_ns(other)) {
+                return false;
+            }
+        }
+        turn->interleave = ns != 0;
+        return false;
+    }
+    if (!ns) {
+        return false;
+    }
+
+    now = icount_get();
+    if (!turn->grace_end) {
+        turn->grace_end = now + ns;
+    }
+    if (now < turn->grace_end) {
+        return true;
+    }
+
+    /* A masked spin wait must let its peer make progress. */
+    turn->interleave = true;
+    return false;
+}
+
 /*
  * In the single-threaded case each vCPU is simulated in turn. If
  * there is more than a single vCPU we create a simple timer to kick
@@ -202,6 +266,7 @@ static void *rr_cpu_thread_fn(void *arg)
 {
     Notifier force_rcu;
     CPUState *cpu = arg;
+    RRTurn turn = { 0 };
 
     assert(tcg_enabled());
     rcu_register_thread();
@@ -297,11 +362,20 @@ static void *rr_cpu_thread_fn(void *arg)
                               (cpu->singlestep_flags & SSTEP_NOTIMER) == 0);
 
             if (cpu_can_run(cpu)) {
+                int64_t budget = cpu_budget;
                 int r;
 
+                if (turn.interleave && rr_peer_active(cpu)) {
+                    budget = MIN(budget, icount_round(2 * SCALE_US));
+                }
                 bql_unlock();
                 if (icount_enabled()) {
-                    icount_prepare_for_run(cpu, cpu_budget);
+                    if (turn.grace_end) {
+                        int64_t left = MAX(0, turn.grace_end - icount_get());
+
+                        budget = MIN(budget, icount_round(left));
+                    }
+                    icount_prepare_for_run(cpu, budget);
                 }
                 r = tcg_cpu_exec(cpu);
                 if (icount_enabled()) {
@@ -318,13 +392,20 @@ static void *rr_cpu_thread_fn(void *arg)
                     bql_lock();
                     break;
                 }
+
+                if (icount_enabled() && rr_extend_turn(cpu, &turn)) {
+                    /* Service timers and work before resuming this CPU. */
+                    break;
+                }
             } else if (cpu->stop) {
+                turn.grace_end = 0;
                 if (cpu->unplug) {
                     cpu = CPU_NEXT(cpu);
                 }
                 break;
             }
 
+            turn.grace_end = 0;
             cpu = CPU_NEXT(cpu);
         } /* while (cpu && !cpu->exit_request).. */
 

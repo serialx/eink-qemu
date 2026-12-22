@@ -569,6 +569,7 @@ struct ArchCPU {
     uint8_t cost_branch, cost_call, cost_fpu, cost_fma;
     bool cost_clock_scaling;
     bool cost_stall_budget;
+    uint32_t irq_grace_ns;
     uint32_t cost_cpu_hz;
     /* Optional board cache timing, called after successful data accesses. */
     uint64_t (*memory_access_ns)(void *opaque, uint32_t addr,
