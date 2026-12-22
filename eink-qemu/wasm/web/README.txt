@@ -49,17 +49,21 @@ The browser composes app images with bundled bootloaders and the Arduino-ESP32
 16 MB partition table. A4 and Picco apps get their own board layouts.
 Sticky always has 32 MiB flash, the others 16 MiB. CrossPoint's NVS entry, its cached X3/X4 detection, is
 added only to X3 apps that carry its strings (eink-qemu/profiles/crosspoint.json).
-Seeed 1.2.0 with erased NVS gets a local first-run setting and Wi-Fi off.
-Choose Show Seeed’s first-run guide or add &seed=0 to ?device=sticky to
-leave it erased. Full dumps retain their own settings.
+When the active app is Seeed 1.2.0 and both NVS and the 64 bytes at
+0x8c00 are erased, the composer adds a local first-run setting and marks
+the image offline. Wi-Fi stays off even after saving and reopening that
+image. The saved Wi-Fi preference stays unchanged. To leave NVS erased,
+choose Show Seeed’s first-run guide or add &seed=0 to ?device=sticky
+with the original download. Full dumps retain their own settings.
 App bytes stay unchanged. No esptool or PlatformIO is needed. Boot asset
 provenance and licenses are in eink-qemu/boot/README.md (boot-provenance.md in
 the package). Unsupported chips, invalid headers and apps exceeding the selected board partition
-are rejected. Merged images keep their own layout. Short images get an erased tail.
+are rejected. The page checks segment lengths before padding and verifies
+the partition table MD5 when present. Merged images keep their own layout. Short images get an erased tail.
 The hosted copy is https://serialx.github.io/eink-qemu/ (no firmware included).
 X4 Pro defaults to UC8279 revision 0x68. Use ?turbo=0 for measured timing.
 Select UC8179 under Display panel in the firmware card, or use ?panel=uc8179, for the older panel.
-Saved panel choices take precedence; this selection does not affect other boards.
+Sticky and X4 Pro remember separate choices. URL options override them for one visit.
 Auto detects the chip, not the panel revision.
 UC8279-0x68 has measured panel waits but has not had its optical ghosting fitted.
 Ghosting starts ticked. Untick it before Start or use ?ghosting=0 for clean,
@@ -82,7 +86,8 @@ and digits ignore case and select X4 with x4 but no x3,
 X3 with x3 but no x4. S3 tokens in priority order are picco, sticky,
 then eego or eegoread. S3 images over 16 MiB require Sticky. Both x3 and x4, or neither,
 use the C3 default; x4pro is a separate token. Folder names and hints for the
-other chip are ignored. A remembered device wins over the filename hint.
+other chip are ignored. An explicit choice or a remembered device wins over the board recorded at
+0x8c00. That record wins over the filename hint.
 The firmware card offers only the devices that take the firmware's chip. Use ?device=x3, ?device=x4, ?device=x4pro, ?device=picco, ?device=eego_a4 or ?device=sticky to
 select a board in a link; a device/chip mismatch is rejected before boot.
 Wi-Fi, Ghosting and Turbo are remembered too; ?wifi=off, ?ghosting=0 and
@@ -98,7 +103,8 @@ On EEGO Reader A4 use the up/down arrows and P, plus Esc, H or Home for
 the touch key under the screen. On Seeed Studio reTerminal Sticky use the
 arrows and P or Enter for AI / Power. Hold a key for a long press. Reset
 is the pinhole at the bottom. Both screens take touch input. Choose
-?device=sticky&panel=ssd2677 for newer panels (default ssd1677). Only A4
+?device=sticky&stickyPanel=ssd2677 for newer panels (default ssd1677).
+The older ?panel=ssd2677 link still works. Only A4
 of these two has a ghosting model. Neither panel timing is calibrated on
 hardware. Both boards keep the guest clock paced in Turbo like Picco.
 
@@ -228,8 +234,12 @@ It checks reloads after edits, failed saves, unavailable storage, running
 explorer edits, periodic device snapshots, Stop, and image replacement.
 Omit PICKER_FLASH to run only the checks that do not boot firmware.
 
-Official release acceptance also compares the browser-composed buffer's SHA256
-(using crypto.subtle before transfer to QEMU) with mkflash.py output:
+For an app, merged firmware or full dump, the browser test checks the
+composition status and compares the buffer's SHA-256 (using crypto.subtle
+before transfer to QEMU) with mkflash.py output. On A4 and Sticky it
+checks a nonblank draw followed by five quiet seconds, the display size
+and the controls. Inspect the screenshot to identify the displayed page.
+For example, to check an X3 release app, run
   PICKER_FLASH=/absolute/path/to/crosspoint-1.6.5-x3-x4.bin \
     PICKER_SD=/absolute/path/to/sd.img INPUT_SD=/absolute/path/to/sd.img \
     node eink-qemu/wasm/web/smoke.mjs 'http://127.0.0.1:8000/'
@@ -279,11 +289,14 @@ Node takes a composed flash image:
   python3 eink-qemu/mkflash.py crosspoint-1.6.5-x4pro.bin /tmp/x4pro.bin
   eink-qemu/wasm/smoke.sh /tmp/x4pro.bin build-wasm-32limit/web-dist/blank-sd.img
 
-For Node, smoke.sh /tmp/x4pro.bin sd.img detects the same chip and tests X4 Pro
-Home, settled [MEM], JIT activity and a nonblank 480x800 panel. --turbo also
-compares against a fresh native turbo capture. --rom-only and X3 firmware
-smoke retain their ROM and X3 coverage. Firmware is never included in the
-package; remove temporary firmware copies before distributing web-dist.
+For Node, smoke.sh /tmp/x4pro.bin sd.img checks a log milestone, a later
+[MEM] report, JIT activity and a nonuniform 480x800 panel. --turbo also
+compares against a fresh native turbo capture. --rom-only checks X4 Pro,
+A4 and Sticky blank-flash ROM output and panel dimensions. The Node
+launcher requires a complete flash image. It reads the board and offline
+flag from the image at each start, with X4MACHINE overriding the board.
+Firmware is never included in the package. Remove temporary firmware
+copies before distributing web-dist.
 
 For header-less static hosting, run:
   python3 -m http.server 8001 --bind 127.0.0.1 \
