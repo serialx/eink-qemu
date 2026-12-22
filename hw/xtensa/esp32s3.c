@@ -310,8 +310,11 @@ static void esp32s3_init_spi_flash(Esp32s3SocState *ms, BlockBackend* blk)
         case 16 * MB:
             flash_model = "is25lp128";
             break;
+        case 32 * MB:
+            flash_model = "w25q256";
+            break;
         default:
-            error_report("Drive size error: only 2, 4, 8, and 16MB images are supported");
+            error_report("Drive size error: only 2, 4, 8, 16 and 32MB images are supported");
             return;
     }
 
