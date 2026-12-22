@@ -359,6 +359,21 @@ smoke: try {
             throw new Error(`Unexpected ${board} keys: ${keys}`);
         }
         await screenshot(`${prefix}-home.png`);
+        if (board === 'sticky') {
+            // Enter starts as a shortcut, then a device button gets focus before keyup.
+            const released = await evaluate(`(() => {
+                const power = document.querySelector('#keys [data-key="Power"]');
+                const enter = type => new KeyboardEvent(type, {
+                    key: 'Enter', code: 'Enter', bubbles: true, cancelable: true
+                });
+                document.body.dispatchEvent(enter('keydown'));
+                const pressed = power.classList.contains('held');
+                power.focus();
+                power.dispatchEvent(enter('keyup'));
+                return pressed && !power.classList.contains('held');
+            })()`);
+            if (!released) throw new Error('Sticky Enter did not press and release Power across focus change');
+        }
     } else if (process.env.WEB_MACHINE === 'x4pro') {
         // The runtime appears after the emulator download; from a remote host that takes seconds.
         await waitFor(`document.querySelector('iframe').contentWindow.Module?.FS?.analyzePath('/flash.bin').exists`);
