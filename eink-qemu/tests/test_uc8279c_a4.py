@@ -295,6 +295,35 @@ class A4Panel(unittest.TestCase):
             self.wave(length, b'', b'', b'', group(-frames), b'')
             self.refresh(ns)
 
+    def test_supply_cut_preserves_ink_and_clears_controller(self):
+        self.start(',busy-ms=100,ghosting=on,drift=1000,drift-s=1')
+        self.command(0x50, b'\xd7')
+        self.wave(49, b'', b'', group(12), group(-12), b'')
+        self.command(0x13, b'\x7f')
+        self.refresh(100_000_000)
+        self.assertLess(self.screen()(0, 0), 20)
+        before = self.q.counters()
+        self.command(0x13, b'\xff')
+        self.command(0x12)
+        self.step(25_000_000)
+        self.assertTrue(self.q.prop('busy'))
+        shade = self.screen()(0, 0)
+        self.assertTrue(20 < shade < 235)
+        self.q.pin('power', 0)
+        self.assertFalse(self.q.prop('busy'))
+        self.command(0x04)  # SPI cannot restore a disconnected supply.
+        self.assertFalse(self.q.prop('busy'))
+        self.step(10_000_000_000)
+        self.q.pin('power', 1)
+        self.assertEqual(self.screen()(0, 0), shade)
+        self.assertEqual(self.q.counters(), before)
+        self.command(0x12)  # PON was lost.
+        self.assertFalse(self.q.prop('busy'))
+        self.command(0x04)
+        self.wait_busy(40_000_000)
+        self.refresh(100_000_000)
+        self.assertGreater(self.screen()(0, 0), 235)
+
     def test_pll_power_sleep_and_reset(self):
         self.start()
         self.command(0x30, b'\x01')

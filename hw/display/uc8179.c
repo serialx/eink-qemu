@@ -122,7 +122,8 @@ struct Uc8179State {
     uint32_t busy_ms;       /* fixed DRF BUSY time; 0 = the frames' duration */
     bool uc8279_68;
     bool a4;
-    bool powered;
+    bool powered;           /* high-voltage drive enabled by PON */
+    bool power_cut;         /* A4 controller supply disconnected */
     bool gray3;
     uint16_t source_start, gate_start;
     int visible_w, visible_h;
@@ -898,7 +899,7 @@ static void uc8179_data(Uc8179State *s, uint8_t v)
 
 static void uc8179_byte(Uc8179State *s, uint8_t v)
 {
-    if (s->in_reset || s->asleep) {
+    if (s->power_cut || s->in_reset || s->asleep) {
         return;
     }
     if (!s->dc) {
@@ -963,7 +964,7 @@ static void uc8179_set_sclk(void *opaque, int n, int level)
     bool fall = !level && s->sclk;
 
     s->sclk = level;
-    if (s->parent_obj.cs) {     /* CS is active low */
+    if (s->power_cut || s->parent_obj.cs) {     /* CS is active low */
         return;
     }
     if (uc8179_reading(s)) {
@@ -1013,6 +1014,10 @@ static int uc8179_set_cs(SSIPeripheral *dev, bool level)
 
 static void uc8179_reset_regs(Uc8179State *s)
 {
+    s->asleep = false;
+    s->cmd = s->pos = s->bits = s->shift = 0;
+    s->rd = NULL;
+    s->rd_len = 0;
     s->psr = 0x0F;      /* REG=0: OTP waveforms */
     s->cdi = 0x31;      /* N2OCP off */
     s->old_written = false;
@@ -1031,37 +1036,53 @@ static void uc8179_reset_regs(Uc8179State *s)
     memset(s->lut_n, 0, sizeof(s->lut_n));
 }
 
+static void uc8179_abort(Uc8179State *s)
+{
+    timer_del(&s->busy_timer);
+    timer_del(&s->anim_timer);
+    s->measuring_vcom = false;
+    s->measured_vcom = 0;
+    s->refreshing = false;  /* cut short: not a completed refresh */
+    uc8179_busy_done(s);
+    qemu_set_irq(s->sda_out, 1);
+    if (s->anim_f < s->anim_n) {
+        double dt = s->anim_frame_us / 1e6;
+
+        /* Charge is integrated through the last completed frame. */
+        s->t_refresh = s->t_drift = s->anim_t0 + s->anim_f * dt;
+        s->anim_n = s->anim_f;
+        if (!s->power_cut && s->ghosting && s->drift && s->drift_s) {
+            s->drift_deadline = ceil((s->t_drift + 1) * 1e9);
+            timer_mod(&s->drift_timer, s->drift_deadline);
+        }
+    }
+}
+
 static void uc8179_set_rst(void *opaque, int n, int level)
 {
     Uc8179State *s = UC8179(opaque);
+
     if (!level) {
         s->in_reset = true;
-        timer_del(&s->busy_timer);
-        s->measuring_vcom = false;
-        s->measured_vcom = 0;
-        s->refreshing = false;  /* cut short: not a completed refresh */
-        uc8179_busy_done(s);
-        qemu_set_irq(s->sda_out, 1);
-        /* The panel stops being driven mid-refresh; idle drift resumes. */
-        if (s->anim_f < s->anim_n) {
-            double dt = s->anim_frame_us / 1e6;
-
-            /* Charge is integrated through the last completed frame. */
-            s->t_refresh = s->t_drift = s->anim_t0 + s->anim_f * dt;
-            if (s->ghosting && s->drift && s->drift_s) {
-                s->drift_deadline = ceil((s->t_drift + 1) * 1e9);
-                timer_mod(&s->drift_timer, s->drift_deadline);
-            }
-        }
-        timer_del(&s->anim_timer);
-        s->anim_n = s->anim_f;
+        uc8179_abort(s);
     } else if (s->in_reset) {
         s->in_reset = false;
-        s->asleep = false;
         uc8179_reset_regs(s);
-        s->cmd = 0;
-        s->bits = 0;
-        s->rd = NULL;
+    }
+}
+
+/* The latch removes controller power. RTC deep sleep keeps it supplied. */
+static void uc8279c_set_power(void *opaque, int n, int level)
+{
+    Uc8179State *s = UC8179(opaque);
+
+    s->power_cut = !level;
+    if (s->power_cut) {
+        uc8179_abort(s);
+        timer_del(&s->drift_timer);
+        uc8179_reset_regs(s);
+        /* Controller RAM is volatile. The ink and lifetime counters stay. */
+        memset(s->ram, 0xff, sizeof(s->ram));
     }
 }
 
@@ -1152,6 +1173,9 @@ static void uc8179_realize(SSIPeripheral *d, Error **errp)
     }
     qdev_init_gpio_in_named(dev, uc8179_set_dc, "dc", 1);
     qdev_init_gpio_in_named(dev, uc8179_set_rst, "rst", 1);
+    if (s->a4) {
+        qdev_init_gpio_in_named(dev, uc8279c_set_power, "power", 1);
+    }
     qdev_init_gpio_in_named(dev, uc8179_set_sclk, "sclk", 1);
     qdev_init_gpio_in_named(dev, uc8179_set_sda, "sda", 1);
     qdev_init_gpio_out_named(dev, &s->busy_n, "busy", 1);

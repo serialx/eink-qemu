@@ -163,6 +163,7 @@ typedef struct Esp32s3SocState {
     SsiPsramState *psram;
 
     bool power_off;
+    qemu_irq eego_panel_power;
     bool latch_low;
     bool power_pressed;
     uint32_t requested_reset;
@@ -1641,6 +1642,7 @@ static void eego_power(void *opaque, int pin, int level)
                                             ESP32S3_GPIO_IN, 8), level);
         if (ss->power_off && pressed) {
             ss->power_off = false;
+            qemu_irq_raise(ss->eego_panel_power);
             ss->requested_reset = 0;
             qemu_system_reset_request(SHUTDOWN_CAUSE_HOST_QMP_SYSTEM_RESET);
         }
@@ -1649,6 +1651,7 @@ static void eego_power(void *opaque, int pin, int level)
     }
     if (ss->latch_low && !ss->power_pressed && !ss->power_off) {
         ss->power_off = true;
+        qemu_irq_lower(ss->eego_panel_power);
         for (int i = 0; i < ESP32S3_CPU_COUNT; i++) {
             esp32s3_clock_set_cpu_stall(&ss->clock, i, true);
         }
@@ -1674,6 +1677,7 @@ static void eego_board_init(Esp32s3SocState *ss, DeviceState *spi2,
 
     qdev_set_id(panel, g_strdup("panel"), &error_fatal);
     ssi_realize_and_unref(panel, display, &error_fatal);
+    ss->eego_panel_power = qdev_get_gpio_in_named(panel, "power", 0);
     qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 21,
                                 qdev_get_gpio_in_named(panel, SSI_GPIO_CS, 0));
     qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 14,
