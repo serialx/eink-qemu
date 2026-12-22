@@ -445,6 +445,7 @@ class StickyPanels(unittest.TestCase):
                 if is1677:
                     q.send(0x12)
                     q.advance(2000000)
+                    q.send(0x22, 0xf7)  # full update for both strokes
                 else:
                     q.power_on()
                 q.send(write, 0)
@@ -472,8 +473,15 @@ class StickyPanels(unittest.TestCase):
                 q.pin('power', 1)
                 self.assertEqual(q.pixels((0, 0), (0, 1)), [BLACK, BLACK])
 
-                # Restart without rewriting RAM. Both pixels should be white.
-                if not is1677:
+                # Restart without rewriting RAM. Both planes reset to white.
+                if is1677:
+                    # Mode 2 holds equal bits, so the glass stays black until
+                    # a full update drives the cleared BW plane.
+                    q.send(refresh)
+                    q.advance(10000000)
+                    self.assertEqual(q.pixels((0, 0), (0, 1)), [BLACK, BLACK])
+                    q.send(0x22, 0xf7)
+                else:
                     q.send(refresh)
                     self.assertFalse(q.prop('busy'))  # booster is off
                     q.power_on()
