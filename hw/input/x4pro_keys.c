@@ -8,7 +8,9 @@
  * ("boot" line 1) while Power is pressed or was pressed in the last 2 s:
  * the hand that turns the device on is still on the button while the
  * firmware checks it. Software resets, watchdog resets and timer wakes boot
- * with Power released.
+ * with Power released. On Sticky, defer new direction presses until that
+ * synthetic hold ends to avoid sending unintended Power combinations.
+ * Keys already down at boot remain visible as intentional boot chords.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 or
@@ -36,6 +38,8 @@ struct X4ProKeysState {
     uint32_t power_boot_ms;
     bool power_active_high;
     bool boot_hold;
+    bool defer_boot_keys;
+    bool deferred[KEY_COUNT];
     bool pressed[KEY_COUNT];
     int64_t power_down_ms;      /* virtual ms Power was last pressed, or -1 */
 };
@@ -45,8 +49,14 @@ struct X4ProKeysState {
 
 static void keys_update(X4ProKeysState *s)
 {
-    for (int k = 0; k < KEY_COUNT; k++) {
+    for (int i = 0; i < KEY_COUNT; i++) {
+        /* Release synthetic Power before publishing deferred key presses. */
+        int k = s->defer_boot_keys ? KEY_COUNT - 1 - i : i;
         bool down = s->pressed[k] || (k == KEY_POWER && s->boot_hold);
+
+        if (s->boot_hold && s->deferred[k]) {
+            down = false;
+        }
         qemu_set_irq(s->out[k], k == KEY_POWER && s->power_active_high ? down : !down);
     }
 }
@@ -55,6 +65,10 @@ static void keys_set(X4ProKeysState *s, int k, bool down)
 {
     if (k == KEY_POWER && down && !s->pressed[k]) {
         s->power_down_ms = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
+    }
+    if (s->defer_boot_keys && s->boot_hold && k != KEY_POWER &&
+        down && !s->pressed[k]) {
+        s->deferred[k] = true;
     }
     s->pressed[k] = down;
     keys_update(s);
@@ -107,6 +121,7 @@ static void keys_boot(void *opaque, int n, int level)
         (s->power_down_ms < 0 || now - s->power_down_ms > POWER_WAKE_WINDOW_MS)) {
         return;
     }
+    memset(s->deferred, 0, sizeof(s->deferred));
     s->boot_hold = true;
     timer_mod(&s->boot_timer, now + s->power_boot_ms);
     keys_update(s);
@@ -165,6 +180,7 @@ static void keys_init(Object *obj)
 
 static const Property keys_properties[] = {
     DEFINE_PROP_BOOL("power-active-high", X4ProKeysState, power_active_high, false),
+    DEFINE_PROP_BOOL("defer-boot-keys", X4ProKeysState, defer_boot_keys, false),
     DEFINE_PROP_UINT32("power-boot-ms", X4ProKeysState, power_boot_ms, 1500),
 };
 

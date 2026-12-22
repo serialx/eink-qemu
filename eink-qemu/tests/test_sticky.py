@@ -111,3 +111,39 @@ class StickyPowerOn(boot.StockBootHarness):
         self.assertFalse(self.read(GPIO + 0x3c) & (1 << 4))
         self.command('clock_step 1000000')
         self.assertTrue(self.read(GPIO + 0x3c) & (1 << 4))
+
+    def test_defer_new_direction_keys_until_power_release(self):
+        def press(key, value):
+            self.qmp('qom-set', path='/machine/sticky-keys', property=key,
+                     value=value)
+
+        def buttons():
+            return (~self.read(GPIO + 0x3c) >> 4) & 7
+
+        power, up, down = 1, 2, 4
+        self.write(GPIO + 0x14, HOLD)
+        self.write(GPIO + 0x30, HOLD)
+        self.command('clock_step 2400000000')
+        press('up', True)
+        press('down', True)
+        self.assertEqual(buttons(), power)
+        press('up', False)
+        self.command('clock_step 599999999')
+        self.assertEqual(buttons(), power)
+        self.command('clock_step 1')
+        self.assertEqual(buttons(), down)
+
+        # A key already held at power-on is a real boot chord. Autorepeat
+        # keeps it visible, but a release followed by a new press does not.
+        self.command('set_irq_in /machine/sticky-keys boot 0 1')
+        press('down', True)
+        self.assertEqual(buttons(), power | down)
+        press('down', False)
+        press('down', True)
+        press('up', True)
+        self.assertEqual(buttons(), power)
+        self.command('clock_step 3000000000')
+        self.assertEqual(buttons(), up | down)
+        press('up', False)
+        press('down', False)
+        self.assertEqual(buttons(), 0)
