@@ -49,3 +49,12 @@ class StickyBleEvents(boot.StockBootHarness):
         self.command('clock_step 6000000')
         self.assertEqual(self.read(TABLE + 16) & 0x38, 0x18)
         self.assertEqual(self.read(BLE + 0x10), END)
+
+    def test_controller_reset_cancels_pending_completion(self):
+        self.write(BLE + 0x0c, END)
+        self.program(0, 4, 1000)
+        self.write(BLE, 1 << 31)
+        self.assertFalse(self.read(BLE) & (1 << 31))
+        self.command('clock_step 4000000')
+        self.assertEqual(self.read(TABLE) & 0x38, 0)
+        self.assertEqual(self.read(BLE + 0x14), 0)
