@@ -1137,12 +1137,11 @@ X4MACHINE=picco eink-qemu/run.sh flash-picco.bin sd.img
 X4MACHINE=picco eink-qemu/wasm/run-node.sh flash-picco.bin sd.img
 ```
 
-Because the emulator has no binding data, BOOX firmware waits about 60
-seconds of guest time on first boot (sometimes longer on the host).
-When **Language** appears, choose a language and skip **Device Binding**.
+At every cold start, BOOX firmware waits about 60 seconds of guest time
+after a binding check fails. On the first start, **Language** appears,
+followed by **Device Binding**, which you can skip.
 
-BOOX 3991 and CrossPoint 2.1.0 now clear the previous page on a turn.
-BOOX 2959 renders as before.
+BOOX 2959, BOOX 3991 and CrossPoint 2.1.0 turn pages cleanly in the emulator.
 
 CrossPoint 2.0.0 drives pixels marked black in both planes for only one
 black frame, so gray text edges can remain gray. We saw outlines of the

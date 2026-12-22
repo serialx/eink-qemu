@@ -117,7 +117,9 @@ hardware. Both boards keep the guest clock paced in Turbo like Picco.
 
 BOOX downloads omit picco from their filenames. Save the 3991 app as
 picco-3991.bin, choose BOOX Picco in the firmware card or use ?device=picco.
-Allow about 60 seconds of guest time for Language, then skip Device Binding.
+At every cold start, BOOX firmware waits about 60 seconds of guest time
+after a binding check fails. On the first start, Language appears,
+followed by Device Binding, which you can skip.
 The app is copied unchanged to 0xE0000 using Picco partitions.
 The app limit is 0xE70000 bytes. The recovery slot stays erased. Controls are
 Up, Down, Power and touch. Frontlight brightness and touch firmware updates
