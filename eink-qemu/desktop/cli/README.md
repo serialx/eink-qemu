@@ -679,7 +679,7 @@ than calling it dead.
 | `--machine x3\|x4\|x4pro\|picco` | The board, when the chip does not decide it |
 | `--panel ssd1677\|uc8279-68\|uc8179` | X4 display panel (default `ssd1677`) or X4 Pro display panel (default `uc8279-68`, also accepts `uc8179`) |
 | `--partitions CSV\|BIN` | The firmware's partition table, for an app `.bin` or a build directory |
-| `--power-hold MS` | Hold Power this long at a cold boot (default 1500; stock Xteink firmware: 3000) |
+| `--power-hold MS` | Hold Power this long at a cold boot (default 3000 on Sticky, 1500 elsewhere) |
 | `--console usb\|uart0` | Where the firmware log comes from (USB Serial/JTAG by default) |
 | `--ready-quiet SECONDS` | How long the screen must stay unchanged for `ready` (default 5) |
 | `--elf auto\|none\|PATH` | The ELF for heap sites and traces |

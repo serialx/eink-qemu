@@ -133,7 +133,8 @@ CrossPoint uses the bundled S3 bootloader and default 16 MB table on a
 includes its own 32 MB layout, with app0 at `0x90000` and user storage at
 `0x15c0000`. Use `--no-seed` with `mkflash.py`, `eink-qemu flash` or
 `eink-qemu run` to leave the first-run guide enabled. Only a matching
-Seeed release with a completely erased NVS partition receives the profile
+Seeed release in the boot slot with erased NVS and an empty record area
+at `0x8c00` receives the profile
 setting `UserCfg/bind_state=1` (u8). This simulates completed setup locally.
-Keep the emulator offline when using these settings. A full dump retains
-its saved state.
+The composer records `offline=1` so launchers keep Wi-Fi off even after
+a full dump is saved and reopened.
