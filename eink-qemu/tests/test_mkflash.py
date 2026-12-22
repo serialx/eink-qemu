@@ -154,6 +154,13 @@ class MkflashTest(unittest.TestCase):
         self.assertEqual(expanded[:len(merged)], merged)
         self.assertEqual(expanded[len(merged):], b'\xff' * (mkflash.FLASH_SIZE - len(merged)))
 
+    def test_dump_record_must_match_readable_chip(self):
+        image = bytearray(mkflash.make_flash(self.write('app.bin', self.app(5))))
+        record = b'eink-qemu machine=x4pro\n'
+        image[0x8c00:0x8c00 + len(record)] = record
+        with self.assertRaises(ValueError):
+            mkflash.make_flash(self.write('flash.bin', image))
+
     def test_pass_through(self):
         data = bytes(range(256)) * (mkflash.FLASH_SIZE // 256)
         self.assertEqual(mkflash.make_flash(self.write('flash.bin', data)), data)
