@@ -192,6 +192,11 @@ struct TCGCPUOps {
      */
     bool (*cpu_exec_halt)(CPUState *cpu);
     /**
+     * @icount_grace_ns: Maximum extra virtual time to finish a short
+     * critical section before yielding to the next CPU, or zero.
+     */
+    uint32_t (*icount_grace_ns)(CPUState *cpu);
+    /**
      * @tlb_fill_align: Handle a softmmu tlb miss
      * @cpu: cpu context
      * @out: output page properties

@@ -33,6 +33,7 @@
 #include "qemu/guest-random.h"
 #include "exec/cpu-common.h"
 #include "accel/tcg/cpu-loop.h"
+#include "accel/tcg/cpu-ops.h"
 #include "tcg/startup.h"
 #include "tcg-accel-ops.h"
 #include "tcg-accel-ops-rr.h"
@@ -190,6 +191,29 @@ static int rr_cpu_count(void)
     return cpu_count;
 }
 
+/* Some guests wake another CPU before the interrupt epilogue is done. */
+static bool rr_extend_turn(CPUState *cpu, int64_t *end)
+{
+    const TCGCPUOps *ops = cpu->cc->tcg_ops;
+    uint32_t ns;
+    int64_t now;
+
+    if (cpu->halted || !ops->icount_grace_ns) {
+        return false;
+    }
+    ns = ops->icount_grace_ns(cpu);
+    if (!ns) {
+        return false;
+    }
+
+    /* A masked spin wait must still give the other CPU a turn. */
+    now = icount_get();
+    if (!*end) {
+        *end = now + ns;
+    }
+    return now < *end;
+}
+
 /*
  * In the single-threaded case each vCPU is simulated in turn. If
  * there is more than a single vCPU we create a simple timer to kick
@@ -202,6 +226,7 @@ static void *rr_cpu_thread_fn(void *arg)
 {
     Notifier force_rcu;
     CPUState *cpu = arg;
+    int64_t grace_end = 0;
 
     assert(tcg_enabled());
     rcu_register_thread();
@@ -301,7 +326,14 @@ static void *rr_cpu_thread_fn(void *arg)
 
                 bql_unlock();
                 if (icount_enabled()) {
-                    icount_prepare_for_run(cpu, cpu_budget);
+                    int64_t budget = cpu_budget;
+
+                    if (grace_end) {
+                        int64_t left = MAX(0, grace_end - icount_get());
+
+                        budget = MIN(budget, icount_round(left));
+                    }
+                    icount_prepare_for_run(cpu, budget);
                 }
                 r = tcg_cpu_exec(cpu);
                 if (icount_enabled()) {
@@ -318,13 +350,21 @@ static void *rr_cpu_thread_fn(void *arg)
                     bql_lock();
                     break;
                 }
+
+                if (icount_enabled() && r == EXCP_INTERRUPT &&
+                    rr_extend_turn(cpu, &grace_end)) {
+                    /* Service timers and work before resuming this CPU. */
+                    break;
+                }
             } else if (cpu->stop) {
+                grace_end = 0;
                 if (cpu->unplug) {
                     cpu = CPU_NEXT(cpu);
                 }
                 break;
             }
 
+            grace_end = 0;
             cpu = CPU_NEXT(cpu);
         } /* while (cpu && !cpu->exit_request).. */
 
