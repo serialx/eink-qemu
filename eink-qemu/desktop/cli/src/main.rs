@@ -332,6 +332,7 @@ fn flash(firmware: &std::path::Path, output: &std::path::Path, machine: Option<&
             return EXIT_SETUP;
         }
     };
+    launch::warn_machine(firmware, machine, &flash);
     // OUTPUT may be an SD card open in eink-qemu: write under its lock, as
     // `sd get` does; without a writable lock directory, write anyway and say so.
     let locks = launch::shared_locks();

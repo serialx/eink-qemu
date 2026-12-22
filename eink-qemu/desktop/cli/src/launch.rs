@@ -350,12 +350,22 @@ fn stage(card: &Path, puts: &[String]) -> Result<Vec<Value>, String> {
     Ok(staged)
 }
 
+pub fn warn_machine(firmware: &Path, machine: Option<&str>, flash: &Flash) {
+    let Some(machine) = machine else { return };
+    let path = flash.app.as_deref().unwrap_or(firmware);
+    let chip = eink_core::firmware::Chip::from_id(flash.chip).unwrap();
+    if let Some(hint) = chip.filename_device(path).filter(|&hint| hint != machine) {
+        eprintln!("warning: {} suggests {hint}, using --machine {machine}", path.display());
+    }
+}
+
 pub fn prepare(args: &RunArgs, firmware: &Path, dir: PathBuf) -> Result<Prepared, String> {
     if !firmware.exists() {
         return Err(format!("{} does not exist", firmware.display()));
     }
     let flash = flash::make_flash_seeded(firmware, args.machine.as_deref(), args.partitions.as_deref(), !args.no_seed)
         .map_err(|e| format!("{}: {e}", firmware.display()))?;
+    warn_machine(firmware, args.machine.as_deref(), &flash);
     let panel = match (flash.machine.as_str(), args.panel.as_deref()) {
         ("sticky", None) => "ssd1677",
         ("sticky", Some(panel @ ("ssd1677" | "ssd2677"))) => panel,
