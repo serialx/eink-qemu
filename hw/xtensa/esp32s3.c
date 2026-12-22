@@ -1440,6 +1440,7 @@ static void xteink_machine_class_init(ObjectClass *oc, const void *data)
 {
     static GlobalProperty classic_globals[] = {
         { "x4c-keys", "power-boot-ms", "2500" },
+        { "ssd1677", "waveform-drive", "true" },
     };
     MachineClass *mc = MACHINE_CLASS(oc);
     bool classic = !strcmp(object_class_get_name(oc), TYPE_X4C_MACHINE);

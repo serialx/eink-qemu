@@ -1,5 +1,6 @@
 """Xteink X4 Classic board wiring, exercised over QMP and qtest."""
 from importlib import import_module
+from pathlib import Path
 import subprocess
 import unittest
 
@@ -232,6 +233,48 @@ class SSD1677(Panel):
     def test_gpio_id(self):
         # Unlike 0x70, this read distinguishes a driven bus from a pull-up.
         self.assertEqual(self.gpio_read(0x2e, 5), 0xcafe001677)
+
+    def send(self, command, data=()):
+        self.write(GPIO + 12, DC)
+        self.spi(command)
+        self.write(GPIO + 8, DC)
+        for i in range(0, len(data), 4):
+            chunk = data[i:i + 4]
+            self.spi(int.from_bytes(chunk, 'little'), len(chunk))
+
+    def test_text_page_turn(self):
+        # CrossPoint one-pass text LUT. Code 1 holds the existing ink.
+        lut = bytearray(105)  # the five voltage bytes use separate registers
+        lut[0:2] = (0x15, 0x54)
+        lut[20:22] = (0xa9, 0x40)
+        lut[30:32] = (0x0a, 0xaa)
+        lut[50:60] = (3, 1, 2, 2, 0, 2, 8, 2, 8, 0)
+        lut[100:] = (0x33,) * 5
+        self.send(0x12)
+        self.command('clock_step 3000000')
+        self.send(0x44, (0, 0, 7, 0))  # one byte per plane
+        self.send(0x45, (0, 0, 0, 0))
+        self.send(0x32, lut)
+        self.send(0x22, (0xcc,))  # display without loading OTP
+
+        def page(bw, red):
+            self.send(0x24, (bw,))
+            self.send(0x26, (red,))
+            self.send(0x20)
+            self.command('clock_step 500000000')
+            shot = Path(self.directory.name) / 'page.ppm'
+            self.qmp('screendump', filename=str(shot), format='ppm', device='panel')
+            pixels = shot.read_bytes().split(b'\n', 3)[3]
+            # RAM row zero runs down the left edge in portrait mode.
+            return [pixels[y * 480 * 3] for y in range(4)]
+
+        first = page(0x4f, 0x6f)   # 0 3 2 0
+        second = page(0x9f, 0xaf)  # 3 0 2 1
+        black, white, gray, held = first
+        self.assertLess(black, gray)
+        self.assertLess(gray, white)
+        self.assertEqual(held, black)
+        self.assertEqual(second, [white, black, gray, black])
 
 
 @unittest.skipUnless(boot.QEMU.exists(), 'build Xtensa QEMU first')
