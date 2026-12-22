@@ -151,6 +151,7 @@ struct Uc8179State {
     uint32_t pos;           /* byte index into the plane or LUT being written, or read index */
     uint8_t psr;            /* PSR byte 0 */
     uint8_t cdi;            /* CDI byte 0 */
+    bool old_written;       /* explicit baseline since the previous DRF */
     bool partial;           /* between PTIN and PTOUT */
     uint8_t lut[LUT_ROWS][LUT_LEN];
     uint8_t lut_n[LUT_ROWS];
@@ -337,9 +338,13 @@ static unsigned uc8279_lut_frames(Uc8179State *s)
         { 2, 3, 2, 3 },
         { 3, 2, 3, 2 },
     };
-    const uint8_t *row_of = rows[s->a4 ? s->cdi & 3 : 1];
+    unsigned ddx = s->a4 ? s->cdi & 3 : 1;
     unsigned frames = 0;
 
+    /* DDX=11: CrossPoint supplies OLD for holds, EEGO sends NEW alone. */
+    if (ddx == 3 && s->old_written) {
+        ddx = 1;
+    }
     for (int r = 0; r < LUT_ROWS; r++) {
         frames = MAX(frames, uc8279_row_frames(s, r));
     }
@@ -348,7 +353,7 @@ static unsigned uc8279_lut_frames(Uc8179State *s)
         int vcom = uc8279_lut_level(s, 0, f);
 
         for (int k = 0; k < 4; k++) {
-            int source = uc8279_lut_level(s, row_of[k], f);
+            int source = uc8279_lut_level(s, rows[ddx][k], f);
 
             s->frames[f][k] = level[vcom] - level[source];
         }
@@ -679,6 +684,7 @@ static uint64_t uc8179_refresh(Uc8179State *s)
     if (s->cdi & CDI_N2OCP) {
         memcpy(s->ram[PLANE_OLD], s->ram[PLANE_NEW], sizeof(s->ram[PLANE_NEW]));
     }
+    s->old_written = false;
     uc8179_run_frames(s, s->animate ? now : -1);
     trace_uc8179_refresh(s->uc8279_68, s->psr, s->pll, s->partial,
                         frames, us, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
@@ -844,6 +850,9 @@ static void uc8179_data(Uc8179State *s, uint8_t v)
                 height = s->win[3] - s->win[2] + 1;
             }
             if (wb && s->pos < wb * height) {
+                if (s->cmd == 0x10) {
+                    s->old_written = true;
+                }
                 s->ram[s->cmd == 0x10 ? PLANE_OLD : PLANE_NEW]
                       [y + s->pos / wb][x + s->pos % wb] = v;
                 s->pos++;
@@ -977,6 +986,7 @@ static void uc8179_reset_regs(Uc8179State *s)
 {
     s->psr = 0x0F;      /* REG=0: OTP waveforms */
     s->cdi = 0x31;      /* N2OCP off */
+    s->old_written = false;
     s->partial = false;
     s->window_valid = false;
     s->visible_w = s->a4 ? A4_W : W;

@@ -212,6 +212,53 @@ class A4Panel(unittest.TestCase):
         self.assertTrue(black < dark < light < white)
         self.assertEqual(first(0, 1), dark)
 
+    def test_held_black_and_gray_window(self):
+        self.start(',busy-ms=1')
+        self.command(0x50, b'\xd7')
+        # Short drive so that another black pulse would be visible.
+        self.wave(49, b'', b'', group(8), group(-3), b'')
+        self.command(0x13, b'\x3f')
+        self.refresh(1_000_000)
+        held = self.screen()(0, 0)
+        self.assertTrue(20 < held < 235)
+        # Menu update: hold 00 and 11, drive 01 and 10.
+        self.command(0x10, b'\x3f')
+        self.command(0x13, b'\x5f')
+        self.refresh(1_000_000)
+        panel = self.screen()
+        self.assertEqual([panel(0, i) for i in range(4)],
+                         [held, 239, held, 239])
+        # A Gray3 window uses 00 outside its unaligned edges.
+        self.command(0x50, b'\0')
+        self.command(0x10, b'\x60')
+        self.command(0x13, b'\x20')
+        self.wave(49, b'', b'', group(-12), b'', group(12))
+        self.refresh(1_000_000)
+        panel = self.screen()
+        self.assertEqual([panel(0, i) for i in range(4)],
+                         [held, 16, 239, 239])
+
+    def test_double_half_clear_before_four_gray(self):
+        self.start()
+        self.command(0x50, b'\x97')
+        self.command(0x13, b'\x00')
+        self.wave(49, b'', b'', group(31), group(-31), b'')
+        for _ in range(2):
+            self.refresh(450_900_000)
+            self.assertEqual(self.screen()(0, 0), 16)
+        self.reset()
+        self.command(0x04)
+        self.wait_busy(40_000_000)
+        self.command(0, b'\x3f\x4a')
+        self.command(0x10, b'\x33')
+        self.command(0x13, b'\x55')
+        self.wave(42, b'', group(59), group(-12, 4),
+                  group(-12, 5), group(-12))
+        self.refresh(784_100_000)
+        panel = self.screen()
+        a, b, c, d = (panel(0, y) for y in range(4))
+        self.assertTrue(a < b < c < d)
+
     def test_new_only_and_inverse_old_with_turbo(self):
         self.start(',busy-ms=1,pon-ms=1,pof-ms=1,frame-us=1,ghosting=on')
         self.wave(49, b'', b'', group(16), group(-16), b'')
