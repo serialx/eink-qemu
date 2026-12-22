@@ -49,10 +49,11 @@ static void backup_copy(S3BackupState *s)
 
     /* Do not treat sparse register maps as contiguous copies. */
     if ((ctrl & MAP_MODE) || ((apb | ram) & 3) ||
-        apb < 0x60033000 || apb > 0x60034000 - len ||
+        apb < 0x60033000 || apb > 0x60035000 - len ||
         ram < 0x3fc88000 || ram > 0x3fd00000 - len) {
         return;
     }
+    /* The second bank at 0x60034000 has no model. Use normal bus access. */
     for (uint32_t i = 0; i < len; i += 4) {
         uint32_t word;
 

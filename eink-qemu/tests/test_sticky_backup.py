@@ -39,7 +39,7 @@ class StickyBackup(boot.StockBootHarness):
         self.write(RAM, 0x1234)
         self.write(MAC, 0x5678)
         self.copy(True, apb=DMA)
-        self.copy(True, apb=MAC + 0xffc)
+        self.copy(True, apb=MAC + 0x1ffc)
         self.copy(False, ram=DMA)
         self.copy(False, ram=0xffffffff)
         self.assertEqual(self.read(RAM), 0x1234)
