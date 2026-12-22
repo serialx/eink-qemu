@@ -228,6 +228,16 @@ class StickyPanels(unittest.TestCase):
         q.refresh(2000000)
         self.assertEqual(q.pixels(*points, size=(800, 480)), expected)
 
+    def test_ssd1677_aborted_frame_keeps_shown_image(self):
+        q = Panel(self, 'ssd1677', props=',waveform-drive=on,busy-ms=3')
+        q.send(0x12)
+        q.advance(3000000)
+        q.send(0x24, 0)
+        q.send(0x20)
+        q.reset()
+        self.assertEqual(q.counters(), (0, 0))
+        self.assertEqual(q.pixels((0, 0)), [WHITE])
+
     def test_ssd1677_overlay_preserves_base_during_power_changes(self):
         q = Panel(self, 'ssd1677', props=',busy-ms=1,waveform-drive=on')
         points = [(0, i) for i in range(4)]
