@@ -301,3 +301,11 @@ test('an inactive Seeed image cannot initialize another app’s settings', () =>
     const flash = FlashImage.expandMerged(input, 'sticky');
     assert.ok(!FlashImage.blankSettingsPage(flash, 'sticky', input.length, profile));
 });
+
+test('a damaged partition digest cannot authorize Sticky settings', () => {
+    const input = merged();
+    const digest = 0x8020;
+    input.set([0xeb, 0xeb], digest);
+    input.fill(0, digest + 16, digest + 32);
+    assert.throws(() => FlashImage.expandMerged(input, 'sticky'), /partition|MD5/i);
+});
