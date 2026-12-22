@@ -1,4 +1,3 @@
-import { machines, panelFor, shortNames as names } from './devices.ts';
 /* The top bar's firmware chip and its card: the firmware, the device that
    runs it, the ELF built with it, its display panel and recent
    firmware; and the run options as icon toggles. Rust decides the device
@@ -6,7 +5,7 @@ import { machines, panelFor, shortNames as names } from './devices.ts';
    what it reports and hands choices back. */
 import type { Settings, Setup } from './types';
 import type { BridgeInspection } from './bridge-types';
-import { selectedDevice, devicesOf } from './devices.ts';
+import { selectedDevice, devicesOf, machines, panelFor, shortNames as names } from './devices.ts';
 
 export type RunOption = 'wifi' | 'ghosting' | 'turbo';
 export interface SetupHandlers {

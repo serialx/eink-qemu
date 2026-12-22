@@ -53,14 +53,18 @@ function comparePPM(actual, reference, maxLevelDelta) {
 }
 const evidence = process.env.EVIDENCE_DIR || 'build-wasm/evidence';
 fs.mkdirSync(evidence, {recursive: true});
+const board = process.env.WEB_MACHINE || 'x3';
+const edgeKeys = board === 'sticky' || board === 'eego_a4';
+const [width, height] = board === 'eego_a4' ? [552, 768] : board === 'x3' ? [528, 792] : [480, 800];
+const prefix = board === 'x3' ? 'web' : `web-${board}`;
 const releaseApp = process.env.RELEASE_APP ||
-    (process.env.PICKER_FLASH && fs.statSync(process.env.PICKER_FLASH).size !== 0x1000000 ? process.env.PICKER_FLASH : null);
+    (process.env.PICKER_FLASH && ![0x1000000, 0x2000000].includes(fs.statSync(process.env.PICKER_FLASH).size) ? process.env.PICKER_FLASH : null);
 let expectedFlashHash;
 if (releaseApp) {
     const output = path.resolve(evidence, 'composed-reference.bin');
     const composer = fileURLToPath(new URL('../../mkflash.py', import.meta.url));
     try {
-        execFileSync(process.env.PYTHON || 'python3', [composer, path.resolve(releaseApp), output]);
+        execFileSync(process.env.PYTHON || 'python3', [composer, '--machine', board, path.resolve(releaseApp), output]);
         expectedFlashHash = await sha256(output);
     } finally {
         fs.rmSync(output, {force: true});
@@ -243,14 +247,18 @@ smoke: try {
         window.addEventListener('message', ({origin, data}) => {
             if (origin !== location.origin || data.type !== 'log') return;
             window.smokeLogLines = (window.smokeLogLines || 0) + 1;
-            if (/Wait complete:\s+(?:8179|8279|8279x4|X3)_DRF/.test(data.line)) {
+            // Sticky 2.1.0 logs its panel probe but no individual refresh waits.
+            const sticky = ${board === 'sticky'};
+            if (sticky ? data.line.includes('[MEM] Free:') :
+                /Wait complete:\s+(?:(?:8179|8279|8279x4|X3)_DRF|(?:A4 )?refresh)/.test(data.line)) {
                 window.smokeRefreshes = (window.smokeRefreshes || 0) + 1;
-                if (window.smokeRefreshes === 3) {
+                if (window.smokeRefreshes === (sticky ? 1 : 3)) {
                     window.smokeHomeEpoch = Date.now();
                     if (${homeCheckpoint}) {
                         document.querySelector('iframe').contentWindow.command('stop\nscreendump /smoke-home.ppm panel');
                     }
                     console.debug('smoke:home');
+                    if (sticky) return;
                 }
             }
             if (window.smokeHomeEpoch && !window.smokeSettledEpoch && data.line.includes('[MEM]')) {
@@ -281,7 +289,7 @@ smoke: try {
         measurements.flash = await waitFor('window.smokeFlash');
         measurements.flash.sha256 = await evaluate('window.smokeFlashHash');
         measurements.flash.python_sha256 = expectedFlashHash;
-        if (!measurements.flash.composed || !measurements.flash.status.includes('Composed 16 MiB flash')) {
+        if (!measurements.flash.composed || !measurements.flash.status.includes(`Composed ${board === 'sticky' ? 32 : 16} MiB flash`)) {
             throw new Error('Release app did not report flash composition in the status text');
         }
         if (measurements.flash.sha256 !== expectedFlashHash) {
@@ -296,7 +304,7 @@ smoke: try {
     const runtimeArgs = await waitFor('document.querySelector("iframe").contentWindow.Module?.arguments');
     measurements.runtime_args = runtimeArgs;
     const shift = process.env.WEB_MACHINE === 'picco' ? 2 : 0;
-    const sleepOff = measurements.turbo || new URL(process.argv[2]).searchParams.get('sleep') === 'off';
+    const sleepOff = (measurements.turbo && !edgeKeys && board !== 'picco') || new URL(process.argv[2]).searchParams.get('sleep') === 'off';
     const icount = `shift=${shift},sleep=${sleepOff ? 'off' : 'on'}`;
     if (!runtimeArgs.includes(icount) ||
         runtimeArgs.includes('driver=ssi.esp32s3.gpspi,property=zero-wire-time,value=on') !== measurements.turbo) {
@@ -316,7 +324,7 @@ smoke: try {
     if (!measurements.webgl) throw new Error('WebGL must be available for this acceptance test');
     if (homeCheckpoint) {
         await waitFor('window.smokeHomeEpoch');
-        const size = process.env.WEB_MACHINE === 'x4pro' ? 480 * 800 * 3 + 15 : 528 * 792 * 3 + 15;
+        const size = width * height * 3 + 15;
         await waitFor(`(() => { const fs = document.querySelector('iframe').contentWindow.Module.FS;
             return fs.analyzePath('/smoke-home.ppm').exists && fs.stat('/smoke-home.ppm').size === ${size}; })()`);
         const ppm = Buffer.from(await evaluate(`Array.from(document.querySelector('iframe').contentWindow.Module.FS.readFile('/smoke-home.ppm'))`));
@@ -329,11 +337,10 @@ smoke: try {
     async function checkSettledPanel() {
         if (!settledCheckpoint) return;
         await waitFor('window.smokeSettledEpoch');
-        const size = process.env.WEB_MACHINE === 'x4pro' ? 480 * 800 * 3 + 15 : 528 * 792 * 3 + 15;
+        const size = width * height * 3 + 15;
         await waitFor(`(() => { const fs = document.querySelector('iframe').contentWindow.Module.FS;
             return fs.analyzePath('/smoke-settled.ppm').exists && fs.stat('/smoke-settled.ppm').size === ${size}; })()`);
         const ppm = Buffer.from(await evaluate(`Array.from(document.querySelector('iframe').contentWindow.Module.FS.readFile('/smoke-settled.ppm'))`));
-        const prefix = process.env.WEB_MACHINE === 'x4pro' ? 'web-x4pro' : 'web';
         fs.writeFileSync(path.join(evidence, `${prefix}.ppm`), ppm);
         fs.writeFileSync(path.join(evidence, 'web-settled.log'), await evaluate(consoleText));
         measurements.panel_checkpoint = 'first-mem';
@@ -342,7 +349,17 @@ smoke: try {
         checkPanel(ppm, process.env.REFERENCE_PPM);
         await evaluate(`document.querySelector('iframe').contentWindow.command('cont')`);
     }
-    if (process.env.WEB_MACHINE === 'x4pro') {
+    if (edgeKeys) {
+        await checkSettledPanel();
+        measurements.page_load_to_home_s = ((await waitFor('window.smokeHomeEpoch')) - start) / 1000;
+        measurements.settled_s = ((await waitFor('window.smokeSettledEpoch')) - start) / 1000;
+        measurements.display_sizes = await checkDisplaySizes(width, height);
+        const keys = await evaluate('Array.from(document.querySelectorAll("#keys button"), b => b.dataset.key)');
+        if (keys.join() !== 'Power,Up,Down,' + (board === 'sticky' ? 'Reset' : 'Home')) {
+            throw new Error(`Unexpected ${board} keys: ${keys}`);
+        }
+        await screenshot(`${prefix}-home.png`);
+    } else if (process.env.WEB_MACHINE === 'x4pro') {
         // The runtime appears after the emulator download; from a remote host that takes seconds.
         await waitFor(`document.querySelector('iframe').contentWindow.Module?.FS?.analyzePath('/flash.bin').exists`);
         measurements.firmware = await evaluate(`(() => {
@@ -558,7 +575,6 @@ smoke: try {
     measurements.stop_removed_runtime = true;
     measurements.sampled_peak_chrome_rss_kib = peakRSS;
     measurements.sampled_peak_chrome_cpu_percent = peakCPU;
-    const prefix = process.env.WEB_MACHINE === 'x4pro' ? 'web-x4pro' : 'web';
     fs.writeFileSync(path.join(evidence, `${prefix}.log`), await evaluate(consoleText));
     fs.writeFileSync(path.join(evidence, `${prefix}-measurements.json`), JSON.stringify(measurements, null, 2) + '\n');
     if (errors.length) throw new Error(JSON.stringify(errors));

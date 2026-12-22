@@ -456,7 +456,8 @@ function deviceKeyboard(event: KeyboardEvent) {
   // Typing in a field and the SD card panel keep their keys, and a control
   // reached with Tab keeps Enter.
   if (target.closest('input, textarea, select, .sd, [role=dialog]')) return;
-  if ((name === 'Confirm' || event.code === 'Enter' || event.code === 'NumpadEnter') && keyboardFocus && target.closest('button, a[href], summary, [role=tab], [role=button]')) return;
+  const enter = event.code === 'Enter' || event.code === 'NumpadEnter';
+  if (enter && keyboardFocus && target.closest('button, a[href], summary, [role=tab], [role=button]')) return;
   if (session.state !== 'running') return;
   event.preventDefault();
   if (!event.repeat) press(name, owner, true);
