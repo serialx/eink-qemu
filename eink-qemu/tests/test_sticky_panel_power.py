@@ -39,6 +39,9 @@ class StickyPanelPower(unittest.TestCase):
                     q.command('clock_step 2000000')
                     self.assertEqual(q.qmp('qom-get', path='/machine',
                                            property='powered'), cut == SUPPLY)
+                    # GPIO18 is active high on SSD1677, low on SSD2677.
+                    levels = int(q.command(f'readl {GPIO + 0x3c:#x}')[0], 0)
+                    self.assertEqual(bool(levels & (1 << 18)), panel == 'ssd2677')
                     busy = q.prop('busy')
                     q.command('clock_step 2000000000')
                     self.assertEqual((busy, q.counters()), (False, (0, 0)))
@@ -50,3 +53,22 @@ class StickyPanelPower(unittest.TestCase):
         q.command('clock_step 150000000')
         self.assertEqual(q.counters(), (1, 300000000))
         self.assertFalse(q.prop('busy'))
+
+    def test_held_supply_across_deep_sleep(self):
+        for panel in ('ssd1677', 'ssd2677'):
+            with self.subTest(panel=panel):
+                q = self.start_refresh(panel)
+                q.write(0x600080dc, 7 << 24)  # hold GPIO45, 46, 47
+                q.write(GPIO + 0x18, HOLD | SUPPLY)
+                q.write(0x60008090, 1 << 31)
+                q.write(0x60008004, 13600)
+                q.write(0x60008008, 1 << 16)
+                q.write(0x6000803c, 8 << 15)
+                q.write(0x60008018, 1 << 31)
+                q.command('clock_step 110000000')
+                q.qmp('query-status')
+                reason = int(q.command('readl 0x60008038')[0], 0)
+                self.assertEqual(reason & 63, 5)  # deep-sleep wakeup
+                self.assertTrue(q.prop('busy'))
+                q.command('clock_step 2000000000')
+                self.assertEqual(q.prop('refreshes'), 1)

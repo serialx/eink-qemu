@@ -30,8 +30,9 @@ typedef struct Ssd1677State Ssd1677State;
 static void qemu_set_irq(qemu_irq irq, int level) { if (irq) *irq = level; }
 static int64_t qemu_clock_get_ms(int clock) { return 0; }
 static int64_t qemu_clock_get_ns(int clock) { return 0; }
-static void timer_mod(QEMUTimer *timer, int64_t deadline) {}
-static void timer_del(QEMUTimer *timer) {}
+static void timer_mod(QEMUTimer *timer, int64_t deadline) { *timer = 1; }
+static void timer_del(QEMUTimer *timer) { *timer = 0; }
+static bool timer_pending(QEMUTimer *timer) { return *timer; }
 static uint8_t revbit8(uint8_t v) {
     uint8_t result = 0;
     for (int i = 0; i < 8; i++) { result = result * 2 + (v & 1); v >>= 1; }

@@ -50,6 +50,7 @@ struct Ssd1677State {
     QEMUTimer busy_timer;
     uint32_t busy_ms;
     bool portrait;      /* turn 90 degrees clockwise, as the X4 is held */
+    bool power_cut;     /* unwired supplies default to on */
     bool refreshing;    /* BUSY belongs to a master activation */
     int64_t refresh_start_ns;
     uint64_t refreshes; /* completed activations, and their BUSY time, since start */
@@ -74,7 +75,7 @@ struct Ssd1677State {
     uint8_t temperature;
     bool otp_gray;
     bool gray_lut;
-    bool waveform_drive;
+    bool waveform_drive; /* Sticky waveform and BUSY semantics */
     uint8_t levels[4][4]; /* selector, previous shade */
     bool gray_diff;     /* gray LUT steps the shown image by gray_step[code] */
     int8_t gray_step[4];
@@ -89,17 +90,6 @@ static void ssd1677_set_busy(Ssd1677State *s, uint32_t ms)
     s->refreshing = false;
     qemu_set_irq(s->busy, 1);
     timer_mod(&s->busy_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + ms);
-}
-
-static void ssd1677_busy_done(void *opaque)
-{
-    Ssd1677State *s = opaque;
-    if (s->refreshing) {
-        s->refreshing = false;
-        s->refreshes++;
-        s->refresh_ns += qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->refresh_start_ns;
-    }
-    qemu_set_irq(s->busy, 0);
 }
 
 static void ssd1677_ram_write(Ssd1677State *s, int plane, uint8_t v)
@@ -296,6 +286,21 @@ static void ssd1677_activate(Ssd1677State *s)
     s->redraw = true;
 }
 
+static void ssd1677_busy_done(void *opaque)
+{
+    Ssd1677State *s = opaque;
+
+    if (s->refreshing) {
+        if (s->waveform_drive) {
+            ssd1677_activate(s);
+        }
+        s->refreshing = false;
+        s->refreshes++;
+        s->refresh_ns += qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->refresh_start_ns;
+    }
+    qemu_set_irq(s->busy, 0);
+}
+
 static void ssd1677_command_done(Ssd1677State *s)
 {
     uint8_t *a = s->args;
@@ -344,6 +349,20 @@ static void ssd1677_command_done(Ssd1677State *s)
     }
 }
 
+static void ssd1677_reset_regs(Ssd1677State *s)
+{
+    s->entry = 3;
+    s->xs = s->ys = 0;
+    s->xe = W - 1;
+    s->ye = H - 1;
+    s->xc = s->yc = 0;
+    s->ctrl1[0] = s->ctrl1[1] = 0;
+    s->ctrl2 = 0;
+    s->temperature = 25;
+    s->otp_gray = false;
+    s->gray_lut = false;
+}
+
 static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
 {
     if (s->cmd == 0x32 && s->waveform_drive) {
@@ -361,14 +380,7 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
 
     switch (c) {
     case 0x12:  /* SWRESET */
-        s->entry = 3;
-        s->xs = 0; s->xe = W - 1; s->ys = 0; s->ye = H - 1;
-        s->xc = 0; s->yc = 0;
-        s->ctrl1[0] = s->ctrl1[1] = 0;
-        s->ctrl2 = 0;
-        s->temperature = 25;
-        s->otp_gray = false;
-        s->gray_lut = false;
+        ssd1677_reset_regs(s);
         ssd1677_set_busy(s, 2);
         break;
     case 0x20:  /* master activation */
@@ -380,7 +392,13 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
          * any 0x22 (the datasheet's power-on value, 0xff, includes it).
          */
         s->refreshing = s->ctrl2 == 0 || (s->ctrl2 & 0x04);
-        ssd1677_activate(s);
+        /*
+         * Legacy boards draw immediately. On Sticky the frame is only
+         * committed if the supply lasts until BUSY deasserts.
+         */
+        if (!s->waveform_drive || !s->refreshing) {
+            ssd1677_activate(s);
+        }
         s->refresh_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         break;
     case 0x32:
@@ -393,7 +411,7 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
 
 static bool ssd1677_reading(Ssd1677State *s)
 {
-    return s->dc && !s->in_reset && !s->asleep &&
+    return s->dc && !s->power_cut && !s->in_reset && !s->asleep &&
            (s->cmd == 0x2e || s->cmd == 0x70);
 }
 
@@ -413,7 +431,8 @@ static uint32_t ssd1677_transfer(SSIPeripheral *dev, uint32_t data)
     Ssd1677State *s = SSD1677(dev);
     uint8_t v = data;
 
-    if (s->in_reset || (s->asleep && !s->dc)) {
+    if (s->power_cut || s->in_reset || (s->asleep && !s->dc) ||
+        (s->waveform_drive && timer_pending(&s->busy_timer))) {
         return 0;
     }
     if (!s->dc) {
@@ -471,7 +490,7 @@ static void ssd1677_set_sclk(void *opaque, int n, int level)
     bool fall = !level && s->sclk;
 
     s->sclk = level != 0;
-    if (s->parent_obj.cs || s->in_reset || s->asleep) {
+    if (s->parent_obj.cs || s->power_cut || s->in_reset || s->asleep) {
         return;
     }
     if (ssd1677_reading(s)) {
@@ -539,6 +558,31 @@ static void ssd1677_set_rst(void *opaque, int n, int level)
     ssd1677_present_bit(s);
 }
 
+static void ssd1677_set_power(void *opaque, int n, int level)
+{
+    Ssd1677State *s = SSD1677(opaque);
+
+    if (s->power_cut == !level) {
+        return;
+    }
+    s->power_cut = !level;
+    if (s->power_cut) {
+        /* The pigment and completed refresh statistics survive VDD loss. */
+        timer_del(&s->busy_timer);
+        s->refreshing = s->asleep = false;
+        s->bits = s->shift = s->read_pos = 0;
+        s->cmd = s->nargs = 0;
+        ssd1677_reset_regs(s);
+        s->gray_diff = false;
+        memset(s->gray_step, 0, sizeof(s->gray_step));
+        memset(s->levels, 0, sizeof(s->levels));
+        memset(s->args, 0, sizeof(s->args));
+        memset(s->ram, 0xff, sizeof(s->ram));
+        qemu_set_irq(s->busy, 0);
+        qemu_set_irq(s->sda_out, 1);
+    }
+}
+
 static bool ssd1677_update_display(void *opaque)
 {
     Ssd1677State *s = opaque;
@@ -565,12 +609,16 @@ static void ssd1677_realize(SSIPeripheral *d, Error **errp)
     DeviceState *dev = DEVICE(d);
     Ssd1677State *s = SSD1677(d);
 
+    if (s->waveform_drive) {
+        ssd1677_reset_regs(s);
+    }
     memset(s->ram, 0xff, sizeof(s->ram));
     memset(s->shown, 0xff, sizeof(s->shown));
     s->redraw = true;
     s->con = qemu_graphic_console_create(dev, 0, &ssd1677_ops, s);
     qemu_console_resize(s->con, s->portrait ? H : W, s->portrait ? W : H);
     timer_init_ms(&s->busy_timer, QEMU_CLOCK_VIRTUAL, ssd1677_busy_done, s);
+    qdev_init_gpio_in_named(dev, ssd1677_set_power, "power", 1);
     qdev_init_gpio_in_named(dev, ssd1677_set_dc, "dc", 1);
     qdev_init_gpio_in_named(dev, ssd1677_set_rst, "rst", 1);
     qdev_init_gpio_in_named(dev, ssd1677_set_sclk, "sclk", 1);

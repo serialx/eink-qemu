@@ -346,6 +346,68 @@ class StickyPanels(unittest.TestCase):
         drive([(4, 2, (-1, 1, -1, 1)), (2, 1, (0, 0, 1, -1))],
               '0000' '3333' '1111' '2222')
 
+    def test_cold_supply_preserves_only_glass_and_metrics(self):
+        for model in ('ssd1677', 'ssd2677'):
+            with self.subTest(model=model):
+                is1677 = model == 'ssd1677'
+                props = ',busy-ms=10'
+                if is1677:
+                    props += ',waveform-drive=on'
+                q = Panel(self, model, props=props)
+                refresh = 0x20 if is1677 else 0x12
+                write = 0x24 if is1677 else 0x10
+                if is1677:
+                    q.send(0x12)
+                    q.advance(2000000)
+                else:
+                    q.power_on()
+                q.send(write, 0)
+                q.send(refresh)
+                q.advance(10000000)
+                self.assertEqual(q.pixels((0, 0), (0, 1)), [BLACK, BLACK])
+                completed = q.counters()
+
+                # Change just the first pixel, then cut VDD during the drive.
+                if is1677:
+                    q.send(0x4e, 0, 0)
+                q.send(write, 0x80 if is1677 else 0xc0)
+                q.send(refresh)
+                q.advance(5000000)
+                self.assertTrue(q.prop('busy'))
+                q.pin('power', 0)
+                q.pin('rst', 0)
+                self.assertFalse(q.prop('busy'))
+                q.pin('rst', 1)
+                q.send(0x20 if is1677 else 0x04)
+                self.assertFalse(q.prop('busy'))
+                self.assertEqual(q.line, int(not is1677))
+                q.advance(20000000)
+                self.assertEqual(q.counters(), completed)
+                q.pin('power', 1)
+                self.assertEqual(q.pixels((0, 0), (0, 1)), [BLACK, BLACK])
+
+                # Restart without rewriting RAM. Both pixels should be white.
+                if not is1677:
+                    q.send(refresh)
+                    self.assertFalse(q.prop('busy'))  # booster is off
+                    q.power_on()
+                q.send(refresh)
+                q.advance(10000000)
+                self.assertEqual(q.pixels((0, 0), (0, 1)), [WHITE, WHITE])
+
+                # An all-hold waveform would prevent the next black stroke.
+                q.send(0x32 if is1677 else 0x20)
+                q.spi(bytes(105) if is1677 else bytes([255]) * 535)
+                q.send(0x22 if is1677 else 0x92)
+                q.pin('power', 0)
+                q.pin('power', 1)
+                if not is1677:
+                    q.power_on()
+                q.send(write, 0)
+                q.send(refresh)
+                q.advance(10000000)
+                self.assertEqual(q.pixels((0, 0)), [BLACK])
+
     def test_power_standby_sleep_and_reset(self):
         q = Panel(self, props=',pon-ms=3,pof-ms=4,busy-ms=5')
 

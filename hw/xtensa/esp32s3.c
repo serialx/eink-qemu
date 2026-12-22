@@ -1391,6 +1391,7 @@ typedef struct StickyMachineState {
     Esp32s3MachineState parent;
     QEMUTimer rail_timer;
     qemu_irq panel_cs;
+    qemu_irq panel_supply;
     qemu_irq charging;
     qemu_irq imu_power;
     qemu_irq climate_power;
@@ -1421,6 +1422,14 @@ static void esp32s3_latch_off(Esp32s3SocState *ss)
     esp32s3_rtc_cntl_power_loss(&ss->rtc_cntl);
 }
 
+static void sticky_update_panel(StickyMachineState *s)
+{
+    bool supplied = s->panel_power && !s->parent.esp32s3.power_off;
+
+    qemu_set_irq(s->panel_supply, supplied);
+    qemu_set_irq(s->panel_cs, s->panel_disabled || !supplied);
+}
+
 static void sticky_rail_timeout(void *opaque)
 {
     StickyMachineState *s = opaque;
@@ -1434,7 +1443,7 @@ static void sticky_rail_timeout(void *opaque)
     qemu_irq_lower(s->imu_power);
     qemu_irq_lower(s->climate_power);
     qemu_irq_lower(s->touch_power);
-    qemu_irq_raise(s->panel_cs);
+    sticky_update_panel(s);
 }
 
 /* Rail capacitance bridges output-enable glitches and LOCK pulses. */
@@ -1486,8 +1495,7 @@ static void sticky_power(void *opaque, int pin, int level)
         s->panel_power = level;
         break;
     }
-    qemu_set_irq(s->panel_cs, s->panel_disabled || !s->panel_power ||
-                 ss->power_off);
+    sticky_update_panel(s);
 }
 
 static bool sticky_get_external(Object *obj, Error **errp)
@@ -1540,6 +1548,7 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
     qdev_set_id(panel, g_strdup("panel"), &error_fatal);
     ssi_realize_and_unref(panel, bus, &error_fatal);
     s->panel_cs = qdev_get_gpio_in_named(panel, SSI_GPIO_CS, 0);
+    s->panel_supply = qdev_get_gpio_in_named(panel, "power", 0);
     timer_init_us(&s->rail_timer, QEMU_CLOCK_VIRTUAL, sticky_rail_timeout, s);
     for (int i = 0; i < ARRAY_SIZE(panel_pins); i++) {
         qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, panel_pins[i].pin,
@@ -1547,7 +1556,7 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
     }
     qdev_connect_gpio_out_named(panel, "busy", 0,
         qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 18));
-    qemu_set_irq(qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 18), 0);
+    qemu_set_irq(qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 18), s->ssd2677);
     qdev_connect_gpio_out_named(panel, "sda-out", 0,
         qdev_get_gpio_in_named(gpio, ESP32S3_GPIO_IN, 14));
 
