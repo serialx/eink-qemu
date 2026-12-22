@@ -70,3 +70,10 @@ class StickyRoutes(boot.StockBootHarness):
             with self.subTest(source=source):
                 self.input(102, source)
                 self.assertEqual(self.exchange(MISO), expected)
+
+    def test_cs_output_enable_from_gpio(self):
+        self.write(MUX + 4 * 16, 0x1300)
+        self.output(15, 110 | (1 << 10))  # GPIO_ENABLE owns OE
+        self.write(GPIO + 0x28, CS)
+        self.start(MOSI, 0x04)
+        self.assertTrue(self.read(GPIO + 0x3c) & CS)
