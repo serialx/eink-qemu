@@ -4,7 +4,7 @@ eink-qemu is based on upstream **QEMU 11.1.2**, with ported Espressif SoC models
 and simulates the **Xteink X4 Pro** (ESP32-S3R8, 16 MB flash, 8 MB octal PSRAM) closely enough to run **any
 unmodified X4 Pro firmware**: the stock firmware, CrossInk, CrossDink, or a bare
 ESP-IDF/Arduino app. It also simulates the **Xteink X3** (ESP32-C3; see the X3
-section) for the CrossPoint X3/X4 binary, the [EEGO Reader A4](#eego-reader-a4)
+section) for the CrossPoint X3/X4 binary, the [EEGOREAD A4](#eegoread-a4)
 and the [Seeed Studio reTerminal Sticky](#seeed-studio-reterminal-sticky). The goal is firmware development without the physical device:
 the screen, SD card, keys, touch, clock and battery behave like the board.
 The tools assume ESP-IDF and nothing else about the firmware; what they know
@@ -1082,7 +1082,7 @@ immediate. The browser also keeps Picco's guest clock paced in Turbo mode so
 ordinary clicks do not become long presses; display and bus timing still use
 the Turbo settings. `?sleep=off` permits unpaced benchmarks.
 
-## EEGO Reader A4
+## EEGOREAD A4
 
 | Part | Model and connections |
 | --- | --- |
@@ -1098,9 +1098,9 @@ Download one of these images. SHA-256 values are for the uncompressed files.
 | Firmware | SHA-256 |
 | --- | --- |
 | [CrossPoint 2.1.0 app](https://github.com/crosspoint-reader/crosspoint-reader/releases/download/2.1.0/crosspoint-2.1.0-eego_a4.bin) | `f6d3d322ca723e76f1ef00107167efedbcdd667732e906cc84e62e4ee669357f` |
-| [EEGO China 1.3.6 app](https://flash.eegoread.cn/api/ota/firmware?version=1.3.6) | `756beab2f7d868d2dbbeddc4b1ef05d7f814a04cd9a0713d4fd94cbdfaae6f4b` |
-| [EEGO China 1.3.2 factory](https://flash.eegoread.cn/firmware/EEGOREAD_A4_132_FACTORY_4IN1.bin) | `7d653f77963bec02ca47c50a33f02cb23a07a91b149920acc3a6788d10c1d53a` |
-| [EEGO global 1.2.0 factory, gzip](https://flash.eegoread.com/firmware-b63e78b9afd2ab99088e0614f4ae5ced848708332a6f3d929f580b7387d51e61.bin.gz) | `b63e78b9afd2ab99088e0614f4ae5ced848708332a6f3d929f580b7387d51e61` |
+| [EEGOREAD China 1.3.6 app](https://flash.eegoread.cn/api/ota/firmware?version=1.3.6) | `756beab2f7d868d2dbbeddc4b1ef05d7f814a04cd9a0713d4fd94cbdfaae6f4b` |
+| [EEGOREAD China 1.3.2 factory](https://flash.eegoread.cn/firmware/EEGOREAD_A4_132_FACTORY_4IN1.bin) | `7d653f77963bec02ca47c50a33f02cb23a07a91b149920acc3a6788d10c1d53a` |
+| [EEGOREAD global 1.2.0 factory, gzip](https://flash.eegoread.com/firmware-b63e78b9afd2ab99088e0614f4ae5ced848708332a6f3d929f580b7387d51e61.bin.gz) | `b63e78b9afd2ab99088e0614f4ae5ced848708332a6f3d929f580b7387d51e61` |
 
 Run one pair of commands at a time. The examples keep the virtual radio
 offline. In the browser use `?device=eego_a4&wifi=off` and choose the .bin.
@@ -1121,25 +1121,34 @@ and both OTA selection sectors initialized. The GPIO matrix routes the
 panel and card by pin so firmware can swap SPI hosts.
 
 The launchers check the active app in flash on each start and select the
-board variant and touch calibration automatically. EEGO China 1.3.2 and
+board variant and touch calibration automatically. EEGOREAD China 1.3.2 and
 1.3.6 expect the older ADC board. They leave the card unpowered on the
 CW2015 board and ask you to insert a card even when one is present.
 
 | Firmware | Machine | Touch option |
 | --- | --- | --- |
-| EEGO China 1.3.2 and 1.3.6 | `eego_a4,gauge=adc` | `-global gslx680.touch-map=linear` |
-| EEGO global 1.2.0 | `eego_a4,gauge=cw2015` (default) | `-global gslx680.touch-map=five-point` |
+| EEGOREAD China 1.3.2 and 1.3.6 | `eego_a4,gauge=adc` | `-global gslx680.touch-map=linear` |
+| EEGOREAD global 1.2.0 | `eego_a4,gauge=cw2015` (default) | `-global gslx680.touch-map=five-point` |
 | CrossPoint 2.1.0 | `eego_a4,gauge=cw2015` (default) | fitted (default) |
 
-Use `frontlight=off` for the unlit model. The gauge and ADC report synthetic
-values. The light controller records the two brightness levels without
-simulating illumination. Touch handles one contact. The Home pad has a separate
-report. For example, send
+The A4 has a front light and the A4 Lite has none, so use
+`frontlight=off` to omit the light controller for the Lite.
+
+The Home pad has a separate report. For example, send
 `qom-set /machine/gslx680 home true`, then set it to `false` to release.
 In the desktop app and browser, Esc, H and Home do the same. CrossPoint
 2.1.0 defaults to Home on tap and the reader menu on a 700 ms hold.
-Power + Down takes a screenshot. Panel timing comes from the waveform
-and controller model and has not been calibrated on a real A4.
+Power + Down takes a screenshot.
+
+### Limits
+
+- Touch reports one contact. The light controller records both brightness
+  levels without changing the displayed page.
+- The gauge and ADC report synthetic values. Panel timing has not been
+  calibrated on a real A4.
+- The microSD card accepts incorrect checksums on its first startup commands.
+- Reloading the browser page discards settings that EEGOREAD firmware or
+  CrossPoint saved in flash. The browser keeps the card.
 
 ## Seeed Studio reTerminal Sticky
 
@@ -1176,17 +1185,12 @@ account or credentials. Keep the image offline.
 
 To see the original guide, pass `--no-seed` to `mkflash.py`, select **Show
 Seeed’s first-run guide** in the firmware card, or open the browser with
-`?device=sticky&seed=0&wifi=off`. The guide waits for Bluetooth phone
-pairing and account binding. The emulator has no phone service, voice
-input or audible buzzer.
+`?device=sticky&seed=0&wifi=off`.
 
 Use `-machine sticky,panel=ssd2677` or `X4PANEL=ssd2677` for newer units.
 The default is SSD1677. Both respond to the firmware's 0x70 probe. In
 the browser use `?device=sticky&panel=ssd2677&wifi=off`. The panels model
-the resulting pixels and BUSY intervals. Ghosting is not simulated and
-panel timing has not been calibrated on real devices. Touch reports a
-single contact. Sensor readings are simulated, without thermal drift,
-battery ageing or continuous motion.
+the resulting pixels and BUSY intervals.
 
 The [Seeed guide](https://www.seeedstudio.com/sticky/docs/en/quick-start/)
 describes the side buttons. Hold AI / Power for three seconds to start.
@@ -1196,6 +1200,26 @@ Up and Down turn pages. Hold both for one second to turn off. CrossPoint
 uses AI / Power for Confirm on tap and sleep on hold. In the desktop app
 and browser, P and Enter both press AI / Power. In the SDL window use P,
 Up and Down. The bottom Reset pinhole resets the chip.
+
+### Limits
+
+- Seeed firmware sleeps after two minutes without input and turns off
+  touch. Press AI / Power, Up or Down to wake it. Tapping does nothing.
+- Phone pairing and cloud features are unavailable, so Seeed’s first-run
+  guide stops at the QR code. The microphone is silent and the buzzer
+  makes no sound.
+- Reloading the browser page discards settings that Seeed firmware or
+  CrossPoint saved in flash. The browser keeps the card.
+- Neither panel shows refresh flashes or ghosting. The SSD2677 uses
+  substitute waveforms because its built-in waveforms are unpublished.
+  Panel timing has not been calibrated on real devices.
+- The order of Up and Down follows Seeed’s guide and firmware. We have
+  not checked it on a physical unit.
+- Touch reports one contact. Simulated sensors omit thermal drift,
+  battery ageing and continuous motion.
+- Flash programming finishes instantly, so firmware never sees a write
+  in progress. The microSD card accepts incorrect checksums on its first
+  startup commands.
 
 ## Hardware to model (X4 Pro pin map, from freeink-sdk BoardConfig.h `XTEINK_X4_PRO`)
 

@@ -1,5 +1,5 @@
 /*
- * Silead GSLX680 / GSL1680 on the EEGO A4
+ * Silead GSLX680 / GSL1680 on the EEGOREAD A4
  *
  * F0 selects a 128-byte RAM window. E0 stops and restarts scanning, E4
  * and BC are storage. Any complete RAM word stands in for a firmware

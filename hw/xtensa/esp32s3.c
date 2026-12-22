@@ -1778,7 +1778,7 @@ static char *eego_get_gauge(Object *obj, Error **errp)
 static void eego_set_gauge(Object *obj, const char *value, Error **errp)
 {
     if (strcmp(value, "cw2015") && strcmp(value, "adc")) {
-        error_setg(errp, "EEGO A4 gauge must be cw2015 or adc");
+        error_setg(errp, "EEGOREAD A4 gauge must be cw2015 or adc");
         return;
     }
     ESP32S3_MACHINE(obj)->gauge_adc = !strcmp(value, "adc");
@@ -1798,7 +1798,7 @@ static void eego_machine_class_init(ObjectClass *oc, const void *data)
     };
 
     reader_machine_defaults(mc);
-    mc->desc = "EEGO Reader A4 (ESP32-S3, UC8279C e-paper)";
+    mc->desc = "EEGOREAD A4 (ESP32-S3, UC8279C e-paper)";
     compat_props_add(mc->compat_props, globals, ARRAY_SIZE(globals));
     object_class_property_add_bool(oc, "frontlight", eego_get_frontlight,
                                   eego_set_frontlight);

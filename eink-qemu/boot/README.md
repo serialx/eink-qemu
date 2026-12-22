@@ -98,7 +98,7 @@ the remaining `0xB0000` bytes at `0xF50000` for it. This is a simulator choice;
 the original filesystem partition bounds are not present in the supplied app.
 Picco NVS is initially erased, and the bundled ESP32-S3 bootloader is reused.
 
-## EEGO A4
+## EEGOREAD A4
 
 `partitions-eego-a4.csv` reproduces the Chinese 1.3.2 factory partition
 table at `0x8000`. Its two `0x770000`-byte OTA slots fit both the 1.3.6

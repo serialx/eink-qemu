@@ -1,5 +1,5 @@
 /*
- * TI LM3630A dual-bank front light (EEGO A4)
+ * TI LM3630A dual-bank front light (EEGOREAD A4)
  *
  * Register storage and reset values from SNVS974B, section 7.6.
  * HWEN gates I2C, software sleep takes effect immediately, and QOM

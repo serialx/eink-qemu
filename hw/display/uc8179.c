@@ -51,7 +51,7 @@
  * UC8279-68 maps gates 120..599 to the visible panel and honors TRES and
  * partial RAM addressing. Register timing uses measured PLL=0x0d/0x0e/0x0f
  * profiles; other values use the 0x0e baseline. OTP has its own timing state.
- * EEGO A4 (UC8279C) uses the same seven-byte groups with 768 sources
+ * EEGOREAD A4 (UC8279C) uses the same seven-byte groups with 768 sources
  * and gates 0..551 visible. Gates 552..599 are padding. GSST and CDI
  * polarity follow UC8179c C0.6 pp31 and 28. The PLL table is inferred
  * from the seven-byte UC8279 family as on X3. Timing is uncalibrated.

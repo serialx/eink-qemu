@@ -1,5 +1,5 @@
 /*
- * CellWise CW2015 fuel gauge (EEGO A4)
+ * CellWise CW2015 fuel gauge (EEGOREAD A4)
  *
  * VERSION, VCELL, SOC, RRT/ALRT, CONFIG and MODE per CW2015-DS V2.1.
  * Emulate a battery-backed gauge with the version observed on the A4

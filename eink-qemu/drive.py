@@ -4,7 +4,7 @@
 usage: drive.py flash.bin sd.img log.txt STEP...
 steps:  wait:SECONDS     press:KEY[:MS]     touch:X,Y[:MS]    shot:FILE.png
         hmp:COMMAND      (any monitor command, output printed)
-KEY: up|down|power on S3 boards (also home on X4 Pro and EEGO A4); back|confirm|left|right|up|down|power on the X3/X4.
+KEY: up|down|power on S3 boards (also home on X4 Pro and EEGOREAD A4); back|confirm|left|right|up|down|power on the X3/X4.
 The machine follows the image's chip (X4MACHINE=x3|x4|x4pro|picco|eego_a4|sticky overrides).
 X4PANEL selects the display on X4 and Sticky (default ssd1677) and X4 Pro (default uc8279-68).
 X4CONSOLE selects uart0 (Sticky default) or usb (default elsewhere).

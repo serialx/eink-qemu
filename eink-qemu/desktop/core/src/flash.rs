@@ -685,7 +685,7 @@ pub fn make_flash_seeded(source: &Path, machine: Option<&str>, partitions: Optio
     let machine = Some(board.as_str());
     let boot = if chip == 5 { BOOT_C3 } else { BOOT_S3 };
     let (table, partitions) = match given(&board)? {
-        None if machine == Some("eego_a4") => (partition_table(PARTITIONS_A4)?, "EEGO A4 factory layout (bundled)".into()),
+        None if machine == Some("eego_a4") => (partition_table(PARTITIONS_A4)?, "EEGOREAD A4 factory layout (bundled)".into()),
         Some(table) => (table, given_name()),
         None if machine == Some("picco") => (partition_table(PARTITIONS_PICCO)?, "the Picco's stock layout (bundled)".into()),
         None => (partition_table(PARTITIONS)?, "Arduino-ESP32's 16 MB default (bundled)".into()),
