@@ -9,6 +9,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/timer.h"
 #include "qemu/log.h"
 #include "qemu/error-report.h"
 #include "qemu/units.h"
@@ -1365,6 +1366,7 @@ static void x4pro_machine_class_init(ObjectClass *oc, const void *data)
 
 typedef struct StickyMachineState {
     Esp32s3MachineState parent;
+    QEMUTimer rail_timer;
     qemu_irq panel_cs;
     bool panel_disabled;
     bool panel_power;
@@ -1376,6 +1378,22 @@ typedef struct StickyMachineState {
 } StickyMachineState;
 
 OBJECT_DECLARE_SIMPLE_TYPE(StickyMachineState, STICKY_MACHINE)
+
+static void sticky_rail_timeout(void *opaque)
+{
+    StickyMachineState *s = opaque;
+    Esp32s3SocState *ss = &s->parent.esp32s3;
+
+    if (s->external_power || s->power_pressed ||
+        (ss->gpio.last_out & (BIT_ULL(45) | BIT_ULL(46)))) {
+        return;
+    }
+    ss->power_off = true;
+    qemu_irq_raise(s->panel_cs);
+    for (int i = 0; i < ESP32S3_CPU_COUNT; i++) {
+        esp32s3_clock_set_cpu_stall(&ss->clock, i, true);
+    }
+}
 
 static void sticky_power(void *opaque, int pin, int level)
 {
@@ -1392,6 +1410,9 @@ static void sticky_power(void *opaque, int pin, int level)
             qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
         }
         s->power_pressed = !level;
+        if (level && s->wired && ss->gpio.enable) {
+            timer_mod(&s->rail_timer, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + 1000);
+        }
         break;
     case 15:
         s->panel_disabled = level;
@@ -1403,13 +1424,9 @@ static void sticky_power(void *opaque, int pin, int level)
         break;
     case 45:
     case 46:
-        /* Released pads float high during reset. Both holds must go low. */
-        if (!level && !s->external_power &&
-            !(ss->gpio.last_out & (BIT_ULL(45) | BIT_ULL(46)))) {
-            ss->power_off = true;
-            for (int i = 0; i < ESP32S3_CPU_COUNT; i++) {
-                esp32s3_clock_set_cpu_stall(&ss->clock, i, true);
-            }
+        /* Rail capacitance bridges output-enable glitches and LOCK pulses. */
+        if (!level) {
+            timer_mod(&s->rail_timer, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + 1000);
         }
         break;
     case 47:
@@ -1468,6 +1485,7 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
     qdev_set_id(panel, g_strdup("panel"), &error_fatal);
     ssi_realize_and_unref(panel, bus, &error_fatal);
     s->panel_cs = qdev_get_gpio_in_named(panel, SSI_GPIO_CS, 0);
+    timer_init_us(&s->rail_timer, QEMU_CLOCK_VIRTUAL, sticky_rail_timeout, s);
     for (int i = 0; i < ARRAY_SIZE(panel_pins); i++) {
         qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, panel_pins[i].pin,
             qdev_get_gpio_in_named(panel, panel_pins[i].line, 0));
@@ -1511,6 +1529,8 @@ static void sticky_board_init(Esp32s3SocState *ss, DeviceState *spi2)
         qdev_get_gpio_in_named(touch, "power", 0));
     qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 41,
         qdev_get_gpio_in_named(touch, "rst", 0));
+    qdev_connect_gpio_out_named(gpio, ESP32S3_GPIO_OUT, 21,
+        qdev_get_gpio_in_named(touch, "int-in", 0));
     x4pro_add_i2c(misc, "bm8563", 0x51);
     x4pro_add_i2c(misc, "bq27220", 0x55);
 }
@@ -1538,6 +1558,7 @@ static void sticky_machine_class_init(ObjectClass *oc, const void *data)
 {
     static GlobalProperty globals[] = {
         { "bq27220", "design-cap-mah", "750" },
+        { "gt911", "coords-at-byte0", "true" },
     };
     MachineClass *mc = MACHINE_CLASS(oc);
 

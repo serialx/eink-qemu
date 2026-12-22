@@ -22,6 +22,7 @@ class Sticky(boot.StockBootHarness):
         self.write(GPIO + 0x18, HOLD)
         self.assertTrue(self.powered())
         self.write(GPIO + 0x18, LOCK)
+        self.command('clock_step 2000000')
         self.assertFalse(self.powered())
         self.qmp('system_reset')
         self.assertFalse(self.powered())
