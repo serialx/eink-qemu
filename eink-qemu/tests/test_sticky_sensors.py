@@ -43,6 +43,7 @@ class StickyBus(SensorBus):
 class Touch(SensorBus):
     base = 0x60013000
     path = '/machine/gt911'
+    status_after_clear = 0x81  # The X4 Pro repeats a held point immediately.
 
     def setUp(self):
         super().setUp()
@@ -53,10 +54,14 @@ class Touch(SensorBus):
         self.qmp('qom-set', path=self.path, property='touch', value='333,678')
         self.assertEqual(self.transfer(0x5d, [0x81, 0x4e], 9),
                          bytes.fromhex('81 00 4d 01 a6 02 20 00 00'))
+        self.transfer(0x5d, [0x81, 0x4e, 0])
+        self.assertEqual(self.transfer(0x5d, [0x81, 0x4e], 1)[0],
+                         self.status_after_clear)
 
 
 class StickyTouch(Touch):
     extra_qemu_args = ['-global', 'gt911.coords-at-byte0=on']
+    status_after_clear = 0
 
     def test_point_and_config(self):
         self.qmp('qom-set', path=self.path, property='touch', value='333,678')
@@ -69,6 +74,7 @@ class StickyTouch(Touch):
         self.assertEqual(self.transfer(0x5d, [0x81, 0], 1), bytes(1))
 
         self.transfer(0x5d, [0x81, 0x4e, 0])
+        self.command('clock_step 10000000')
         self.assertEqual(self.transfer(0x5d, [0x81, 0x50], 4),
                          bytes.fromhex('9a 02 4c 05'))
         self.command(f'set_irq_in {self.path} power 0 0')
@@ -354,6 +360,42 @@ class StickyDigitizer(SensorBus):
     machine = 'sticky'
     flash_size = 32 << 20
     base = 0x60013000
+
+    def test_held_contact_scan(self):
+        path = '/machine/gt911'
+        for line in ('power', 'rst'):
+            self.command(f'set_irq_in {path} {line} 0 1')
+
+        def touch(value):
+            self.qmp('qom-set', path=path, property='touch', value=value)
+
+        def status():
+            return self.transfer(0x5d, [0x81, 0x4e], 1)[0]
+
+        def clear():
+            self.transfer(0x5d, [0x81, 0x4e, 0])
+
+        touch('240,750')
+        self.assertEqual(status(), 0x81)
+        clear()
+        self.assertEqual(status(), 0)
+        self.command('clock_step 9000000')
+        touch('241,749')
+        self.assertEqual(status(), 0)
+        self.command('clock_step 1000000')
+        self.assertEqual(status(), 0x81)
+        self.assertEqual(self.transfer(0x5d, [0x81, 0x50], 4),
+                         bytes.fromhex('f1 00 32 00'))
+        clear()
+        self.command('clock_step 10000000')
+        self.assertEqual(status(), 0x81)
+        touch('up')
+        self.assertEqual(status(), 0x81)  # Preserve the unread contact.
+        clear()
+        self.assertEqual(status(), 0x80)
+        clear()
+        self.command('clock_step 20000000')
+        self.assertEqual(status(), 0)
 
     def test_portrait_corners(self):
         path = '/machine/gt911'
