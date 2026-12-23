@@ -25,7 +25,7 @@ class LegacyPictures(unittest.TestCase):
             send(0x4f, 0, 0)
             send(cmd, value)
 
-        def activate(control, first_column=()):
+        def activate(control, first_column=(), rest=BLACK):
             send(0x22, control)
             send(0x20)
             q.command('clock_step 300000000')
@@ -34,7 +34,7 @@ class LegacyPictures(unittest.TestCase):
                 q.qmp('screendump', device='panel', filename=str(path))
                 magic, shape, limit, pixels = path.read_bytes().split(b'\n', 3)
             self.assertEqual((magic, shape, limit), (b'P6', b'480 800', b'255'))
-            expected = bytearray([BLACK]) * (480 * 800 * 3)
+            expected = bytearray([rest]) * (480 * 800 * 3)
             for y, shade in enumerate(first_column):
                 offset = y * 480 * 3
                 expected[offset:offset + 3] = bytes([shade]) * 3
@@ -64,6 +64,28 @@ class LegacyPictures(unittest.TestCase):
         plane(0x26, 0x06)
         send(0x32, *lut)
         activate(0xcc, [BLACK, WHITE, BLACK, WHITE, BLACK, DARK, LIGHT, BLACK])
+
+        # The X4 factory table ends code 0 white and code 3 black.
+        lut = bytearray(105)
+        lut[1:3] = (0x4a, 0x88)
+        lut[10:12] = (0x80, 0x62)
+        lut[20:22] = (0x88, 0x60)
+        lut[30:33] = (0xa8, 0x44, 0x04)
+        lut[50:63] = (8, 11, 2, 3, 0, 12, 2, 7, 2, 0, 1, 0, 2)
+        lut[99:] = (1, 0x22, 0x22, 0x22, 0x22, 0x22)
+        send(0x47, 0x80)  # code 2 outside the first eight pixels
+        q.command('clock_step 6000000')
+        plane(0x24, 0x55)
+        plane(0x26, 0x33)
+        send(0x32, *lut)
+        send(0x03, 0x17)
+        send(0x04, 0x41, 0xa8, 0x32)
+        send(0x2c, 0x30)
+        send(0x3c, 0xc0)
+        send(0x21, 0)
+        activate(0xcc, [WHITE, LIGHT, DARK, BLACK] * 2, rest=DARK)
+        plane(0x24, 0x50)
+        activate(0xd7, [BLACK, WHITE, BLACK, WHITE])  # OTP is still B/W
 
     @unittest.skipUnless(panels.RISCV.exists(), 'build qemu-system-riscv32 first')
     def test_x4(self):
