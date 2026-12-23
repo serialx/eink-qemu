@@ -11,7 +11,8 @@
  * A short LUT write can silence individual ten-byte rows to hold the ink.
  * Both monochrome OTP modes show BW. The inverted four-gray OTP waveform
  * at forced temperature 0x67 is absent from the Picco model.
- * X4 draws immediately and estimates the effect of a LUT from its shape.
+ * X4 draws immediately. A grayscale LUT that sets every pixel code to a
+ * fixed shade shows those shades; others are estimated from their shape.
  * Voltages, booster, real temperature and border are ignored.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -79,6 +80,7 @@ struct Ssd1677State {
     uint8_t levels[4][4]; /* selector, previous shade */
     bool gray_diff;     /* gray LUT steps the shown image by gray_step[code] */
     int8_t gray_step[4];
+    bool gray_fixed;    /* gray LUT sets shades in levels, whatever was shown */
 
     uint8_t ram[2][H][WB];
     uint8_t shown[H][WB * 2];   /* last activated image as 2-bit pixels, packed */
@@ -235,6 +237,18 @@ static void ssd1677_upload(Ssd1677State *s)
     }
 }
 
+/* Whether the uploaded LUT sets each pixel code to one shade. */
+static bool ssd1677_levels_fixed(Ssd1677State *s)
+{
+    for (int code = 0; code < 4; code++) {
+        /* Shades keep their order, so equal ends mean equal levels. */
+        if (s->levels[code][0] != s->levels[code][3]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* Expand four monochrome pixels to four two-bit shades in one lookup. */
 static void ssd1677_mono(Ssd1677State *s, uint8_t bw_opt)
 {
@@ -280,7 +294,7 @@ static void ssd1677_activate(Ssd1677State *s)
     } else if (!s->gray_lut || (!s->waveform_drive && (red_opt & 0xc) == 4)) {
         ssd1677_mono(s, bw_opt);
         return;
-    } else if (!s->waveform_drive) {
+    } else if (!s->waveform_drive && !s->gray_fixed) {
         /* Convert the legacy absolute or differential LUT once per frame. */
         for (int code = 0; code < 4; code++) {
             for (int old = 0; old < 4; old++) {
@@ -424,6 +438,10 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
     } else if (s->cmd == 0x32 && s->nargs) {
         s->gray_lut = ssd1677_lut_is_gray(s->args, s->nargs);
         s->gray_diff = ssd1677_lut_steps(s->args, s->nargs, s->gray_step);
+        if (s->nargs >= 105) {
+            ssd1677_upload(s);
+            s->gray_fixed = ssd1677_levels_fixed(s);
+        }
     }
     s->cmd = c;
     s->nargs = 0;
@@ -458,6 +476,7 @@ static void ssd1677_command_start(Ssd1677State *s, uint8_t c)
             s->gray_lut = true;
         }
         s->gray_diff = false;
+        s->gray_fixed = false;
         break;
     }
 }

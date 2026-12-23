@@ -287,6 +287,52 @@ static void lut_pixels(void)
     free(s);
 }
 
+static void factory_gray(void)
+{
+    /* X4 factory gray waveform: code 0 ends white and code 3 black. */
+    const uint8_t factory[105] = {
+        [1]=0x4a,[2]=0x88, [10]=0x80,[11]=0x62, [20]=0x88,[21]=0x60,
+        [30]=0xa8,[31]=0x44,[32]=0x04,
+        [50]=8,[51]=11,[52]=2,[53]=3, [55]=12,[56]=2,[57]=7,[58]=2,
+        [60]=1,[62]=2, [99]=1,
+        [100]=0x22,[101]=0x22,[102]=0x22,[103]=0x22,[104]=0x22,
+    };
+    /* CrossPoint's one-pass text leaves code 1 near its previous shade. */
+    const uint8_t text[105] = {
+        [0]=0x15,[1]=0x54, [11]=0x80, [20]=0xa9,[21]=0x40,
+        [30]=0x0a,[31]=0xaa,
+        [50]=3,[51]=1,[52]=2,[53]=2, [55]=2,[56]=8,[57]=2,[58]=8,
+        [100]=0x33,[101]=0x33,[102]=0x33,[103]=0x33,[104]=0x33,
+    };
+
+    for (int waveform = 0; waveform < 2; waveform++) {
+        Ssd1677State *s = calloc(1, sizeof(*s));
+        s->waveform_drive = waveform;
+        ssd1677_reset_regs(s);
+        command(s, 0x4f, (uint8_t[]){0xdf,1}, 2);
+        command(s, 0x24, (uint8_t[]){0x55}, 1);
+        command(s, 0x4e, (uint8_t[]){0,0}, 2);
+        command(s, 0x26, (uint8_t[]){0x33}, 1);
+        command(s, 0x32, factory, sizeof(factory));
+        s->shown[0][0] = 0x1b; /* the previous picture does not matter */
+        s->shown[0][1] = 0xe4;
+        activate(s, 0xcc);
+        assert(s->shown[0][0] == 0xe4); /* white, light, dark, black */
+        assert(s->shown[0][1] == 0xe4);
+        if (!waveform) {
+            /* Other tables keep the pixel code as their shade. */
+            command(s, 0x32, text, sizeof(text));
+            activate(s, 0xcc);
+            assert(s->shown[0][0] == 0x1b);
+            command(s, 0x32, factory, sizeof(factory));
+            command(s, 0x32, (uint8_t[]){0}, 1);
+            activate(s, 0xcc);
+            assert(s->shown[0][0] == 0x1b);
+        }
+        free(s);
+    }
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -294,6 +340,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "bitbang")) bitbang_id();
     else if (!strcmp(argv[1], "mode2")) mode2_pixels();
     else if (!strcmp(argv[1], "lut")) lut_pixels();
+    else if (!strcmp(argv[1], "factory")) factory_gray();
     else abort();
     return 0;
 }
@@ -329,6 +376,9 @@ class SSD1677Protocol(unittest.TestCase):
 
     def test_mono_and_gray_luts_render_the_correct_pixel_levels(self):
         self.check_case('lut')
+
+    def test_factory_gray_lut_sets_the_shades_it_drives(self):
+        self.check_case('factory')
 
     def test_mode2_holds_only_zeroed_waveform_rows(self):
         self.check_case('mode2')
